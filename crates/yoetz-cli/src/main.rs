@@ -6872,6 +6872,11 @@ mod tests {
             "CURSOR_API_KEY",
             "CURSOR_API_ENDPOINT",
             "PATH",
+            "HOME",
+            "USERPROFILE",
+            "XDG_CONFIG_HOME",
+            "XDG_RUNTIME_DIR",
+            "YOETZ_CHROME_EXTENSION_NATIVE_SOCKET",
         ] {
             assert!(
                 BASE_PROTECTED_DOTENV_ENV_VARS.contains(&key),
@@ -6883,13 +6888,12 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn repo_dotenv_cannot_change_git_or_state_location_vars() {
-        // What git runs (a helper, or a git config under XDG_CONFIG_HOME),
-        // where yoetz keeps its state, and its safety opt-ins.
+        // Sentinels no code reads, one per protected family: git controls,
+        // yoetz state locations and yoetz safety opt-ins.
         for key in [
-            "GIT_EXTERNAL_DIFF",
-            "XDG_CONFIG_HOME",
-            "YOETZ_BUDGET_PATH",
-            "YOETZ_CDP_ALLOW_REMOTE",
+            "GIT_YOETZ_SENTINEL",
+            "YOETZ_SENTINEL_PATH",
+            "YOETZ_SENTINEL_ALLOW_X",
         ] {
             let before = env::var_os(key);
             let snapshot =
