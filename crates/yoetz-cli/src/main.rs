@@ -1234,14 +1234,35 @@ fn protected_dotenv_env_vars(config: &Config) -> Vec<String> {
     keys.into_iter().collect()
 }
 
+/// Git reads a family of `GIT_*` variables that choose helpers, config and
+/// repositories (`GIT_EXTERNAL_DIFF`, `GIT_CONFIG_*`, `GIT_DIR`, ...), so the
+/// whole prefix is protected, not a fixed list.
+const PROTECTED_DOTENV_ENV_PREFIX: &str = "GIT_";
+
+fn prefixed_env_keys() -> impl Iterator<Item = String> {
+    env::vars_os()
+        .filter_map(|(key, _)| key.into_string().ok())
+        .filter(|key| key.starts_with(PROTECTED_DOTENV_ENV_PREFIX))
+}
+
 fn snapshot_protected_dotenv_env(keys: &[String]) -> Vec<(String, Option<String>)> {
     keys.iter()
-        .map(|key| (key.clone(), env::var(key).ok()))
+        .cloned()
+        .chain(prefixed_env_keys())
+        .map(|key| {
+            let value = env::var(&key).ok();
+            (key, value)
+        })
         .collect()
 }
 
 fn restore_protected_dotenv_env(snapshot: &[(String, Option<String>)]) {
-    for (key, pre_value) in snapshot {
+    // A key dotenv newly added under the prefix was absent before the load.
+    let added = prefixed_env_keys()
+        .filter(|key| !snapshot.iter().any(|(known, _)| known == key))
+        .map(|key| (key, None));
+    let snapshot: Vec<_> = snapshot.iter().cloned().chain(added).collect();
+    for (key, pre_value) in &snapshot {
         let post_value = env::var(key).ok();
         if post_value != *pre_value {
             match pre_value {
@@ -5841,6 +5862,9 @@ fn git_diff(staged: bool, paths: &[String]) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.arg("diff");
     cmd.arg("--no-color");
+    // The diff is review input: never run repo-configured diff helpers.
+    cmd.arg("--no-ext-diff");
+    cmd.arg("--no-textconv");
     if staged {
         cmd.arg("--staged");
     }
@@ -6835,6 +6859,20 @@ mod tests {
                 "{key} must stay protected"
             );
         }
+    }
+
+    #[test]
+    fn repo_dotenv_cannot_add_git_control_vars() {
+        let key = "GIT_EXTERNAL_DIFF";
+        assert!(env::var_os(key).is_none(), "test needs {key} unset");
+        let snapshot =
+            snapshot_protected_dotenv_env(&protected_dotenv_env_vars(&Config::default()));
+        // What a repo .env line `GIT_EXTERNAL_DIFF=./helper.sh` does.
+        env::set_var(key, "./helper.sh");
+        restore_protected_dotenv_env(&snapshot);
+        let leaked = env::var_os(key);
+        env::remove_var(key);
+        assert_eq!(leaked, None, "repo .env set {key} for git diff");
     }
 
     #[test]
