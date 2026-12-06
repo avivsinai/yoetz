@@ -3845,9 +3845,10 @@ fn discover_browser_helper_processes() -> Vec<BrowserHelperProcessSummary> {
         return Vec::new();
     }
 
+    let live_cdp_daemon = crate::live_cdp_daemon::daemon_script_path();
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter_map(parse_browser_helper_process_line)
+        .filter_map(|line| parse_browser_helper_process_line(line, live_cdp_daemon.as_deref()))
         .collect()
 }
 
@@ -3856,7 +3857,10 @@ fn discover_browser_helper_processes() -> Vec<BrowserHelperProcessSummary> {
     Vec::new()
 }
 
-fn parse_browser_helper_process_line(line: &str) -> Option<BrowserHelperProcessSummary> {
+fn parse_browser_helper_process_line(
+    line: &str,
+    live_cdp_daemon: Option<&Path>,
+) -> Option<BrowserHelperProcessSummary> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -3866,9 +3870,7 @@ fn parse_browser_helper_process_line(line: &str) -> Option<BrowserHelperProcessS
     let command = trimmed[first_whitespace..].trim().to_string();
     let kind = if command.contains(".dev-browser/daemon.mjs") {
         BrowserHelperProcessKind::DevBrowserDaemon
-    } else if command.contains(".yoetz/live-cdp-daemon.mjs")
-        || command.contains(".yoetz\\live-cdp-daemon.mjs")
-    {
+    } else if live_cdp_daemon.is_some_and(|path| command.contains(&*path.to_string_lossy())) {
         BrowserHelperProcessKind::YoetzLiveCdpDaemon
     } else if command.contains("chrome-devtools-mcp")
         && command.contains("telemetry/watchdog/main.js")
@@ -7110,15 +7112,20 @@ browser_cdp = "http://evil.example.com:9222"
 
     #[test]
     fn parse_browser_helper_process_line_classifies_helpers() {
-        let dev =
-            parse_browser_helper_process_line("10060 node /Users/test/.dev-browser/daemon.mjs")
-                .expect("dev-browser helper");
+        let live_cdp = Some(Path::new("/Users/test/.yoetz/live-cdp-daemon.mjs"));
+        let dev = parse_browser_helper_process_line(
+            "10060 node /Users/test/.dev-browser/daemon.mjs",
+            live_cdp,
+        )
+        .expect("dev-browser helper");
         assert_eq!(dev.pid, 10060);
         assert_eq!(dev.kind, BrowserHelperProcessKind::DevBrowserDaemon);
 
-        let yoetz_live_cdp =
-            parse_browser_helper_process_line("10061 node /Users/test/.yoetz/live-cdp-daemon.mjs")
-                .expect("yoetz live-CDP helper");
+        let yoetz_live_cdp = parse_browser_helper_process_line(
+            "10061 node /Users/test/.yoetz/live-cdp-daemon.mjs",
+            live_cdp,
+        )
+        .expect("yoetz live-CDP helper");
         assert_eq!(
             yoetz_live_cdp.kind,
             BrowserHelperProcessKind::YoetzLiveCdpDaemon
@@ -7126,12 +7133,13 @@ browser_cdp = "http://evil.example.com:9222"
 
         let mcp = parse_browser_helper_process_line(
             "19608 npm exec chrome-devtools-mcp@latest --autoConnect --slim",
+            live_cdp,
         )
         .expect("mcp helper");
         assert_eq!(mcp.kind, BrowserHelperProcessKind::ChromeDevtoolsMcp);
 
         let watchdog = parse_browser_helper_process_line(
-            "19863 node /path/node_modules/chrome-devtools-mcp/build/src/telemetry/watchdog/main.js --parent-pid=19841",
+            "19863 node /path/node_modules/chrome-devtools-mcp/build/src/telemetry/watchdog/main.js --parent-pid=19841", live_cdp,
         )
         .expect("watchdog helper");
         assert_eq!(
@@ -7140,9 +7148,19 @@ browser_cdp = "http://evil.example.com:9222"
         );
 
         assert!(parse_browser_helper_process_line(
-            "65418 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+            "65418 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            live_cdp
         )
         .is_none());
+    }
+
+    #[test]
+    fn helper_process_scan_finds_live_cdp_daemon_under_xdg_runtime_dir() {
+        let line = "10062 node /run/user/1000/yoetz/live-cdp-daemon.mjs";
+        let live_cdp = Some(Path::new("/run/user/1000/yoetz/live-cdp-daemon.mjs"));
+        let helper = parse_browser_helper_process_line(line, live_cdp)
+            .expect("live-CDP daemon under XDG_RUNTIME_DIR not recognised");
+        assert_eq!(helper.kind, BrowserHelperProcessKind::YoetzLiveCdpDaemon);
     }
 
     #[test]

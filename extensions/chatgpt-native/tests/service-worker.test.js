@@ -3098,6 +3098,8 @@ test("service worker dump_picker_html forwards to the run's tab and relays the c
     // allow_live_job is threaded from the CLI payload through to the tab
     // message (was inert in r2).
     assert.equal(dumpMessage.allow_live_job, true);
+    // yz-6xb: the job is complete, so a kept tab's stale active entry must not gate the dump.
+    assert.equal(dumpMessage.job_terminal, true);
     const complete = port.messages.find((message) =>
       message.type === "job_complete" && message.job_id === "job_dump"
     );
@@ -3113,6 +3115,34 @@ test("service worker dump_picker_html forwards to the run's tab and relays the c
       "https://chatgpt.com/c/run?_yoetz=run_dump"
     );
     assert.equal(complete.payload.run_id, "run_dump");
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
+test("yz-6xb: dump_picker_html names the directory mismatch when the run belongs to another workspace", async () => {
+  const originalChrome = globalThis.chrome;
+  const port = makePort();
+  const storage = makeStorage();
+  await storage.set({
+    "jobs.job_other_ws": {
+      ...inspectableJob({ jobId: "job_other_ws", runId: "run_other_ws", tabId: 14 }),
+      workspace_id: "workspace_other"
+    }
+  });
+  globalThis.chrome = chromeStub({ port, storage, tabs: { query: async () => [] } });
+
+  try {
+    await import(`../src/service-worker.js?yz_6xb_other_ws=${Date.now()}`);
+    await eventually(() => port.messages.some((message) => message.type === "hello"));
+    port.messages.length = 0;
+
+    port.emit(envelope("dump_picker_html", "job_dump_other_ws", { run_id: "run_other_ws" }));
+
+    await eventually(() => port.messages.some((message) => message.type === "job_error"));
+    const error = port.messages.find((message) => message.type === "job_error");
+    assert.equal(error.payload.code, "run_other_workspace", `got ${error.payload.code}: ${error.payload.message}`);
+    assert.match(error.payload.message, /from the directory where the run started/);
   } finally {
     globalThis.chrome = originalChrome;
   }
@@ -9582,6 +9612,72 @@ test("service worker completes acknowledged terminal cleanup after a worker rest
   }
 });
 
+test("yz-r74: the heartbeat sweep prunes completed terminal-ack records past the replay horizon", async () => {
+  const originalChrome = globalThis.chrome;
+  const port = makePort();
+  const storage = makeStorage();
+  const localStorage = makeStorage();
+  const now = Date.now();
+  const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+  const tombstone = (jobId, acknowledgedAt) => ({
+    job_id: jobId,
+    run_id: `run_${jobId}`,
+    workspace_id: "workspace_test",
+    recipe: "chatgpt",
+    status: "complete",
+    terminal_type: "job_complete",
+    sequence: 0,
+    acknowledged_at: acknowledgedAt,
+    cleanup_pending: "done"
+  });
+  await storage.set({
+    "jobs.job_r74_old": {
+      job_id: "job_r74_old",
+      run_id: "run_job_r74_old",
+      workspace_id: "workspace_test",
+      status: "complete",
+      terminal_delivered_at: weekAgo,
+      started_at: weekAgo,
+      updated_at: weekAgo
+    }
+  });
+  await localStorage.set({
+    "terminal-ack.job_r74_old": tombstone("job_r74_old", weekAgo),
+    "terminal-ack.job_r74_recent": tombstone("job_r74_recent", now)
+  });
+  let onAlarm = null;
+  globalThis.chrome = chromeStub({
+    port,
+    storage,
+    localStorage,
+    tabs: {},
+    alarms: {
+      onAlarm: { addListener: (listener) => { onAlarm = listener; } },
+      create: () => {},
+      clear: () => {}
+    }
+  });
+
+  try {
+    await import(`../src/service-worker.js?yz_r74=${Date.now()}`);
+    onAlarm({ name: "yoetz-heartbeat" });
+    // The session sweep removing the old delivered shard marks the sweep as run.
+    await eventually(async () => (await storage.get("jobs.job_r74_old"))["jobs.job_r74_old"] === undefined);
+    assert.equal(
+      (await localStorage.get("terminal-ack.job_r74_old"))["terminal-ack.job_r74_old"],
+      undefined,
+      "a week-old acknowledged record whose cleanup is done must be pruned"
+    );
+    assert.equal(
+      (await localStorage.get("terminal-ack.job_r74_recent"))["terminal-ack.job_r74_recent"]?.cleanup_pending,
+      "done",
+      "a fresh acknowledged record must stay to suppress replay"
+    );
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
 test("service worker terminal_ack marks a too-large persisted envelope delivered", async () => {
   const originalChrome = globalThis.chrome;
   const port = makePort();
@@ -12107,6 +12203,132 @@ test("service worker shares one profile gate between jobs: reads stay spaced by 
     } else {
       globalThis.__YOETZ_BACKEND_API_GATE_MIN_GAP_MS = previousGap;
     }
+  }
+});
+
+test("yz-ydj: one failed storage write during a website read does not leak the profile read lease", async () => {
+  const originalChrome = globalThis.chrome;
+  // Each case fails exactly one session write; the next job must still get a website read.
+  const failures = {
+    lease_acquire_write: (values) => Object.entries(values).some(
+      ([key, value]) => key.startsWith("backend-api-gate.") && Number(value?.in_flight_until_ms) > 0
+    ),
+    job_persist_after_acquire: (values) => Boolean(values["jobs.job_ydj_a"]?.backend_api_last_fetch_at)
+  };
+  try {
+    for (const [label, matches] of Object.entries(failures)) {
+      const port = makePort();
+      let tabId = 0;
+      let failed = false;
+      const sent = new Set();
+      const fetchesByJob = new Map();
+      const storage = makeStorage({
+        shouldFailSet: (values) => {
+          if (failed || !matches(values)) {
+            return false;
+          }
+          failed = true;
+          return true;
+        }
+      });
+      globalThis.chrome = chromeStub({
+        port,
+        storage,
+        tabs: {
+          create: async (opts) => ({ id: ++tabId, ...opts }),
+          get: async (id) => ({ id, status: "complete", url: "https://chatgpt.com/c/conv-ydj?_yoetz=run_ydj" }),
+          sendMessage: async (_id, message) => {
+            const jobId = message.job?.job_id;
+            switch (message.type) {
+              case "yoetz_probe":
+                return { ok: true, payload: {} };
+              case "yoetz_prepare_job":
+                return { ok: true, payload: { manual_handoff: null } };
+              case "yoetz_configure_model":
+                return { ok: true, payload: verifiedLatestProSelection() };
+              case "yoetz_upload_file":
+                return { ok: true, payload: { filename: message.file.filename, size: 4 } };
+              case "yoetz_send_prompt":
+                sent.add(jobId);
+                return { ok: true, payload: { sent: true, conversation_id: `conv-${jobId}`, submitted_assistant_count: 1 } };
+              case "yoetz_fetch_conversation":
+                fetchesByJob.set(jobId, (fetchesByJob.get(jobId) ?? 0) + 1);
+                return {
+                  ok: true,
+                  payload: {
+                    method: "backend_api",
+                    text: "Backend answer.",
+                    is_generating: false,
+                    node_fresh: true,
+                    node_id: `answer-${jobId}`,
+                    conversation_id: `conv-${jobId}`,
+                    assistant_count: 1,
+                    turn_index: 0,
+                    copy_button_count: 0,
+                    has_copy_button: false
+                  }
+                };
+              case "yoetz_extract_response":
+                return {
+                  ok: true,
+                  payload: sent.has(jobId)
+                    ? {
+                        method: "assistant_dom_fallback",
+                        text: "I",
+                        is_generating: false,
+                        assistant_count: 1,
+                        user_count: 1,
+                        preceding_user_count: 1,
+                        copy_button_count: 1,
+                        has_copy_button: false,
+                        turn_index: 0,
+                        conversation_id: `conv-${jobId}`,
+                        diagnostics: { counts: { stop_controls: 0, copy_buttons: 1 } }
+                      }
+                    : {
+                        method: "copy_scope_dom_fallback",
+                        text: "previous answer",
+                        is_generating: false,
+                        assistant_count: 1,
+                        user_count: 0,
+                        copy_button_count: 1,
+                        has_copy_button: true,
+                        turn_index: 0,
+                        conversation_id: `conv-${jobId}`
+                      }
+                };
+              default:
+                throw new Error(`unexpected tab message ${message.type}`);
+            }
+          }
+        }
+      });
+      await import(`../src/service-worker.js?yz_ydj_${label}=${Date.now()}`);
+      const runJob = async (jobId) => {
+        port.emit(envelope("job_start", jobId, { prompt: "prompt", wait_interval_ms: 50, wait_timeout_ms: 1500 }));
+        await eventually(() => port.messages.some((message) => message.job_id === jobId && message.payload?.phase === "ready_for_file"));
+        port.emit(envelope("job_file_chunk", jobId, {
+          sequence: 0,
+          total_chunks: 1,
+          total_bytes: 4,
+          filename: `${jobId}.md`,
+          mime_type: "text/markdown",
+          bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
+        }));
+        await eventually(() => port.messages.some(
+          (message) => message.job_id === jobId && (message.type === "job_complete" || message.type === "job_error")
+        ), 4000);
+      };
+      await runJob("job_ydj_a");
+      assert.equal(failed, true, `${label}: the injected storage failure must fire during job A`);
+      await runJob("job_ydj_b");
+      assert.ok(
+        (fetchesByJob.get("job_ydj_b") ?? 0) >= 1,
+        `${label}: job B never got a website read; the failed write leaked the read lease`
+      );
+    }
+  } finally {
+    globalThis.chrome = originalChrome;
   }
 });
 

@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - Recognize ChatGPT's documented `6 Pro` picker label when verifying the Latest Pro browser recipe.
 - Update `toml` to 1.2.3 so overly nested TOML configuration returns a parse error.
+- A budget ledger that cannot be saved now returns the storage error instead of hanging the command.
+- The live-CDP daemon starts when `XDG_RUNTIME_DIR` is set: it uses the same folder for its token, PID and socket as yoetz, and `yoetz browser doctor` finds it there.
+- ChatGPT extension: one failed browser-storage write no longer blocks later backend reads until the extension restarts.
+- ChatGPT extension: acknowledged terminal records are pruned from browser storage after six hours, so storage no longer fills up and blocks result delivery.
+- ChatGPT extension: the rate-limit dialog recovery commands reach the page, so an answer behind the dialog is recovered instead of handed off.
+- `yoetz browser extension dump-picker` captures a tab kept with `--keep-tab` after its run ends, and says when the run was started from another directory.
+
+### Security
+- A repository `.env` or `.env.local` can no longer choose what git runs, move yoetz state, or turn on yoetz safety opt-ins: `GIT_*`, `HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `YOETZ_*_PATH`/`_DIR`/`_BIN` and `YOETZ_*ALLOW*` keep the values the shell set. `yoetz review diff` also runs `git diff --no-ext-diff --no-textconv`.
+- The live-attach daemon writes its address and token only to owner-only files (0600) in an owner-only directory (0700).
 
 ## [0.5.99] - 2026-11-25
 ### Security

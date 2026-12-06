@@ -16,6 +16,10 @@ import { validateChatgptSurfaceProofReceipt } from "./surface-receipt.js";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 90 * 60 * 1000;
 const JOB_TTL_MS = 3 * 60 * 60 * 1000;
+// A terminal-ack record suppresses replay of its job's records and backs
+// inspect for JOB_TTL_MS after the ACK; once its cleanup is done it is pruned
+// after twice that, so the chrome.storage.local ledger stays bounded.
+const TERMINAL_ACK_RETENTION_MS = 2 * JOB_TTL_MS;
 const HEARTBEAT_ALARM = "yoetz-heartbeat";
 const RECONNECT_ALARM = "yoetz-reconnect";
 const TERMINAL_STATUSES = new Set(["complete", "cancelled", "failed", "manual_handoff", "state_lost", "terminal_delivery_lost"]);
@@ -2353,6 +2357,48 @@ function selectSiteAuthProbeTab(tabs, adapter) {
   };
 }
 
+// Inspect candidates are scoped to the caller's workspace (its working
+// directory). A run started from another directory is not "not found": name
+// the fix instead of sending the operator to look for a missing tab.
+async function runCandidatesError(message, adapter, runId, candidates) {
+  if (candidates.length > 1) {
+    return { code: "run_ambiguous", text: `more than one durable ${adapter.displayName} job owns run ${runId}` };
+  }
+  if (await runExistsInOtherWorkspace(runId, message.workspace_id ?? null, adapter.recipe)) {
+    return {
+      code: "run_other_workspace",
+      text: `${adapter.displayName} run ${runId} was started from a different directory; run this command from the directory where the run started`
+    };
+  }
+  return { code: "run_not_found", text: `no durable ${adapter.displayName} job found for run ${runId}` };
+}
+
+async function runExistsInOtherWorkspace(runId, workspaceId, recipe) {
+  const otherWorkspace = (record) => record?.run_id === runId && (record.workspace_id ?? null) !== workspaceId;
+  if (Array.from(jobs.values()).some((job) => otherWorkspace(job) && (job.recipe ?? recipe) === recipe)) {
+    return true;
+  }
+  if (!chrome.storage.local?.get) {
+    return false;
+  }
+  // Same inspectable rules (TTL, owned tab, recipe) as the workspace-scoped
+  // lookups, applied in the record's own workspace.
+  const localStored = (await chrome.storage.local.get(null)) ?? {};
+  return Object.entries(localStored).some(([key, record]) => otherWorkspace(record) && Boolean(
+    key.startsWith(TERMINAL_ACK_KEY_PREFIX)
+      ? inspectableJobFromAckTombstone(record, runId, record.workspace_id ?? null, recipe)
+      : key.startsWith(TERMINAL_OUTBOX_KEY_PREFIX)
+        && inspectableJobFromOutbox(record, runId, record.workspace_id ?? null, recipe)
+  ));
+}
+
+// The service worker is the job authority; a kept tab's content script still
+// lists its finished job as active, so the run-id dump paths say when it has
+// ended. Tab-id dumps stay gated: no live job in `jobs` is not proof it ended.
+function inspectJobIsTerminal(job) {
+  return job?.inspect_only === true || TERMINAL_STATUSES.has(job?.status);
+}
+
 async function handleInspectRun(message) {
   const adapter = siteAdapterForRecipe(message.payload?.recipe);
   const runId = String(message.payload?.run_id ?? "").trim();
@@ -2411,12 +2457,10 @@ async function handleInspectRun(message) {
       .map((job) => [job.job_id, job])
   ).values());
   if (inspectCandidates.length !== 1) {
-    const code = inspectCandidates.length === 0 ? "run_not_found" : "run_ambiguous";
+    const { code, text } = await runCandidatesError(message, adapter, runId, inspectCandidates);
     await postTerminalMessage(
       message,
-      errorEnvelope(messageJob(message), code, inspectCandidates.length === 0
-        ? `no durable ${adapter.displayName} job found for run ${runId}`
-        : `more than one durable ${adapter.displayName} job owns run ${runId}`, {
+      errorEnvelope(messageJob(message), code, text, {
           request_id: message.request_id,
           phase: "profile",
           side_effect_started: false
@@ -2662,12 +2706,10 @@ async function handleDumpPickerHtml(message) {
       .map((job) => [job.job_id, job])
   ).values());
   if (inspectCandidates.length !== 1) {
-    const code = inspectCandidates.length === 0 ? "run_not_found" : "run_ambiguous";
+    const { code, text } = await runCandidatesError(message, adapter, runId, inspectCandidates);
     await postTerminalMessage(
       message,
-      errorEnvelope(messageJob(message), code, inspectCandidates.length === 0
-        ? `no durable ${adapter.displayName} job found for run ${runId}`
-        : `more than one durable ${adapter.displayName} job owns run ${runId}`, {
+      errorEnvelope(messageJob(message), code, text, {
           request_id: message.request_id,
           phase: "profile",
           side_effect_started: false
@@ -2709,7 +2751,8 @@ async function handleDumpPickerHtml(message) {
         ownership_nonce: inspectJob.ownership_nonce,
         recipe: adapter.recipe,
         allow_live_job: allowLiveJob,
-        select_model: message.payload?.select_model === true
+        select_model: message.payload?.select_model === true,
+        job_terminal: inspectJobIsTerminal(inspectJob)
       });
       // Forward closed_after_dump so the Rust envelope does not always read
       // null (the content script computes it; the SW must pass it through).
@@ -2931,12 +2974,10 @@ async function handleDumpConversation(message) {
       .map((job) => [job.job_id, job])
   ).values());
   if (inspectCandidates.length !== 1) {
-    const code = inspectCandidates.length === 0 ? "run_not_found" : "run_ambiguous";
+    const { code, text } = await runCandidatesError(message, adapter, runId, inspectCandidates);
     await postTerminalMessage(
       message,
-      errorEnvelope(messageJob(message), code, inspectCandidates.length === 0
-        ? `no durable ${adapter.displayName} job found for run ${runId}`
-        : `more than one durable ${adapter.displayName} job owns run ${runId}`, {
+      errorEnvelope(messageJob(message), code, text, {
           request_id: message.request_id,
           phase: "profile",
           side_effect_started: false
@@ -2977,7 +3018,8 @@ async function handleDumpConversation(message) {
         workspace_id: message.workspace_id,
         ownership_nonce: inspectJob.ownership_nonce,
         recipe: adapter.recipe,
-        allow_live_job: allowLiveJob
+        allow_live_job: allowLiveJob,
+        job_terminal: inspectJobIsTerminal(inspectJob)
       });
       captured = { ...captured, tab_id: tab.id, url: tab.url ?? null, title: tab.title ?? null };
       break;
@@ -5389,7 +5431,6 @@ async function acquireBackendApiReadLease(recipe, nowMs = Date.now()) {
     if (earliestReady > nowMs) {
       return { ok: false };
     }
-    backendApiLiveOperations.add(recipe);
     const nextState = {
       ...state,
       next_ready_at_ms: nowMs + BACKEND_API_GATE_MIN_GAP_MS,
@@ -5397,6 +5438,9 @@ async function acquireBackendApiReadLease(recipe, nowMs = Date.now()) {
       generation
     };
     await writeBackendApiGateState(recipe, nextState);
+    // Add the live guard only after the write succeeds: a rejected write
+    // returns no lease, so nothing would release it (yz-ydj).
+    backendApiLiveOperations.add(recipe);
     return { ok: true, lease: { recipe, generation, acquired_at: nowMs } };
   });
 }
@@ -5597,27 +5641,29 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
   // still points at the old object; the node-change branch below must see the
   // spent state regardless of which object it reads.
   const wasEarlyConfirmationRead = Boolean(earlyConfirmationEligible && confirmationDue && confirmation);
-  if (wasEarlyConfirmationRead) {
-    job.backend_api_confirmation = {
-      ...confirmation,
-      early_confirmation_used: true
-    };
-  }
-  job.backend_api_last_fetch_at = now;
-  job.updated_at = now;
-  await persistJob(job);
-  // Bound the ENTIRE auth+conversation operation with ONE absolute deadline.
-  // The deadline is passed to the content script, which creates a single
-  // AbortController whose signal is passed to BOTH website fetches and stays
-  // active through both response-body reads. The SW awaits command settlement
-  // and releases the lease in finally (yz-5bd blocker: HTTP abort). yz-40u: it
-  // stops waiting only at the lease expiry, after the content script's own
-  // abort deadline: a tab that has not answered by then is not running the
-  // command, and the persisted lease would be reclaimed at that point anyway.
-  const operationDeadlineMs = Number(acquired.lease.acquired_at)
-    + BACKEND_API_READ_LEASE_TTL_MS
-    - BACKEND_API_READ_LEASE_SAFETY_MARGIN_MS;
+  // Every await after acquisition sits inside the try so finally always
+  // releases the lease, including a failed persistJob.
   try {
+    if (wasEarlyConfirmationRead) {
+      job.backend_api_confirmation = {
+        ...confirmation,
+        early_confirmation_used: true
+      };
+    }
+    job.backend_api_last_fetch_at = now;
+    job.updated_at = now;
+    await persistJob(job);
+    // Bound the ENTIRE auth+conversation operation with ONE absolute deadline.
+    // The deadline is passed to the content script, which creates a single
+    // AbortController whose signal is passed to BOTH website fetches and stays
+    // active through both response-body reads. The SW awaits command settlement
+    // and releases the lease in finally (yz-5bd blocker: HTTP abort). yz-40u: it
+    // stops waiting only at the lease expiry, after the content script's own
+    // abort deadline: a tab that has not answered by then is not running the
+    // command, and the persisted lease would be reclaimed at that point anyway.
+    const operationDeadlineMs = Number(acquired.lease.acquired_at)
+      + BACKEND_API_READ_LEASE_TTL_MS
+      - BACKEND_API_READ_LEASE_SAFETY_MARGIN_MS;
     const backendExtraction = await sendToTabWithin(job.tab_id, {
       type: "yoetz_fetch_conversation",
       job,
@@ -7024,6 +7070,29 @@ async function cleanupExpiredJobs() {
   }
   if (expiredKeys.length > 0 && chrome.storage.session.remove) {
     await chrome.storage.session.remove(expiredKeys);
+  }
+  await pruneAcknowledgedTerminalTombstones();
+}
+
+// Only a record whose cleanup is done goes: an unfinished one still drives
+// reconcileAcknowledgedTerminalTombstones, and unacknowledged results live in
+// the outbox, which this never touches.
+async function pruneAcknowledgedTerminalTombstones() {
+  if (!chrome.storage.local?.get || !chrome.storage.local?.remove) {
+    return;
+  }
+  const localStored = (await chrome.storage.local.get(null)) ?? {};
+  const cutoff = Date.now() - TERMINAL_ACK_RETENTION_MS;
+  const expiredKeys = Object.entries(localStored)
+    .filter(([key, tombstone]) => (
+      key.startsWith(TERMINAL_ACK_KEY_PREFIX)
+      && tombstone?.cleanup_pending === "done"
+      && Number.isSafeInteger(tombstone.acknowledged_at)
+      && tombstone.acknowledged_at < cutoff
+    ))
+    .map(([key]) => key);
+  if (expiredKeys.length > 0) {
+    await chrome.storage.local.remove(expiredKeys);
   }
 }
 
