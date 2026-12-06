@@ -2393,16 +2393,10 @@ async function runExistsInOtherWorkspace(runId, workspaceId, recipe) {
 }
 
 // The service worker is the job authority; a kept tab's content script still
-// lists its finished job as active, so the dump paths say when it has ended.
+// lists its finished job as active, so the run-id dump paths say when it has
+// ended. Tab-id dumps stay gated: no live job in `jobs` is not proof it ended.
 function inspectJobIsTerminal(job) {
   return job?.inspect_only === true || TERMINAL_STATUSES.has(job?.status);
-}
-
-function tabHasLiveJob(tabId, runId) {
-  return Array.from(jobs.values()).some((job) => (
-    !TERMINAL_STATUSES.has(job?.status)
-    && (job?.tab_id === tabId || (runId && job?.run_id === runId))
-  ));
 }
 
 async function handleInspectRun(message) {
@@ -2860,8 +2854,7 @@ async function dumpPickerByTabId(message, adapter, tabId) {
       recipe: adapter.recipe,
       allow_live_job: message.payload?.allow_live_job === true,
       select_model: message.payload?.select_model === true,
-      tab_addressed: true,
-      job_terminal: !tabHasLiveJob(tab.id, markerRunId)
+      tab_addressed: true
     });
     await postTerminalMessage(message, makeEnvelope("job_complete", {
       request_id: message.request_id,
@@ -3137,8 +3130,7 @@ async function dumpConversationByTabId(message, adapter, tabId) {
       // --tab-id mode: the content script resolves ownership from the tab's
       // own window.name against the URL marker run; job_id/nonce equality is
       // asserted between window.name and the verified ownership payload.
-      tab_addressed: true,
-      job_terminal: !tabHasLiveJob(tab.id, markerRunId)
+      tab_addressed: true
     });
     // The envelope echoes the request's run id (none in --tab-id mode): the
     // native host routes a terminal only to the client whose job/run match,
