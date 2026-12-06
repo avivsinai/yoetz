@@ -939,6 +939,12 @@ fn daemon_paths() -> Result<DaemonPaths> {
     )?))
 }
 
+/// The daemon script yoetz runs; `ps` shows this exact path.
+#[cfg(unix)]
+pub(crate) fn daemon_script_path() -> Option<PathBuf> {
+    daemon_paths().ok().map(|paths| paths.daemon_path)
+}
+
 #[cfg(test)]
 fn daemon_paths_for_home(home: &Path) -> DaemonPaths {
     daemon_paths_for_base_dir(&home.join(".yoetz"))
