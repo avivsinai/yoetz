@@ -1243,17 +1243,19 @@ fn protected_dotenv_env_vars(config: &Config) -> Vec<String> {
 
 /// Variable families a repo .env must not set, protected by rule rather than
 /// one by one: git's controls (`GIT_EXTERNAL_DIFF`, `GIT_CONFIG_*`, `GIT_DIR`,
-/// ...) and yoetz's state locations and executables (`YOETZ_*_PATH`,
-/// `YOETZ_*_DIR`, `YOETZ_*_BIN`).
+/// ...), yoetz's state locations and executables (`YOETZ_*_PATH`,
+/// `YOETZ_*_DIR`, `YOETZ_*_BIN`) and its safety opt-ins (`YOETZ_ALLOW_*`,
+/// `YOETZ_*_ALLOW_*`).
 fn is_protected_dotenv_env_family(key: &str) -> bool {
     // Windows env names are case-insensitive: `git_dir` sets `GIT_DIR`.
     #[cfg(windows)]
     let key = &key.to_ascii_uppercase();
     key.starts_with("GIT_")
         || (key.starts_with("YOETZ_")
-            && ["_PATH", "_DIR", "_BIN"]
+            && (["_PATH", "_DIR", "_BIN"]
                 .iter()
-                .any(|suffix| key.ends_with(suffix)))
+                .any(|suffix| key.ends_with(suffix))
+                || key.contains("_ALLOW_")))
 }
 
 fn protected_family_env_keys() -> impl Iterator<Item = String> {
@@ -6881,9 +6883,14 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn repo_dotenv_cannot_change_git_or_state_location_vars() {
-        // What git runs (a helper, or a git config under XDG_CONFIG_HOME) and
-        // where yoetz keeps its state.
-        for key in ["GIT_EXTERNAL_DIFF", "XDG_CONFIG_HOME", "YOETZ_BUDGET_PATH"] {
+        // What git runs (a helper, or a git config under XDG_CONFIG_HOME),
+        // where yoetz keeps its state, and its safety opt-ins.
+        for key in [
+            "GIT_EXTERNAL_DIFF",
+            "XDG_CONFIG_HOME",
+            "YOETZ_BUDGET_PATH",
+            "YOETZ_CDP_ALLOW_REMOTE",
+        ] {
             let before = env::var_os(key);
             let snapshot =
                 snapshot_protected_dotenv_env(&protected_dotenv_env_vars(&Config::default()));
