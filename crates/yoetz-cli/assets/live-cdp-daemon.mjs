@@ -1469,7 +1469,7 @@ function keyDefinitionFor(key) {
 }
 
 // daemon.ts
-var BASE_DIR = path.join(os.homedir(), ".yoetz");
+var BASE_DIR = process.env.YOETZ_LIVE_CDP_DAEMON_DIR || path.join(os.homedir(), ".yoetz");
 var SOCKET_PATH = process.platform === "win32" ? `\\\\.\\pipe\\yoetz-live-cdp-daemon-${sanitizePipeSegment(
   process.env.USERNAME || process.env.USER || os.userInfo().username || "user"
 )}` : path.join(BASE_DIR, "live-cdp-daemon.sock");

@@ -586,9 +586,7 @@ fn spawn_daemon(paths: &DaemonPaths) -> Result<()> {
     let log_for_stderr = log
         .try_clone()
         .with_context(|| format!("clone {}", paths.log_path.display()))?;
-    let mut process = Command::new("node");
-    process.arg(&paths.daemon_path);
-    process.current_dir(&paths.base_dir);
+    let mut process = daemon_command(paths);
     process.stdin(Stdio::null());
     process.stdout(Stdio::from(log));
     process.stderr(Stdio::from(log_for_stderr));
@@ -596,6 +594,15 @@ fn spawn_daemon(paths: &DaemonPaths) -> Result<()> {
         .spawn()
         .with_context(|| "failed to spawn Node for yoetz live-CDP daemon")?;
     Ok(())
+}
+
+fn daemon_command(paths: &DaemonPaths) -> Command {
+    let mut process = Command::new("node");
+    process.arg(&paths.daemon_path);
+    process.current_dir(&paths.base_dir);
+    // The daemon must use the same token, pid and socket dir Rust resolved.
+    process.env("YOETZ_LIVE_CDP_DAEMON_DIR", &paths.base_dir);
+    process
 }
 
 fn sync_text_file(path: &Path, contents: &str) -> Result<()> {
@@ -1373,6 +1380,36 @@ mod tests {
             assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
             assert_eq!(metadata.uid(), current_uid());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_reads_token_from_xdg_runtime_dir() {
+        // The bundle needs Node 22+ (global WebSocket); CI's Rust job may not have it.
+        if !node_is_available() {
+            eprintln!("skipping: Node 22+ not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let paths = daemon_paths_for_runtime_dir(&dir.path().join("run"));
+        fs::create_dir(dir.path().join("run")).unwrap();
+        ensure_daemon_asset(&paths).unwrap();
+        create_new_daemon_token(&paths).unwrap();
+
+        // --self-test reads the token, then exits before it binds the socket.
+        // HOME is an empty dir so the daemon never sees the real ~/.yoetz.
+        let mut child = daemon_command(&paths)
+            .arg("--self-test")
+            .env("HOME", &home)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(
+            wait_for_child_success(&mut child, Duration::from_secs(5)),
+            "live-CDP daemon did not find the token Rust wrote under XDG_RUNTIME_DIR"
+        );
     }
 
     #[test]
