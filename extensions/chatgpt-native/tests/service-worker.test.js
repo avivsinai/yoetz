@@ -9582,6 +9582,72 @@ test("service worker completes acknowledged terminal cleanup after a worker rest
   }
 });
 
+test("yz-r74: the heartbeat sweep prunes completed terminal-ack records past the replay horizon", async () => {
+  const originalChrome = globalThis.chrome;
+  const port = makePort();
+  const storage = makeStorage();
+  const localStorage = makeStorage();
+  const now = Date.now();
+  const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+  const tombstone = (jobId, acknowledgedAt) => ({
+    job_id: jobId,
+    run_id: `run_${jobId}`,
+    workspace_id: "workspace_test",
+    recipe: "chatgpt",
+    status: "complete",
+    terminal_type: "job_complete",
+    sequence: 0,
+    acknowledged_at: acknowledgedAt,
+    cleanup_pending: "done"
+  });
+  await storage.set({
+    "jobs.job_r74_old": {
+      job_id: "job_r74_old",
+      run_id: "run_job_r74_old",
+      workspace_id: "workspace_test",
+      status: "complete",
+      terminal_delivered_at: weekAgo,
+      started_at: weekAgo,
+      updated_at: weekAgo
+    }
+  });
+  await localStorage.set({
+    "terminal-ack.job_r74_old": tombstone("job_r74_old", weekAgo),
+    "terminal-ack.job_r74_recent": tombstone("job_r74_recent", now)
+  });
+  let onAlarm = null;
+  globalThis.chrome = chromeStub({
+    port,
+    storage,
+    localStorage,
+    tabs: {},
+    alarms: {
+      onAlarm: { addListener: (listener) => { onAlarm = listener; } },
+      create: () => {},
+      clear: () => {}
+    }
+  });
+
+  try {
+    await import(`../src/service-worker.js?yz_r74=${Date.now()}`);
+    onAlarm({ name: "yoetz-heartbeat" });
+    // The session sweep removing the old delivered shard marks the sweep as run.
+    await eventually(async () => (await storage.get("jobs.job_r74_old"))["jobs.job_r74_old"] === undefined);
+    assert.equal(
+      (await localStorage.get("terminal-ack.job_r74_old"))["terminal-ack.job_r74_old"],
+      undefined,
+      "a week-old acknowledged record whose cleanup is done must be pruned"
+    );
+    assert.equal(
+      (await localStorage.get("terminal-ack.job_r74_recent"))["terminal-ack.job_r74_recent"]?.cleanup_pending,
+      "done",
+      "a fresh acknowledged record must stay to suppress replay"
+    );
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
 test("service worker terminal_ack marks a too-large persisted envelope delivered", async () => {
   const originalChrome = globalThis.chrome;
   const port = makePort();

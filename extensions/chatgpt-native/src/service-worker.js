@@ -16,6 +16,10 @@ import { validateChatgptSurfaceProofReceipt } from "./surface-receipt.js";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 90 * 60 * 1000;
 const JOB_TTL_MS = 3 * 60 * 60 * 1000;
+// A terminal-ack record suppresses replay of its job's records and backs
+// inspect for JOB_TTL_MS after the ACK; once its cleanup is done it is pruned
+// after twice that, so the chrome.storage.local ledger stays bounded.
+const TERMINAL_ACK_RETENTION_MS = 2 * JOB_TTL_MS;
 const HEARTBEAT_ALARM = "yoetz-heartbeat";
 const RECONNECT_ALARM = "yoetz-reconnect";
 const TERMINAL_STATUSES = new Set(["complete", "cancelled", "failed", "manual_handoff", "state_lost", "terminal_delivery_lost"]);
@@ -7028,6 +7032,29 @@ async function cleanupExpiredJobs() {
   }
   if (expiredKeys.length > 0 && chrome.storage.session.remove) {
     await chrome.storage.session.remove(expiredKeys);
+  }
+  await pruneAcknowledgedTerminalTombstones();
+}
+
+// Only a record whose cleanup is done goes: an unfinished one still drives
+// reconcileAcknowledgedTerminalTombstones, and unacknowledged results live in
+// the outbox, which this never touches.
+async function pruneAcknowledgedTerminalTombstones() {
+  if (!chrome.storage.local?.get || !chrome.storage.local?.remove) {
+    return;
+  }
+  const localStored = (await chrome.storage.local.get(null)) ?? {};
+  const cutoff = Date.now() - TERMINAL_ACK_RETENTION_MS;
+  const expiredKeys = Object.entries(localStored)
+    .filter(([key, tombstone]) => (
+      key.startsWith(TERMINAL_ACK_KEY_PREFIX)
+      && tombstone?.cleanup_pending === "done"
+      && Number.isSafeInteger(tombstone.acknowledged_at)
+      && tombstone.acknowledged_at < cutoff
+    ))
+    .map(([key]) => key);
+  if (expiredKeys.length > 0) {
+    await chrome.storage.local.remove(expiredKeys);
   }
 }
 
