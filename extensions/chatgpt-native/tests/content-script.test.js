@@ -836,6 +836,53 @@ test("content script dump_picker_html serializes the open picker menu", async ()
   }
 });
 
+test("yz-6xb: dump_picker_html captures a kept tab whose job the service worker reports terminal", async () => {
+  const { send, restore } = await loadContentScript("yz_6xb_kept_tab", "https://chatgpt.com/c/conv-123?_yoetz=run_resume");
+  try {
+    const job = { ...resumeJob(), workspace_id: "workspace_test", ownership_nonce: "nonce-kept" };
+    // Prepare registers the job as active in this tab; nothing removes it when the run ends.
+    assert.equal((await send({ type: "yoetz_prepare_job", job })).ok, true);
+    const menuHtml = "<div role=\"menu\" data-state=\"open\"></div>";
+    const menuStub = {
+      outerHTML: menuHtml,
+      cloneNode: () => ({
+        outerHTML: menuHtml,
+        querySelectorAll: () => [],
+        getAttributeNames: () => [],
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        removeAttribute: () => {},
+        setAttribute: () => {},
+        matches: () => false,
+        attributes: [],
+        children: [],
+        nodeType: 1,
+        style: { setProperty() {} }
+      }),
+      hasAttribute: () => false,
+      attributes: [],
+      children: [],
+      nodeType: 1
+    };
+    globalThis.document.querySelector = (selector) => (String(selector).includes("role=\"menu\"") ? menuStub : null);
+    globalThis.document.body = { dispatchEvent: () => true };
+
+    const response = await send({
+      type: "yoetz_dump_picker_html",
+      job_id: job.job_id,
+      run_id: job.run_id,
+      workspace_id: job.workspace_id,
+      ownership_nonce: job.ownership_nonce,
+      recipe: "chatgpt",
+      job_terminal: true
+    });
+
+    assert.equal(response.ok, true, `a finished job's kept tab was refused: ${response.code} ${response.error}`);
+  } finally {
+    restore();
+  }
+});
+
 test("content script dump_picker_html fails with picker_not_mounted naming the page state when no picker is mounted", async () => {
   // gh-490: a content-script exception on a page without a picker must surface
   // as picker_not_mounted (not run_not_found), naming the page state so the

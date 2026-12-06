@@ -2357,6 +2357,54 @@ function selectSiteAuthProbeTab(tabs, adapter) {
   };
 }
 
+// Inspect candidates are scoped to the caller's workspace (its working
+// directory). A run started from another directory is not "not found": name
+// the fix instead of sending the operator to look for a missing tab.
+async function runCandidatesError(message, adapter, runId, candidates) {
+  if (candidates.length > 1) {
+    return { code: "run_ambiguous", text: `more than one durable ${adapter.displayName} job owns run ${runId}` };
+  }
+  if (await runExistsInOtherWorkspace(runId, message.workspace_id ?? null, adapter.recipe)) {
+    return {
+      code: "run_other_workspace",
+      text: `${adapter.displayName} run ${runId} was started from a different directory; run this command from the directory where the run started`
+    };
+  }
+  return { code: "run_not_found", text: `no durable ${adapter.displayName} job found for run ${runId}` };
+}
+
+async function runExistsInOtherWorkspace(runId, workspaceId, recipe) {
+  const otherWorkspace = (record) => record?.run_id === runId && (record.workspace_id ?? null) !== workspaceId;
+  if (Array.from(jobs.values()).some((job) => otherWorkspace(job) && (job.recipe ?? recipe) === recipe)) {
+    return true;
+  }
+  if (!chrome.storage.local?.get) {
+    return false;
+  }
+  // Same inspectable rules (TTL, owned tab, recipe) as the workspace-scoped
+  // lookups, applied in the record's own workspace.
+  const localStored = (await chrome.storage.local.get(null)) ?? {};
+  return Object.entries(localStored).some(([key, record]) => otherWorkspace(record) && Boolean(
+    key.startsWith(TERMINAL_ACK_KEY_PREFIX)
+      ? inspectableJobFromAckTombstone(record, runId, record.workspace_id ?? null, recipe)
+      : key.startsWith(TERMINAL_OUTBOX_KEY_PREFIX)
+        && inspectableJobFromOutbox(record, runId, record.workspace_id ?? null, recipe)
+  ));
+}
+
+// The service worker is the job authority; a kept tab's content script still
+// lists its finished job as active, so the dump paths say when it has ended.
+function inspectJobIsTerminal(job) {
+  return job?.inspect_only === true || TERMINAL_STATUSES.has(job?.status);
+}
+
+function tabHasLiveJob(tabId, runId) {
+  return Array.from(jobs.values()).some((job) => (
+    !TERMINAL_STATUSES.has(job?.status)
+    && (job?.tab_id === tabId || (runId && job?.run_id === runId))
+  ));
+}
+
 async function handleInspectRun(message) {
   const adapter = siteAdapterForRecipe(message.payload?.recipe);
   const runId = String(message.payload?.run_id ?? "").trim();
@@ -2415,12 +2463,10 @@ async function handleInspectRun(message) {
       .map((job) => [job.job_id, job])
   ).values());
   if (inspectCandidates.length !== 1) {
-    const code = inspectCandidates.length === 0 ? "run_not_found" : "run_ambiguous";
+    const { code, text } = await runCandidatesError(message, adapter, runId, inspectCandidates);
     await postTerminalMessage(
       message,
-      errorEnvelope(messageJob(message), code, inspectCandidates.length === 0
-        ? `no durable ${adapter.displayName} job found for run ${runId}`
-        : `more than one durable ${adapter.displayName} job owns run ${runId}`, {
+      errorEnvelope(messageJob(message), code, text, {
           request_id: message.request_id,
           phase: "profile",
           side_effect_started: false
@@ -2666,12 +2712,10 @@ async function handleDumpPickerHtml(message) {
       .map((job) => [job.job_id, job])
   ).values());
   if (inspectCandidates.length !== 1) {
-    const code = inspectCandidates.length === 0 ? "run_not_found" : "run_ambiguous";
+    const { code, text } = await runCandidatesError(message, adapter, runId, inspectCandidates);
     await postTerminalMessage(
       message,
-      errorEnvelope(messageJob(message), code, inspectCandidates.length === 0
-        ? `no durable ${adapter.displayName} job found for run ${runId}`
-        : `more than one durable ${adapter.displayName} job owns run ${runId}`, {
+      errorEnvelope(messageJob(message), code, text, {
           request_id: message.request_id,
           phase: "profile",
           side_effect_started: false
@@ -2713,7 +2757,8 @@ async function handleDumpPickerHtml(message) {
         ownership_nonce: inspectJob.ownership_nonce,
         recipe: adapter.recipe,
         allow_live_job: allowLiveJob,
-        select_model: message.payload?.select_model === true
+        select_model: message.payload?.select_model === true,
+        job_terminal: inspectJobIsTerminal(inspectJob)
       });
       // Forward closed_after_dump so the Rust envelope does not always read
       // null (the content script computes it; the SW must pass it through).
@@ -2815,7 +2860,8 @@ async function dumpPickerByTabId(message, adapter, tabId) {
       recipe: adapter.recipe,
       allow_live_job: message.payload?.allow_live_job === true,
       select_model: message.payload?.select_model === true,
-      tab_addressed: true
+      tab_addressed: true,
+      job_terminal: !tabHasLiveJob(tab.id, markerRunId)
     });
     await postTerminalMessage(message, makeEnvelope("job_complete", {
       request_id: message.request_id,
@@ -2935,12 +2981,10 @@ async function handleDumpConversation(message) {
       .map((job) => [job.job_id, job])
   ).values());
   if (inspectCandidates.length !== 1) {
-    const code = inspectCandidates.length === 0 ? "run_not_found" : "run_ambiguous";
+    const { code, text } = await runCandidatesError(message, adapter, runId, inspectCandidates);
     await postTerminalMessage(
       message,
-      errorEnvelope(messageJob(message), code, inspectCandidates.length === 0
-        ? `no durable ${adapter.displayName} job found for run ${runId}`
-        : `more than one durable ${adapter.displayName} job owns run ${runId}`, {
+      errorEnvelope(messageJob(message), code, text, {
           request_id: message.request_id,
           phase: "profile",
           side_effect_started: false
@@ -2981,7 +3025,8 @@ async function handleDumpConversation(message) {
         workspace_id: message.workspace_id,
         ownership_nonce: inspectJob.ownership_nonce,
         recipe: adapter.recipe,
-        allow_live_job: allowLiveJob
+        allow_live_job: allowLiveJob,
+        job_terminal: inspectJobIsTerminal(inspectJob)
       });
       captured = { ...captured, tab_id: tab.id, url: tab.url ?? null, title: tab.title ?? null };
       break;
@@ -3092,7 +3137,8 @@ async function dumpConversationByTabId(message, adapter, tabId) {
       // --tab-id mode: the content script resolves ownership from the tab's
       // own window.name against the URL marker run; job_id/nonce equality is
       // asserted between window.name and the verified ownership payload.
-      tab_addressed: true
+      tab_addressed: true,
+      job_terminal: !tabHasLiveJob(tab.id, markerRunId)
     });
     // The envelope echoes the request's run id (none in --tab-id mode): the
     // native host routes a terminal only to the client whose job/run match,

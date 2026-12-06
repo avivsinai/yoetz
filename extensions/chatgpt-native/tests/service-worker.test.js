@@ -3098,6 +3098,8 @@ test("service worker dump_picker_html forwards to the run's tab and relays the c
     // allow_live_job is threaded from the CLI payload through to the tab
     // message (was inert in r2).
     assert.equal(dumpMessage.allow_live_job, true);
+    // yz-6xb: the job is complete, so a kept tab's stale active entry must not gate the dump.
+    assert.equal(dumpMessage.job_terminal, true);
     const complete = port.messages.find((message) =>
       message.type === "job_complete" && message.job_id === "job_dump"
     );
@@ -3113,6 +3115,34 @@ test("service worker dump_picker_html forwards to the run's tab and relays the c
       "https://chatgpt.com/c/run?_yoetz=run_dump"
     );
     assert.equal(complete.payload.run_id, "run_dump");
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
+test("yz-6xb: dump_picker_html names the directory mismatch when the run belongs to another workspace", async () => {
+  const originalChrome = globalThis.chrome;
+  const port = makePort();
+  const storage = makeStorage();
+  await storage.set({
+    "jobs.job_other_ws": {
+      ...inspectableJob({ jobId: "job_other_ws", runId: "run_other_ws", tabId: 14 }),
+      workspace_id: "workspace_other"
+    }
+  });
+  globalThis.chrome = chromeStub({ port, storage, tabs: { query: async () => [] } });
+
+  try {
+    await import(`../src/service-worker.js?yz_6xb_other_ws=${Date.now()}`);
+    await eventually(() => port.messages.some((message) => message.type === "hello"));
+    port.messages.length = 0;
+
+    port.emit(envelope("dump_picker_html", "job_dump_other_ws", { run_id: "run_other_ws" }));
+
+    await eventually(() => port.messages.some((message) => message.type === "job_error"));
+    const error = port.messages.find((message) => message.type === "job_error");
+    assert.equal(error.payload.code, "run_other_workspace", `got ${error.payload.code}: ${error.payload.message}`);
+    assert.match(error.payload.message, /from the directory where the run started/);
   } finally {
     globalThis.chrome = originalChrome;
   }

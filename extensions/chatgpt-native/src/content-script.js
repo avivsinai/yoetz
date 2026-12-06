@@ -119,7 +119,8 @@ async function handleMessage(message) {
         recipe: message.recipe,
         allow_live_job: message.allow_live_job === true,
         tab_addressed: message.tab_addressed === true,
-        select_model: message.select_model === true
+        select_model: message.select_model === true,
+        job_terminal: message.job_terminal === true
       });
     case "yoetz_dump_conversation":
       return dumpConversation(message.run_id, {
@@ -128,7 +129,8 @@ async function handleMessage(message) {
         ownership_nonce: message.ownership_nonce,
         recipe: message.recipe,
         allow_live_job: message.allow_live_job === true,
-        tab_addressed: message.tab_addressed === true
+        tab_addressed: message.tab_addressed === true,
+        job_terminal: message.job_terminal === true
       });
     case "yoetz_auth_probe":
       return authProbe(message.recipe);
@@ -842,7 +844,7 @@ async function dumpConversation(runId, options = {}) {
         side_effect_started: false
       });
     }
-    if (parsed.job_id && activeJobs.has(parsed.job_id) && !options.allow_live_job) {
+    if (jobIsLiveInTab(parsed.job_id, options) && !options.allow_live_job) {
       throw commandError("live_job_conflict", `dump_conversation refused on a live job ${parsed.job_id}; pass --allow-live-job to opt in`, {
         phase: "profile",
         side_effect_started: false
@@ -865,13 +867,27 @@ async function dumpConversation(runId, options = {}) {
   }
   // Same live-job gate as dump_picker_html: a capture must not interfere with
   // a recipe mid model_selection. Refuse unless the caller opted in.
-  if (jobId && activeJobs.has(jobId) && !options.allow_live_job) {
+  if (jobIsLiveInTab(jobId, options) && !options.allow_live_job) {
     throw commandError("live_job_conflict", `dump_conversation refused on a live job ${jobId}; pass --allow-live-job to opt in`, {
       phase: "profile",
       side_effect_started: false
     });
   }
   return captureConversation(adapter, { jobId, runId });
+}
+
+// The service worker is the job authority. activeJobs keeps a job from
+// prepare until the content script is replaced, so on a kept tab a finished
+// job would stay "live"; job_terminal from the worker retires that entry.
+function jobIsLiveInTab(jobId, options) {
+  if (!jobId || !activeJobs.has(jobId)) {
+    return false;
+  }
+  if (options.job_terminal === true) {
+    activeJobs.delete(jobId);
+    return false;
+  }
+  return true;
 }
 
 // Shared read-only capture body for both addressing modes (run-id and
@@ -936,7 +952,7 @@ async function dumpPickerHtml(runId, options = {}) {
   // have its fail-closed reverification aborted by the dump's pointerdown on
   // the pill + Escape. Accept only acknowledged tombstone jobs (not in
   // activeJobs), or an explicit opt-in flag for a live job.
-  if (jobId && activeJobs.has(jobId) && !options.allow_live_job) {
+  if (jobIsLiveInTab(jobId, options) && !options.allow_live_job) {
     throw commandError("live_job_conflict", `dump_picker_html refused on a live job ${jobId}; pass --allow-live-job to opt in`, {
       phase: "profile",
       side_effect_started: false
@@ -944,7 +960,7 @@ async function dumpPickerHtml(runId, options = {}) {
   }
   // --select-model changes the model, so it never runs on a live job's tab,
   // whatever --allow-live-job says.
-  if (options.select_model === true && jobId && activeJobs.has(jobId)) {
+  if (options.select_model === true && jobIsLiveInTab(jobId, options)) {
     throw commandError("live_job_conflict", `dump_picker_html --select-model refused on a live job ${jobId}`, {
       phase: "profile",
       side_effect_started: false
