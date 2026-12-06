@@ -62,7 +62,9 @@ type PageSummary = {
   name: string | null;
 };
 
-const BASE_DIR = path.join(os.homedir(), ".yoetz");
+// yoetz passes the directory it resolved (XDG_RUNTIME_DIR/yoetz on Linux)
+// and wrote the token into; ~/.yoetz is only the fallback for a manual run.
+const BASE_DIR = process.env.YOETZ_LIVE_CDP_DAEMON_DIR || path.join(os.homedir(), ".yoetz");
 const SOCKET_PATH =
   process.platform === "win32"
     ? `\\\\.\\pipe\\yoetz-live-cdp-daemon-${sanitizePipeSegment(

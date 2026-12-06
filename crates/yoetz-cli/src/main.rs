@@ -1198,6 +1198,13 @@ const BASE_PROTECTED_DOTENV_ENV_VARS: &[&str] = &[
     "YOETZ_BROWSER_TARGET_PATH",
     "YOETZ_BROWSER_PROFILE",
     "YOETZ_CHATGPT_NATIVE_EXTENSION_DIR",
+    "YOETZ_CHROME_EXTENSION_NATIVE_SOCKET",
+    // Home and XDG dirs decide where yoetz keeps state and which git config
+    // git reads.
+    "HOME",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
+    "XDG_RUNTIME_DIR",
     // Prevent repo-local dotenv files from injecting code or changing dynamic
     // loader behavior in inherited child processes.
     "NODE_OPTIONS",
@@ -1234,14 +1241,47 @@ fn protected_dotenv_env_vars(config: &Config) -> Vec<String> {
     keys.into_iter().collect()
 }
 
+/// Variable families a repo .env must not set, protected by rule rather than
+/// one by one: git's controls (`GIT_EXTERNAL_DIFF`, `GIT_CONFIG_*`, `GIT_DIR`,
+/// ...), yoetz's state locations and executables (`YOETZ_*_PATH`,
+/// `YOETZ_*_DIR`, `YOETZ_*_BIN`) and its safety opt-ins (`YOETZ_ALLOW_*`,
+/// `YOETZ_*_ALLOW_*`).
+fn is_protected_dotenv_env_family(key: &str) -> bool {
+    // Windows env names are case-insensitive: `git_dir` sets `GIT_DIR`.
+    #[cfg(windows)]
+    let key = &key.to_ascii_uppercase();
+    key.starts_with("GIT_")
+        || (key.starts_with("YOETZ_")
+            && (["_PATH", "_DIR", "_BIN"]
+                .iter()
+                .any(|suffix| key.ends_with(suffix))
+                || key.contains("_ALLOW_")))
+}
+
+fn protected_family_env_keys() -> impl Iterator<Item = String> {
+    env::vars_os()
+        .filter_map(|(key, _)| key.into_string().ok())
+        .filter(|key| is_protected_dotenv_env_family(key))
+}
+
 fn snapshot_protected_dotenv_env(keys: &[String]) -> Vec<(String, Option<String>)> {
     keys.iter()
-        .map(|key| (key.clone(), env::var(key).ok()))
+        .cloned()
+        .chain(protected_family_env_keys())
+        .map(|key| {
+            let value = env::var(&key).ok();
+            (key, value)
+        })
         .collect()
 }
 
 fn restore_protected_dotenv_env(snapshot: &[(String, Option<String>)]) {
-    for (key, pre_value) in snapshot {
+    // A family key dotenv newly added was absent before the load.
+    let added = protected_family_env_keys()
+        .filter(|key| !snapshot.iter().any(|(known, _)| known == key))
+        .map(|key| (key, None));
+    let snapshot: Vec<_> = snapshot.iter().cloned().chain(added).collect();
+    for (key, pre_value) in &snapshot {
         let post_value = env::var(key).ok();
         if post_value != *pre_value {
             match pre_value {
@@ -5841,6 +5881,9 @@ fn git_diff(staged: bool, paths: &[String]) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.arg("diff");
     cmd.arg("--no-color");
+    // The diff is review input: never run repo-configured diff helpers.
+    cmd.arg("--no-ext-diff");
+    cmd.arg("--no-textconv");
     if staged {
         cmd.arg("--staged");
     }
@@ -6834,6 +6877,32 @@ mod tests {
                 BASE_PROTECTED_DOTENV_ENV_VARS.contains(&key),
                 "{key} must stay protected"
             );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn repo_dotenv_cannot_change_git_or_state_location_vars() {
+        // What git runs (a helper, or a git config under XDG_CONFIG_HOME),
+        // where yoetz keeps its state, and its safety opt-ins.
+        for key in [
+            "GIT_EXTERNAL_DIFF",
+            "XDG_CONFIG_HOME",
+            "YOETZ_BUDGET_PATH",
+            "YOETZ_CDP_ALLOW_REMOTE",
+        ] {
+            let before = env::var_os(key);
+            let snapshot =
+                snapshot_protected_dotenv_env(&protected_dotenv_env_vars(&Config::default()));
+            // What a repo .env line `KEY=./from-repo` does.
+            env::set_var(key, "./from-repo");
+            restore_protected_dotenv_env(&snapshot);
+            let after = env::var_os(key);
+            match &before {
+                Some(value) => env::set_var(key, value),
+                None => env::remove_var(key),
+            }
+            assert_eq!(after, before, "repo .env changed {key}");
         }
     }
 

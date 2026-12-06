@@ -254,10 +254,12 @@ pub fn ensure_budget(
         ));
     }
 
-    let reservation = add_reservation(&mut ledger, estimate)?;
+    let id = add_reservation(&mut ledger, estimate);
     save_ledger_unlocked(&ledger)?;
 
-    Ok(Some(reservation))
+    // Active only once persisted: its Drop re-takes the budget lock, which
+    // this function still holds if the save above fails.
+    Ok(Some(BudgetReservation { id, active: true }))
 }
 
 /// Record spend in an existing budget guard.
@@ -284,7 +286,7 @@ fn today_utc() -> String {
     OffsetDateTime::now_utc().date().to_string()
 }
 
-fn add_reservation(ledger: &mut BudgetLedger, estimate_usd: f64) -> Result<BudgetReservation> {
+fn add_reservation(ledger: &mut BudgetLedger, estimate_usd: f64) -> String {
     let id = reservation_id();
     let created_at = timestamp_utc();
     ledger.reservations.push(BudgetReservationEntry {
@@ -292,7 +294,7 @@ fn add_reservation(ledger: &mut BudgetLedger, estimate_usd: f64) -> Result<Budge
         reserved_usd: estimate_usd,
         created_at,
     });
-    Ok(BudgetReservation { id, active: true })
+    id
 }
 
 fn release_reservation(id: &str) -> Result<()> {
@@ -446,5 +448,34 @@ mod tests {
 
         env::remove_var("YOETZ_BUDGET_PATH");
         let _ = fs::remove_dir_all(&test_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn ensure_budget_returns_error_when_ledger_save_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let test_dir = temp_budget_path();
+        fs::create_dir_all(&test_dir).unwrap();
+        env::set_var("YOETZ_BUDGET_PATH", test_dir.join("budget.json"));
+        // The lock file exists and stays writable; the ledger temp file
+        // cannot be created in the read-only directory.
+        drop(acquire_budget_lock().unwrap());
+        fs::set_permissions(&test_dir, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(ensure_budget(Some(1.0), None, Some(10.0)).map(|_| ()));
+        });
+        let result = rx.recv_timeout(Duration::from_secs(5));
+
+        fs::set_permissions(&test_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        env::remove_var("YOETZ_BUDGET_PATH");
+        let _ = fs::remove_dir_all(&test_dir);
+        let result = result.expect("ensure_budget hung after a failed ledger save");
+        assert!(result.is_err(), "failed ledger save must return an error");
     }
 }
