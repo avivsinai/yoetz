@@ -3021,13 +3021,36 @@ fn clear_daemon_metadata() -> Result<()> {
     remove_if_exists(&daemon_metadata_path())
 }
 
+/// Writes owner-only: the daemon metadata holds the daemon's auth token.
 fn write_json_file<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
+        #[cfg(unix)]
+        crate::browser_extension_native::ensure_private_dir(parent)?;
+        #[cfg(not(unix))]
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
     let data = serde_json::to_string_pretty(value)?;
     let tmp_path = path.with_extension(format!("tmp-{}", std::process::id()));
-    fs::write(&tmp_path, data).with_context(|| format!("write {}", tmp_path.display()))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&tmp_path)
+        .with_context(|| format!("open {}", tmp_path.display()))?;
+    // A leftover temp file keeps its old mode; tighten it before writing.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("chmod 600 {}", tmp_path.display()))?;
+    }
+    file.write_all(data.as_bytes())
+        .with_context(|| format!("write {}", tmp_path.display()))?;
+    drop(file);
     fs::rename(&tmp_path, path)
         .with_context(|| format!("rename {} -> {}", tmp_path.display(), path.display()))
 }
@@ -4895,6 +4918,44 @@ mod tests {
 
         assert!(metadata.is_none());
         assert!(!daemon_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn daemon_metadata_token_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = lock_env();
+        let dir = tempdir().unwrap();
+        // An existing install: state dir and metadata from an older yoetz.
+        let state_dir = dir.path().join("state");
+        fs::create_dir(&state_dir).unwrap();
+        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let daemon_path = state_dir.join("live-attach-daemon.json");
+        fs::write(&daemon_path, "{}").unwrap();
+        fs::set_permissions(&daemon_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let _daemon = EnvVarGuard::set("YOETZ_LIVE_ATTACH_DAEMON_PATH", &daemon_path);
+
+        save_daemon_metadata(&DaemonMetadata {
+            pid: 1,
+            addr: "127.0.0.1:1".to_string(),
+            token: "secret".to_string(),
+            started_at_unix_ms: 0,
+        })
+        .unwrap();
+
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode(&daemon_path),
+            0o600,
+            "daemon token file readable by other users"
+        );
+        assert_eq!(
+            mode(&state_dir),
+            0o700,
+            "daemon state dir open to other users"
+        );
     }
 
     #[test]

@@ -4207,7 +4207,7 @@ fn set_private_file_mode(path: &Path, mode: u32) -> Result<()> {
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn ensure_private_dir(path: &Path) -> Result<()> {
+pub(crate) fn ensure_private_dir(path: &Path) -> Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     fs::create_dir_all(path).with_context(|| format!("create {}", path.display()))?;
