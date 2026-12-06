@@ -5389,7 +5389,6 @@ async function acquireBackendApiReadLease(recipe, nowMs = Date.now()) {
     if (earliestReady > nowMs) {
       return { ok: false };
     }
-    backendApiLiveOperations.add(recipe);
     const nextState = {
       ...state,
       next_ready_at_ms: nowMs + BACKEND_API_GATE_MIN_GAP_MS,
@@ -5397,6 +5396,9 @@ async function acquireBackendApiReadLease(recipe, nowMs = Date.now()) {
       generation
     };
     await writeBackendApiGateState(recipe, nextState);
+    // Add the live guard only after the write succeeds: a rejected write
+    // returns no lease, so nothing would release it (yz-ydj).
+    backendApiLiveOperations.add(recipe);
     return { ok: true, lease: { recipe, generation, acquired_at: nowMs } };
   });
 }
@@ -5597,27 +5599,29 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
   // still points at the old object; the node-change branch below must see the
   // spent state regardless of which object it reads.
   const wasEarlyConfirmationRead = Boolean(earlyConfirmationEligible && confirmationDue && confirmation);
-  if (wasEarlyConfirmationRead) {
-    job.backend_api_confirmation = {
-      ...confirmation,
-      early_confirmation_used: true
-    };
-  }
-  job.backend_api_last_fetch_at = now;
-  job.updated_at = now;
-  await persistJob(job);
-  // Bound the ENTIRE auth+conversation operation with ONE absolute deadline.
-  // The deadline is passed to the content script, which creates a single
-  // AbortController whose signal is passed to BOTH website fetches and stays
-  // active through both response-body reads. The SW awaits command settlement
-  // and releases the lease in finally (yz-5bd blocker: HTTP abort). yz-40u: it
-  // stops waiting only at the lease expiry, after the content script's own
-  // abort deadline: a tab that has not answered by then is not running the
-  // command, and the persisted lease would be reclaimed at that point anyway.
-  const operationDeadlineMs = Number(acquired.lease.acquired_at)
-    + BACKEND_API_READ_LEASE_TTL_MS
-    - BACKEND_API_READ_LEASE_SAFETY_MARGIN_MS;
+  // Every await after acquisition sits inside the try so finally always
+  // releases the lease, including a failed persistJob.
   try {
+    if (wasEarlyConfirmationRead) {
+      job.backend_api_confirmation = {
+        ...confirmation,
+        early_confirmation_used: true
+      };
+    }
+    job.backend_api_last_fetch_at = now;
+    job.updated_at = now;
+    await persistJob(job);
+    // Bound the ENTIRE auth+conversation operation with ONE absolute deadline.
+    // The deadline is passed to the content script, which creates a single
+    // AbortController whose signal is passed to BOTH website fetches and stays
+    // active through both response-body reads. The SW awaits command settlement
+    // and releases the lease in finally (yz-5bd blocker: HTTP abort). yz-40u: it
+    // stops waiting only at the lease expiry, after the content script's own
+    // abort deadline: a tab that has not answered by then is not running the
+    // command, and the persisted lease would be reclaimed at that point anyway.
+    const operationDeadlineMs = Number(acquired.lease.acquired_at)
+      + BACKEND_API_READ_LEASE_TTL_MS
+      - BACKEND_API_READ_LEASE_SAFETY_MARGIN_MS;
     const backendExtraction = await sendToTabWithin(job.tab_id, {
       type: "yoetz_fetch_conversation",
       job,
