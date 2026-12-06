@@ -236,6 +236,11 @@ jobs:
           shared-key: rust-test-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-bin: false
+      # The live-CDP daemon tests run the bundled daemon under Node 22+.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        if: needs.changes.outputs.light_only != 'true'
+        with:
+          node-version: 24
       - run: cargo test --workspace
         if: needs.changes.outputs.light_only != 'true'
 

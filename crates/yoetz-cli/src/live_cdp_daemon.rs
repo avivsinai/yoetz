@@ -1391,8 +1391,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn daemon_reads_token_from_xdg_runtime_dir() {
-        // The bundle needs Node 22+ (global WebSocket); CI's Rust job may not have it.
+        // The bundle needs Node 22+ (global WebSocket). CI installs it, so
+        // only a local run without Node may skip.
         if !node_is_available() {
+            assert!(
+                env::var_os("CI").is_none(),
+                "Node 22+ is required on PATH in CI"
+            );
             eprintln!("skipping: Node 22+ not on PATH");
             return;
         }
