@@ -466,6 +466,31 @@ test("content script accepts the bound command envelope and rejects a stale inje
   }
 });
 
+test("yz-v34: content script accepts the worker's secure rate-limit modal recovery commands", async () => {
+  const { send, restore } = await loadContentScript("yz_v34_rate_limit_modal", "https://chatgpt.com/");
+  try {
+    const probe = await send({ type: "yoetz_probe", recipe: "chatgpt" });
+    const job = { job_id: "job_modal", run_id: "run_modal", recipe: "chatgpt" };
+    const contract = {
+      content_script_instance_id: probe.payload.content_script_instance_id,
+      content_script_build: probe.payload.content_script_build,
+      content_script_recipe: "chatgpt",
+      required_content_script_capabilities: probe.payload.capabilities
+    };
+    for (const command of ["yoetz_dismiss_rate_limit_modal", "yoetz_rate_limit_modal_state"]) {
+      const response = await send({
+        type: "yoetz_secure_command",
+        command,
+        content_script_contract: contract,
+        payload: { type: command, job }
+      });
+      assert.equal(response.ok, true, `${command} rejected: ${response.code} ${response.error}`);
+    }
+  } finally {
+    restore();
+  }
+});
+
 test("content script reports restored waiting-for-file bind failures before side effects", async () => {
   const { send, restore } = await loadContentScript("bind_waiting_for_file", "https://chatgpt.com/");
   try {
@@ -806,6 +831,53 @@ test("content script dump_picker_html serializes the open picker menu", async ()
     assert.match(response.payload.html, /role="menu"/);
     assert.equal(response.payload.opened_by_us, false);
     assert.ok(Number.isFinite(response.payload.bytes));
+  } finally {
+    restore();
+  }
+});
+
+test("yz-6xb: dump_picker_html captures a kept tab whose job the service worker reports terminal", async () => {
+  const { send, restore } = await loadContentScript("yz_6xb_kept_tab", "https://chatgpt.com/c/conv-123?_yoetz=run_resume");
+  try {
+    const job = { ...resumeJob(), workspace_id: "workspace_test", ownership_nonce: "nonce-kept" };
+    // Prepare registers the job as active in this tab; nothing removes it when the run ends.
+    assert.equal((await send({ type: "yoetz_prepare_job", job })).ok, true);
+    const menuHtml = "<div role=\"menu\" data-state=\"open\"></div>";
+    const menuStub = {
+      outerHTML: menuHtml,
+      cloneNode: () => ({
+        outerHTML: menuHtml,
+        querySelectorAll: () => [],
+        getAttributeNames: () => [],
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        removeAttribute: () => {},
+        setAttribute: () => {},
+        matches: () => false,
+        attributes: [],
+        children: [],
+        nodeType: 1,
+        style: { setProperty() {} }
+      }),
+      hasAttribute: () => false,
+      attributes: [],
+      children: [],
+      nodeType: 1
+    };
+    globalThis.document.querySelector = (selector) => (String(selector).includes("role=\"menu\"") ? menuStub : null);
+    globalThis.document.body = { dispatchEvent: () => true };
+
+    const response = await send({
+      type: "yoetz_dump_picker_html",
+      job_id: job.job_id,
+      run_id: job.run_id,
+      workspace_id: job.workspace_id,
+      ownership_nonce: job.ownership_nonce,
+      recipe: "chatgpt",
+      job_terminal: true
+    });
+
+    assert.equal(response.ok, true, `a finished job's kept tab was refused: ${response.code} ${response.error}`);
   } finally {
     restore();
   }
