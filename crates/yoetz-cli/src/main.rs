@@ -6862,6 +6862,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn repo_dotenv_cannot_add_git_control_vars() {
         let key = "GIT_EXTERNAL_DIFF";
         assert!(env::var_os(key).is_none(), "test needs {key} unset");
