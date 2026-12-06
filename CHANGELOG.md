@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.100] - 2026-12-06
 ### Added
 - Document Gemini 4 Neon setup and text requests through the direct Gemini API in the Yoetz skill.
 
@@ -26,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Security
 - A repository `.env` or `.env.local` can no longer choose what git runs, move yoetz state, or turn on yoetz safety opt-ins: `GIT_*`, `HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `YOETZ_*_PATH`/`_DIR`/`_BIN` and `YOETZ_*ALLOW*` keep the values the shell set. `yoetz review diff` also runs `git diff --no-ext-diff --no-textconv`.
 - The live-attach daemon writes its address and token only to owner-only files (0600) in an owner-only directory (0700).
+
 
 ## [0.5.99] - 2026-11-25
 ### Security
