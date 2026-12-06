@@ -466,6 +466,31 @@ test("content script accepts the bound command envelope and rejects a stale inje
   }
 });
 
+test("yz-v34: content script accepts the worker's secure rate-limit modal recovery commands", async () => {
+  const { send, restore } = await loadContentScript("yz_v34_rate_limit_modal", "https://chatgpt.com/");
+  try {
+    const probe = await send({ type: "yoetz_probe", recipe: "chatgpt" });
+    const job = { job_id: "job_modal", run_id: "run_modal", recipe: "chatgpt" };
+    const contract = {
+      content_script_instance_id: probe.payload.content_script_instance_id,
+      content_script_build: probe.payload.content_script_build,
+      content_script_recipe: "chatgpt",
+      required_content_script_capabilities: probe.payload.capabilities
+    };
+    for (const command of ["yoetz_dismiss_rate_limit_modal", "yoetz_rate_limit_modal_state"]) {
+      const response = await send({
+        type: "yoetz_secure_command",
+        command,
+        content_script_contract: contract,
+        payload: { type: command, job }
+      });
+      assert.equal(response.ok, true, `${command} rejected: ${response.code} ${response.error}`);
+    }
+  } finally {
+    restore();
+  }
+});
+
 test("content script reports restored waiting-for-file bind failures before side effects", async () => {
   const { send, restore } = await loadContentScript("bind_waiting_for_file", "https://chatgpt.com/");
   try {
