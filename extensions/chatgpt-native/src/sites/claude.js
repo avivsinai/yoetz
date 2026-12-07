@@ -32,11 +32,13 @@ function normalizeConversationId(value) {
 }
 
 function isAcceptableModelSelection(selection) {
+  const chipProof = selection?.model_proof_kind === "chip_fable_5_2_max"
+    && /^Fable 5\.2\s+Max\b/i.test(selection?.modelChip ?? "")
+    && selection?.menuClosed === true;
   return selection?.status === "selected"
     && selection?.requested_model === CLAUDE_MODEL
-    && selection?.modelVerified === true
-    && selection?.maxVerified === true
-    && selection?.model_used === "Fable 5 Max";
+    && selection?.model_used === "Fable 5 Max"
+    && (chipProof || (selection?.modelVerified === true && selection?.maxVerified === true));
 }
 
 function normalizedResponseText(value) {

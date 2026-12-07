@@ -1033,6 +1033,7 @@ test("fake Claude model picker preserves an already exact selection without clic
     assert.equal(result.model_used, "Fable 5 Max");
     assert.equal(fixture.fableClicks, 0);
     assert.equal(fixture.maxClicks, 0);
+    assert.equal(fixture.modelButtonClicks, 0, "matching chip must skip the model menu");
     assert.equal(fixture.modelButton.getAttribute("aria-expanded"), "false");
   } finally {
     globalThis.PointerEvent = previousPointerEvent;
@@ -1138,6 +1139,64 @@ test("fake Claude model picker never toggles a late-opening menu closed (gh-472)
     // the fix the first call retries and cancels the pending open, so the run
     // dies before reaching the later calls.
     assert.equal(fixture.modelButtonClicks, 3, "no openModelMenu call may retry-click a mounted-open trigger");
+  } finally {
+    globalThis.PointerEvent = previousPointerEvent;
+    globalThis.MouseEvent = previousMouseEvent;
+    globalThis.KeyboardEvent = previousKeyboardEvent;
+  }
+});
+
+// Live 2026-12-07: the Base UI trigger ignores a plain click(). Its pointer
+// sequence must include the trailing click when no menu items mounted on press.
+test("fake Claude model picker completes the pointer fallback with a click", async () => {
+  const fixture = makeClaudeModelFixture({ requiresPointerSequence: true });
+  const previousPointerEvent = globalThis.PointerEvent;
+  const previousMouseEvent = globalThis.MouseEvent;
+  const previousKeyboardEvent = globalThis.KeyboardEvent;
+  globalThis.PointerEvent = FakePointerEvent;
+  globalThis.MouseEvent = FakeMouseEvent;
+  globalThis.KeyboardEvent = FakeKeyboardEvent;
+  try {
+    const result = await configureModelState(fixture.root, { model_selection_timeout_ms: 100 });
+
+    assert.equal(result.status, "selected", JSON.stringify(result));
+    assert.equal(result.model_used, "Fable 5 Max");
+    assert.equal(fixture.modelButtonClicks, 6, "plain click plus pointer-sequence click for each opening");
+  } finally {
+    globalThis.PointerEvent = previousPointerEvent;
+    globalThis.MouseEvent = previousMouseEvent;
+    globalThis.KeyboardEvent = previousKeyboardEvent;
+  }
+});
+
+test("fake Claude model picker requires the user to acknowledge the Auto notice", async () => {
+  const fixture = makeClaudeModelFixture({ requiresDraftAcknowledgement: true });
+
+  await assert.rejects(
+    configureModelState(fixture.root, { model_selection_timeout_ms: 100 }),
+    (error) => error?.code === "manual_handoff"
+      && error?.phase === "model_selection"
+      && error?.side_effect_started === false
+      && /acknowledge yourself/.test(error?.message ?? "")
+  );
+  assert.equal(fixture.noticeAcknowledged, false);
+  assert.equal(fixture.modelButtonClicks, 0);
+});
+
+test("fake Claude model picker does not treat an older Fable chip as current", async () => {
+  const fixture = makeClaudeModelFixture({ initiallyConfigured: true, initialChip: "Fable 5.1 Max" });
+  const previousPointerEvent = globalThis.PointerEvent;
+  const previousMouseEvent = globalThis.MouseEvent;
+  const previousKeyboardEvent = globalThis.KeyboardEvent;
+  globalThis.PointerEvent = FakePointerEvent;
+  globalThis.MouseEvent = FakeMouseEvent;
+  globalThis.KeyboardEvent = FakeKeyboardEvent;
+  try {
+    const result = await configureModelState(fixture.root, { model_selection_timeout_ms: 100 });
+
+    assert.equal(result.status, "selected", JSON.stringify(result));
+    assert.ok(fixture.modelButtonClicks > 0, "older chip must open and prove the picker selection");
+    assert.ok(fixture.noticeAcknowledged === false);
   } finally {
     globalThis.PointerEvent = previousPointerEvent;
     globalThis.MouseEvent = previousMouseEvent;
@@ -1723,7 +1782,10 @@ function makeClaudeModelFixture({
   ignoreEscape = false,
   initiallyConfigured = false,
   offscreenFable = false,
-  delayedOpenMs = 0
+  delayedOpenMs = 0,
+  initialChip = null,
+  requiresPointerSequence = false,
+  requiresDraftAcknowledgement = false
 } = {}) {
   let menuOpen = false;
   let effortHovered = false;
@@ -1732,6 +1794,8 @@ function makeClaudeModelFixture({
   let fableClicks = 0;
   let maxClicks = 0;
   let modelButtonClicks = 0;
+  let draftNotice = null;
+  let noticeAcknowledged = false;
   // Late-open simulation (gh-472): the first click on a closed trigger
   // schedules the open on a timer instead of toggling synchronously, modelling
   // a throttled hidden tab where the menu mounts just after the bounded wait
@@ -1776,15 +1840,18 @@ function makeClaudeModelFixture({
         menuOpen = false;
         modelButton.setAttribute("aria-expanded", "false");
       }
+      if (event.type === "click") onClick(this, event);
       return true;
     }
   });
 
   const modelButton = control(
     { "data-testid": "model-selector-dropdown", "aria-expanded": "false" },
-    initiallyConfigured ? "Fable 5 Max" : "Sonnet 5 High",
-    () => {
+    initialChip ?? (initiallyConfigured ? "Fable 5.2 Max" : "Sonnet 5 High"),
+    (_element, event) => {
       modelButtonClicks += 1;
+      if (draftNotice || (requiresPointerSequence
+        && (!event || event.clientX <= 0 || event.clientY <= 0))) return;
       if (modelButton.getAttribute("aria-expanded") === "true") {
         menuOpen = false;
         effortHovered = false;
@@ -1852,11 +1919,19 @@ function makeClaudeModelFixture({
     effortHovered = false;
     closeAfterSelection();
   });
+  const acknowledge = control({}, "I acknowledge", () => {
+    draftNotice = null;
+    noticeAcknowledged = true;
+  });
+  draftNotice = requiresDraftAcknowledgement
+    ? { querySelectorAll: (selector) => selector === "button" ? [acknowledge] : [] }
+    : null;
   const root = {
     activeElement: modelButton,
     defaultView: { KeyboardEvent: FakeKeyboardEvent },
     querySelector(selector) {
       if (selector === "[data-testid='model-selector-dropdown']") return modelButton;
+      if (selector === "[data-draft-notice]") return draftNotice;
       return null;
     },
     querySelectorAll(selector) {
@@ -1894,6 +1969,7 @@ function makeClaudeModelFixture({
     get fableClicks() { return fableClicks; },
     get maxClicks() { return maxClicks; },
     get modelButtonClicks() { return modelButtonClicks; },
+    get noticeAcknowledged() { return noticeAcknowledged; },
     get hoverEvents() { return hoverEvents; },
     get sawMousePointer() { return sawMousePointer; }
   };

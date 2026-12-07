@@ -461,7 +461,26 @@ export async function ensureConversationLoaded(root = document, conversationId, 
 
 export async function configureModelState(root, job = {}) {
   const timeoutMs = Number(job.model_selection_timeout_ms) || 10000;
-  const modelButton = await waitForModelState(root, () => root.querySelector(MODEL_SELECTOR), 20000, "model selector");
+  let modelButton = await waitForModelState(root, () => root.querySelector(MODEL_SELECTOR), 20000, "model selector");
+  let modelChip = normalizeText(modelButton.innerText || modelButton.textContent);
+  if (/^Fable 5\.2\s+Max\b/i.test(modelChip)) {
+    await sleep(MODEL_MENU_SETTLE_MS);
+    modelButton = await waitForModelState(root, () => root.querySelector(MODEL_SELECTOR), 20000, "model selector");
+    modelChip = normalizeText(modelButton.innerText || modelButton.textContent);
+  }
+  if (/^Fable 5\.2\s+Max\b/i.test(modelChip)) {
+    const menuClosed = modelButton.getAttribute("aria-expanded") !== "true"
+      && openMenuItems(root, "[role='menuitemradio']").length === 0;
+    return {
+      status: "selected",
+      requested_model: "fable-5-max",
+      model_used: "Fable 5 Max",
+      menuClosed,
+      ...modelSelectionDiagnostics(root),
+      model_proof_kind: "chip_fable_5_2_max"
+    };
+  }
+  assertDraftNoticeHandled(root);
   await openModelMenu(root, modelButton, timeoutMs);
   const fable = await waitForModelOptional(root, () => openMenuItems(root, "[role='menuitemradio']")
     .find((element) => textStartsWith(element, "fable 5")), timeoutMs);
@@ -507,6 +526,7 @@ export async function configureModelState(root, job = {}) {
     requested_model: "fable-5-max",
     model_used: diagnostics.modelVerified && diagnostics.maxVerified ? "Fable 5 Max" : diagnostics.modelChip || null,
     menuClosed,
+    model_proof_kind: null,
     ...(menuClosed ? {} : { warning: "Claude model menu remained open after Escape; refusing to send" }),
     ...diagnostics
   };
@@ -822,6 +842,19 @@ function conversationIdFromLocation() {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+function assertDraftNoticeHandled(root) {
+  const notice = root.querySelector?.("[data-draft-notice]");
+  if (!notice) return;
+  const acknowledge = Array.from(notice.querySelectorAll?.("button") ?? [])
+    .find((element) => normalizeText(element.innerText || element.textContent) === "I acknowledge");
+  if (!acknowledge) return;
+  throw commandError(
+    "manual_handoff",
+    "Claude's new Auto notice requires your review. Open the yoetz-owned Claude tab, read it, and click I acknowledge yourself before rerunning the recipe.",
+    { phase: "model_selection", side_effect_started: false, state: "user_acknowledgement_required" }
+  );
+}
+
 async function openModelMenu(root, button, timeoutMs) {
   if (menuMountedOpen(root, button)) {
     await sleep(MODEL_MENU_SETTLE_MS);
@@ -851,7 +884,15 @@ async function openModelMenu(root, button, timeoutMs) {
         }
       }
     }
-    button.click();
+    // claude.ai 2026-12-07: a plain click() no longer opens the Base UI model
+    // menu. Retry the full mouse sequence. Only mounted menu items may abort
+    // before the trailing click: the trigger can report open on pointerdown
+    // while the menu still mounts on click.
+    if (attempt === 0) {
+      button.click();
+    } else {
+      await pressControl(button, () => openMenuItems(root, "[role='menuitemradio']").length > 0);
+    }
     const opened = await waitForModelOptional(
       root,
       () => menuMountedOpen(root, button),
@@ -915,6 +956,7 @@ async function verifyAlreadySelectedModel(root, modelButton, fable, timeoutMs) {
     requested_model: "fable-5-max",
     model_used: "Fable 5 Max",
     menuClosed,
+    model_proof_kind: null,
     ...(menuClosed ? {} : { warning: "Claude model menu remained open after Escape; refusing to send" }),
     ...diagnostics
   };
@@ -1030,6 +1072,28 @@ function visibleElements(root, selector) {
 // throttled hidden tab, so accept either the trigger attribute or mounted
 // menuitemradio options outside a retained closed menu. Opacity/animation
 // never gates this read (background tabs never animate).
+async function pressControl(element, menuItemsMounted) {
+  const view = element?.ownerDocument?.defaultView ?? globalThis;
+  const rect = element?.getBoundingClientRect?.();
+  const clientX = (rect?.left ?? 0) + (rect?.width ?? 0) / 2;
+  const clientY = (rect?.top ?? 0) + (rect?.height ?? 0) / 2;
+  const pointer = { bubbles: true, cancelable: true, composed: true, button: 0, pointerId: 1, pointerType: "mouse", isPrimary: true, clientX, clientY };
+  const mouse = { bubbles: true, cancelable: true, composed: true, button: 0, clientX, clientY };
+  element?.focus?.();
+  for (const [type, Ctor, init] of [
+    ["pointerdown", view.PointerEvent ?? view.MouseEvent, { ...pointer, buttons: 1 }],
+    ["mousedown", view.MouseEvent, { ...mouse, buttons: 1 }],
+    ["pointerup", view.PointerEvent ?? view.MouseEvent, { ...pointer, buttons: 0 }],
+    ["mouseup", view.MouseEvent, { ...mouse, buttons: 0 }],
+    ["click", view.MouseEvent, { ...mouse, buttons: 0, detail: 1 }]
+  ]) {
+    if (typeof Ctor === "function") element?.dispatchEvent?.(new Ctor(type, init));
+    if (menuItemsMounted()) return;
+    await sleep(25);
+    if (menuItemsMounted()) return;
+  }
+}
+
 function menuMountedOpen(root, button) {
   if (button?.getAttribute?.("aria-expanded") === "true") return true;
   return openMenuItems(root, "[role='menuitemradio']").length > 0;

@@ -5228,7 +5228,12 @@ function makeSplitViewPickerFixture({
   keyboardMode = "end",
   surface = "chat",
   rememberView = false,
-  pillGeneration = ""
+  pillGeneration = "",
+  mountOnClick = false,
+  splitViewPower = false,
+  viewToggleReadyMs = 0,
+  // Per checked family: { generation, slug, effort } shown by the closed pill.
+  pillByFamily = null
 } = {}) {
   const levels = ["Instant", "Medium", "High", "Extra High", "Pro"];
   const sliderMin = 0;
@@ -5243,6 +5248,7 @@ function makeSplitViewPickerFixture({
   let openCount = 0;
   let effortView = null;
   let familyView = null;
+  let openedAt = 0;
   const labelFor = (value) => levels[Math.max(sliderMin, Math.min(sliderMax, value))];
   const valueText = () => `${labelFor(currentNow)}, ${currentNow - sliderMin + 1} of ${sliderMax - sliderMin + 1}.`;
   const composer = new FakeElement("div", {
@@ -5255,18 +5261,28 @@ function makeSplitViewPickerFixture({
   const body = new FakeElement("body", {}, "Ask ChatGPT").append(form);
   appendChatSurfaceModeGroup(body, { surface });
 
-  const pillLabel = () => (pillGeneration ? `${pillGeneration} ${labelFor(currentNow)}` : labelFor(currentNow));
+  const pillFor = () => pillByFamily?.[currentFamily] ?? {};
+  const pillLabel = () => {
+    const generation = pillFor().generation ?? pillGeneration;
+    const effort = pillFor().effort ?? labelFor(currentNow);
+    return generation ? `${generation} ${effort}` : effort;
+  };
+  // Live markup: <span data-model-selection-label="gpt-5-6-pro">5.6</span> Pro.
+  const slugSpan = new FakeElement("span", {}, "");
   const updatePill = () => {
     pill.innerText = pillLabel();
     pill.textContent = pill.innerText;
+    if (pillFor().slug) slugSpan.setAttribute("data-model-selection-label", pillFor().slug);
+    else delete slugSpan.attrs["data-model-selection-label"];
   };
   const closeMenu = () => {
-    if (!menu) return;
-    body.children = body.children.filter((child) => child !== menu);
-    menu.parentElement = null;
-    menu = null;
-    effortView = null;
-    familyView = null;
+    if (menu) {
+      body.children = body.children.filter((child) => child !== menu);
+      menu.parentElement = null;
+      menu = null;
+      effortView = null;
+      familyView = null;
+    }
     pill.setAttribute("aria-expanded", "false");
     pill.setAttribute("data-state", "closed");
     updatePill();
@@ -5289,6 +5305,7 @@ function makeSplitViewPickerFixture({
   const openMenu = () => {
     if (menu) closeMenu();
     openCount += 1;
+    openedAt = Date.now();
     const slider = new FakeElement("span", {
       role: "slider",
       "aria-valuemin": String(sliderMin),
@@ -5307,11 +5324,14 @@ function makeSplitViewPickerFixture({
       }
     });
     const status = new FakeElement("span", { role: "status" }, valueText());
+    const sliderScope = splitViewPower
+      ? new FakeElement("div", { "data-model-picker-power-slider": "true" })
+      : new FakeElement("span", {}, "");
     const powerRow = new FakeElement("div", {
       role: "menuitem",
       "aria-label": "Power",
       "data-reasoning-slider": "true"
-    }, "Power").append(new FakeElement("span", {}, "").append(slider), status);
+    }, "Power").append(sliderScope.append(slider), status);
     // The toggle swaps the views; it has no aria-expanded/data-state and is
     // inert while the family view is active.
     const viewToggle = new FakeElement("div", {
@@ -5320,10 +5340,16 @@ function makeSplitViewPickerFixture({
       "data-model-picker-view-toggle": "true",
       onClick: () => {
         toggleClicks += 1;
+        if (viewToggleReadyMs > 0 && currentNow === sliderMin && Date.now() - openedAt < viewToggleReadyMs) {
+          closeMenu();
+          return;
+        }
         setFamilyViewActive(!familyViewActive);
       }
     }, "6 Pro");
-    effortView = new FakeElement("div", {}, "Select model Power").append(viewToggle, powerRow);
+    effortView = new FakeElement("div", splitViewPower
+      ? { "data-model-picker-view": "advanced", "data-effort-header": "true" }
+      : {}, "Select model Power").append(viewToggle, powerRow);
     familyView = new FakeElement("div", { inert: "", "aria-hidden": "true" });
     for (const radioLabel of families) {
       familyView.append(new FakeElement("div", {
@@ -5364,11 +5390,23 @@ function makeSplitViewPickerFixture({
     "data-state": "closed",
     "aria-controls": "split-view-menu",
     "data-codex-intelligence-trigger": "true",
-    onPointerDown: openMenu,
+    onPointerDown: () => {
+      if (mountOnClick) {
+        pill.setAttribute("aria-expanded", "true");
+        pill.setAttribute("data-state", "open");
+      } else {
+        openMenu();
+      }
+    },
+    onClick: () => {
+      if (mountOnClick && !menu) openMenu();
+    },
     onKeyDown: (event) => {
       if (event.key === "Escape") closeMenu();
     }
   }, pillLabel());
+  pill.append(slugSpan);
+  updatePill();
   form.append(pill);
   const doc = new FakeDocument(body);
 
@@ -5613,6 +5651,90 @@ test("split-view picker rejects a 5.5 Pro closed pill that names a listed family
 
   assert.equal(result.status, "unavailable", JSON.stringify(result));
   assert.equal(result.failure_reason, "family_composer_pill_unverified");
+});
+
+// Live 2026-12-07, ChatGPT Enterprise (fixture
+// 2026-12-07-enterprise-latest-5-6-pro-family-view.html): Latest is checked but
+// resolves to 5.6 Pro while GPT-6 rows are also listed. The driver must not
+// change the automatic family; Pro effort resolves to a supported model.
+const ENTERPRISE_DEC_FAMILIES = ["Latest", "GPT-6.2", "GPT-6", "GPT-5.6Leaving on December 23"];
+const LATEST_RESOLVES_5_6_PRO = { Latest: { generation: "5.6", slug: "gpt-5-6-pro" } };
+const FAST_PICKER = { pickerTimeoutMs: 100, picker_settle_ms: 5, intervalMs: 25 };
+
+// Enterprise trigger activation can report open on pointerdown while the
+// menu still mounts on the trailing click.
+test("split-view picker completes the click when pointerdown only opens the trigger", async () => {
+  const fixture = makeSplitViewPickerFixture({ mountOnClick: true });
+
+  const result = await configureModelState(fixture.doc, FAST_PICKER);
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.model_used, "Latest Pro");
+  assert.equal(fixture.openCount(), 2, "initial selection and post-close re-read");
+});
+
+test("split-view Instant waits for the interactive view and moves its power slider to Pro", async () => {
+  const fixture = makeSplitViewPickerFixture({
+    sliderNow: 0,
+    splitViewPower: true,
+    viewToggleReadyMs: 750
+  });
+
+  const result = await configureModelState(fixture.doc, {
+    pickerTimeoutMs: 1500,
+    picker_settle_ms: 5,
+    intervalMs: 25
+  });
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.model_used, "Latest Pro");
+  assert.equal(result.family_label, "Latest");
+  assert.equal(result.effort_move_method, "keyboard_end");
+  assert.ok(fixture.sliderKeys() >= 1);
+  assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
+});
+
+test("split-view picker keeps the automatic family when Latest resolves to 5.6 Pro", async () => {
+  const fixture = makeSplitViewPickerFixture({
+    families: ENTERPRISE_DEC_FAMILIES,
+    sliderNow: 1,
+    pillByFamily: { ...LATEST_RESOLVES_5_6_PRO, "GPT-6": { generation: "6", slug: "gpt-6-pro" } }
+  });
+
+  const result = await configureModelState(fixture.doc, FAST_PICKER);
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.model_used, "Latest Pro");
+  assert.equal(result.family_label, "Latest");
+  assert.equal(result.closed_pill_text, "5.6 Pro");
+  assert.equal(result.post_close_family_status, "verified");
+  assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
+});
+
+test("split-view picker falls back to Latest's 5.6 Pro when no GPT-6 row is listed", async () => {
+  const fixture = makeSplitViewPickerFixture({
+    families: ["Latest", "GPT-6.2", "GPT-5.6Leaving on December 23"],
+    sliderNow: 1,
+    pillByFamily: LATEST_RESOLVES_5_6_PRO
+  });
+
+  const result = await configureModelState(fixture.doc, FAST_PICKER);
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.family_label, "Latest");
+  assert.equal(result.post_close_family_status, "verified");
+  assert.match(result.warning, /resolves to gpt-5-6-pro/);
+  assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
+
+  // Without the plain Pro slug of the same version the pill still contradicts Latest.
+  for (const slug of ["", "gpt-5-6-sol-pro", "gpt-6-2-pro"]) {
+    const other = makeSplitViewPickerFixture({
+      families: ["Latest", "GPT-6.2", "GPT-5.6Leaving on December 23"],
+      pillByFamily: { Latest: { generation: "5.6", slug } }
+    });
+    const refused = await configureModelState(other.doc, FAST_PICKER);
+    assert.equal(refused.failure_reason, "family_composer_pill_unverified", slug);
+  }
 });
 
 test("yz-c1l: split-view picker with Sol checked clicks Latest in the family view", async () => {
@@ -6589,6 +6711,9 @@ function matchesSimpleSelector(element, selector) {
   }
   if (selector.includes('[data-message-author-role="assistant"]')) {
     return attr("data-message-author-role") === "assistant";
+  }
+  if (selector === "[data-model-selection-label]") {
+    return attr("data-model-selection-label") != null;
   }
   if (selector.includes('[data-message-model-slug]')) {
     return Boolean(attr("data-message-model-slug"));
