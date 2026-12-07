@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.101] - 2026-12-07
+### Security
+- Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [0.5.100] - 2026-12-06
 ### Added
 - Document Gemini 4 Neon setup and text requests through the direct Gemini API in the Yoetz skill.
