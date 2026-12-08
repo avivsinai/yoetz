@@ -2899,6 +2899,28 @@ test("ChatGPT model selection rejects a family change after the effort move", as
   assert.equal(result.family_label, "GPT-6");
 });
 
+test("ChatGPT post-close reread rejects a different automatic family", async () => {
+  const fixture = makeLatestPickerFixture({
+    family: "Latest",
+    effort: "Pro",
+    families: ["Latest", "GPT-6", "GPT-5.6 Sol"],
+    proLabel: "6 Pro",
+    pillLabelAfterSelection: "6 Pro",
+    familyAfterFirstClose: "GPT-6"
+  });
+
+  const result = await configureModelState(fixture.doc, {
+    pickerTimeoutMs: 100, picker_settle_ms: 5, intervalMs: 25, actionSettleMs: 5
+  });
+
+  assert.equal(result.status, "unavailable", "the post-close reread accepted GPT-6 after establishing Latest");
+  assert.equal(result.closed_pill_text, "6 Pro");
+  assert.equal(result.failure_reason, "post_close_model_reverification_failed");
+  assert.equal(result.family_label, "Latest");
+  assert.equal(result.post_close_family_status, "unverified");
+  assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, false);
+});
+
 // The label is documented by OpenAI; the menu uses the synthetic picker fixture.
 test("ChatGPT selects the documented 6 Pro row under Latest and verifies the send proof", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "High", proLabel: "6 Pro" });
@@ -4797,7 +4819,8 @@ function makeLatestPickerFixture({
   pillLabelAfterSelection = null,
   proLabel = "Pro",
   checkedProLabel = proLabel,
-  familyAfterEffortSelection = null
+  familyAfterEffortSelection = null,
+  familyAfterFirstClose = null
 }) {
   let currentFamily = family;
   let currentEffort = effort;
@@ -4842,6 +4865,9 @@ function makeLatestPickerFixture({
     familyMenu = null;
     familyTrigger?.setAttribute("aria-expanded", "false");
     familyTrigger?.setAttribute("data-state", "closed");
+    if (mainOpenCount === 1 && familyAfterFirstClose) {
+      currentFamily = familyAfterFirstClose;
+    }
   };
   const updatePill = (remount = false) => {
     const pillEffort = currentEffort === "Pro Extended" ? "Pro" : currentEffort;

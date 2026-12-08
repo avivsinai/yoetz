@@ -1808,7 +1808,9 @@ async function selectLatestChatProModel(root, options = {}) {
     post_close_picker_close_verification: null
   };
   if (closedPill.closed_pill_family_status === "skipped") {
-    postClose = await reverifyModelSelectionAfterClose(root, modelButton, verifiedEffortLabel, options);
+    postClose = await reverifyModelSelectionAfterClose(
+      root, modelButton, verifiedEffortLabel, familyOptionName(r.family.label), options
+    );
     if (!postClose.ok) {
       const quotaLocked = postClose.post_close_failure_reason === "effort_options_disabled";
       return selectionFailure(
@@ -2111,7 +2113,7 @@ async function closeModelPickerResult(root, modelButton, state = null, options =
   };
 }
 
-async function reverifyModelSelectionAfterClose(root, modelButton, initialEffortLabel, options = {}) {
+async function reverifyModelSelectionAfterClose(root, modelButton, initialEffortLabel, establishedFamily, options = {}) {
   const reopenedButton = await waitForModelButton(root, options);
   if (!reopenedButton) {
     return {
@@ -2148,7 +2150,11 @@ async function reverifyModelSelectionAfterClose(root, modelButton, initialEffort
   const observedEffortLabel = strongestProEffortLabel(initialEffortLabel, r.effort.label);
   const familySubmenu = await revealFamily(root, r, options);
   r = read(root, { familySurface: familySubmenu });
-  const familyStatus = r.family.checkedCount === 1 && familyIsLatest(r.family.label) ? "verified" : "unverified";
+  const familyStatus = r.family.checkedCount === 1
+    && familyIsLatest(r.family.label)
+    && familyOptionName(r.family.label) === establishedFamily
+    ? "verified"
+    : "unverified";
   const effortStatus = !r.effort.disabled && isChatProEffortLabel(r.effort.label) ? "verified" : "unverified";
   const disabledPro = effortStatus === "unverified" ? r.effort.disabled ? { reason: r.effort.disabledReason } : null : null;
   const close = await closeModelPickerResult(root, reopenedButton, r, { requireProPill: true });
