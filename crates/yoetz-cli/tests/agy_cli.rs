@@ -469,7 +469,9 @@ fn ask_rejects_extra_part_result() {
 #[test]
 fn ask_rejects_prompt_above_tested_total_limit_before_running() {
     let fixture = AgyFixture::new();
-    let prompt = "x".repeat(288 * 1024 + 1);
+    // A file, not argv: Linux caps one argument at 128 KiB.
+    let prompt_path = fixture.source_path.with_file_name("too-large.md");
+    fs::write(&prompt_path, "x".repeat(288 * 1024 + 1)).unwrap();
     let output = fixture
         .command()
         .args([
@@ -479,8 +481,8 @@ fn ask_rejects_prompt_above_tested_total_limit_before_running() {
             "agy",
             "--model",
             "gemini-4-neon-xhigh",
-            "--prompt",
-            &prompt,
+            "--prompt-file",
+            prompt_path.to_str().unwrap(),
         ])
         .output()
         .unwrap();
