@@ -170,20 +170,26 @@ yoetz ask --provider agy --model gemini-4-neon-xhigh \
 ```
 
 `--prompt-file` reuses the exact bundle markdown; do not create a second prompt
-format. Yoetz sends small prompts inline over stdin NDJSON. Bundles over ~180
-KB use ordered, byte-identical chunk files that agy reads in one turn; Yoetz
-verifies every read, which adds tool turns and tokens. `--timeout-secs`
-defaults to 180; XHigh can take many minutes, so use 600 for a medium bundle
-and up to 1800 for a large one. Empty output or incomplete coverage is an
-error.
+format. Yoetz sends small prompts as one inline NDJSON message. Larger prompts
+become ordered messages in one agy process: earlier parts get ACKs, then the
+last part asks for the answer. Concatenated parts preserve the input bytes.
+Yoetz requires one non-empty SUCCESS per part and uses only the last answer.
+Messages are capped at 180,000 bytes and total input at 294,912 bytes, based on
+the tested 289,046-byte bundle. Larger per-conversation limits are unknown;
+larger prompts fail before the consult.
+
+N turns need more time. `--timeout-secs` defaults to 180 and guards the whole
+process. XHigh on a large bundle can take many minutes, so use 600 for a medium
+bundle and up to 1800 for a large one. Empty output, failed or missing results,
+extra results, and any tool event are errors.
 
 Yoetz requests plan mode and the OS sandbox, which can be a no-op on unsupported
-hosts. Session settings allow `read_file(*)` and deny all command, unsandboxed,
-write_file, MCP, read_url, execute_url, and download_url actions. Deny overrides
-Allow, so user Allow rules cannot override this policy; user Deny rules still
-apply. Other settings remain inherited. The model may read any user-readable
-file and return its contents. Direct `browser_*` controls have no documented
-permission action, which is a known gap; instructions allow only `read_file`.
+hosts. Session settings deny all command, unsandboxed, read_file, write_file,
+MCP, read_url, execute_url, and download_url actions. No tools or file reads are
+allowed. Deny overrides Allow, so user Allow rules cannot override this policy;
+user Deny rules still apply. Other settings remain inherited. Direct
+`browser_*` controls have no documented permission action, which is a known
+gap.
 
 Use `agy/<model>` in a mixed council. The unsupported-options rules are the
 same as for Cursor. Antigravity saves conversations; no no-save option is

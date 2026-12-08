@@ -275,26 +275,32 @@ yoetz council -p "Challenge this design" \
   --models "agy/gemini-4-neon-xhigh,$OTHER_MODEL" --format json
 ```
 
-Yoetz sends small prompts inline over stdin NDJSON. Bundles over ~180 KB are
-split into ordered, byte-identical files that agy reads with `read_file` in one
-turn; Yoetz verifies every read and fails if coverage is incomplete. Paged
-delivery costs more tool turns and tokens. `--timeout-secs` defaults to 180;
-XHigh on a large bundle can take many minutes, so use 600 for a medium bundle
-and up to 1800 for a large one. The model id selects its effort, so
-`gemini-4-neon-xhigh` needs no separate effort flag. Empty responses and failed
-runs return an error instead of exiting silently.
+Yoetz sends small prompts as one inline NDJSON message. Larger prompts become
+ordered messages in the same agy process: each earlier part gets an ACK, then
+the last part asks for the answer. Concatenating the parts gives exactly the
+input bytes. Yoetz requires one non-empty SUCCESS result per part and returns
+only the final answer. The cap is 180,000 bytes per message; total input is
+limited to 294,912 bytes (the tested 289,046-byte bundle rounded down). The
+per-message cap is observed, but larger per-conversation limits are unknown;
+larger prompts fail before the consult.
+
+Multiple turns need more time. `--timeout-secs` defaults to 180 and guards the
+whole process. XHigh on a large bundle can take many minutes, so use 600 for a
+medium bundle and up to 1800 for a large one. The model id selects its effort,
+so `gemini-4-neon-xhigh` needs no separate effort flag. Empty responses, failed
+results, unexpected tools, and missing or extra results return an error instead
+of exiting silently.
 
 Yoetz requests plan mode and the OS sandbox from an empty temporary workspace.
 The sandbox has no effect when the host cannot provide it. Session permissions
-allow `read_file(*)`, and deny `command(*)`, `unsandboxed(*)`, `write_file(*)`,
-`mcp(*)`, `read_url(*)`, `execute_url(*)`, and `download_url(*)`. Deny takes
-precedence over Ask and Allow, so a user Allow rule cannot override this list;
-the user's own Deny rules still apply. Other Antigravity settings remain
-inherited. Thus the model can read any file your user can read, but the
-documented shell, write, MCP, and network actions are blocked and content comes
-back in the answer. The permission docs cover browser navigation and downloads,
-but document no action for direct `browser_*` controls; that is a known gap.
-The instructions allow only `read_file`.
+deny `command(*)`, `unsandboxed(*)`, `read_file(*)`, `write_file(*)`, `mcp(*)`,
+`read_url(*)`, `execute_url(*)`, and `download_url(*)`; there is no Allow rule.
+Deny takes precedence over Ask and Allow, so a user Allow rule cannot override
+this list; the user's own Deny rules still apply. Other Antigravity settings
+remain inherited. The model has no file-read access and receives the entire
+document in messages, not as files. The permission docs cover browser
+navigation and downloads, but document no action for direct `browser_*`
+controls; that is a known gap.
 
 Media, response schemas, explicit output-token limits, non-default temperature,
 and dollar budgets fail closed. Antigravity saves each call as a conversation;

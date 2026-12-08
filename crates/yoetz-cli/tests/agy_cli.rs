@@ -21,7 +21,6 @@ struct AgyFixture {
     source_path: PathBuf,
     args_path: PathBuf,
     stdin_path: PathBuf,
-    reconstructed_path: PathBuf,
 }
 
 impl AgyFixture {
@@ -34,7 +33,6 @@ impl AgyFixture {
         let source_path = dir.path().join("source.rs");
         let args_path = dir.path().join("agy-args.log");
         let stdin_path = dir.path().join("agy-stdin.log");
-        let reconstructed_path = dir.path().join("reconstructed.md");
         fs::create_dir(&bin_dir).unwrap();
         fs::write(&source_path, "fn answer() -> u8 { 42 }\n").unwrap();
         fs::write(&config_path, "[registry]\nauto_sync_secs = 0\n").unwrap();
@@ -52,7 +50,6 @@ impl AgyFixture {
             source_path,
             args_path,
             stdin_path,
-            reconstructed_path,
         };
         fixture.write_agy(
             r#"printf '%s\n' 'update available'
@@ -71,7 +68,6 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","stat
             .env("PATH", &self.bin_dir)
             .env("AGY_ARGS_PATH", &self.args_path)
             .env("AGY_STDIN_PATH", &self.stdin_path)
-            .env("AGY_RECONSTRUCTED_PATH", &self.reconstructed_path)
             .env_remove("OPENAI_API_KEY")
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("GEMINI_API_KEY")
@@ -110,7 +106,6 @@ printf '%s\n' "$@" > "$AGY_ARGS_PATH"
             r#"#!/bin/sh
 if [ "$1" = "models" ]; then
   printf 'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n'
-  exit 0
 fi
 printf '%s\n' 'not logged in: test account' >&2
 exit 1
@@ -124,78 +119,52 @@ exit 1
 
     fn large_prompt(&self) -> PathBuf {
         let path = self.source_path.with_file_name("large-prompt.md");
-        fs::write(&path, "x".repeat(200_000)).unwrap();
+        let mut text = String::new();
+        while text.len() <= 200_000 {
+            text.push_str(&format!("line: {:04} {}\n", text.len(), "é".repeat(80)));
+        }
+        fs::write(&path, text).unwrap();
         path
     }
 
-    fn complete_chunk_reads(&self) {
+    fn multipart_results(&self) {
         self.write_agy(
-            r#"test -f "$PWD/bundle.part-001-of-007.md" || exit 23
-/bin/cat "$PWD"/bundle.part-* > "$AGY_RECONSTRUCTED_PATH"
-emit_read() {
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{\"name\":\"read_file\",\"parameters\":{\"Path\":\"$PWD/$1\"},\"output\":\"1 lines, $2 bytes\"}}}"
-}
-emit_read bundle.part-002-of-007.md 32768
-emit_read bundle.part-001-of-007.md 32768
-emit_read bundle.part-003-of-007.md 32768
-emit_read bundle.part-004-of-007.md 32768
-emit_read bundle.part-005-of-007.md 32768
-emit_read bundle.part-006-of-007.md 32768
-emit_read bundle.part-002-of-007.md 32768
-printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{\"name\":\"read_file\",\"parameters\":{\"Path\":\"$PWD/bundle.part-002-of-007.md\",\"StartLine\":2,\"EndLine\":3},\"output\":\"2 lines, 100 bytes\"}}}"
-emit_read bundle.part-007-of-007.md 3392
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"chunk answer","usage":{}}}'
+            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","usage":{"input_tokens":11,"output_tokens":4,"thinking_tokens":2,"total_tokens":17}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"multipart answer","usage":{"input_tokens":7,"output_tokens":3,"thinking_tokens":1,"total_tokens":10}}}'
 "#,
         );
     }
 
-    fn incomplete_chunk_reads(&self) {
+    fn missing_result(&self) {
         self.write_agy(
-            r#"printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{\"name\":\"read_file\",\"parameters\":{\"Path\":\"$PWD/bundle.part-001-of-007.md\"},\"output\":\"1 lines, 32768 bytes\"}}}"
+            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","usage":{}}}'
+"#,
+        );
+    }
+
+    fn extra_result(&self) {
+        self.multipart_results();
+        let agy = self.bin_dir.join("agy");
+        let mut text = fs::read_to_string(&agy).unwrap();
+        text.push_str(
+            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","usage":{}}}'
+"#,
+        );
+        fs::write(agy, text).unwrap();
+    }
+
+    fn denied_empty_result(&self) {
+        self.write_agy(
+            r#"printf '%s\n' 'jetski: no output produced — a tool required the "read_file" permission that headless mode cannot prompt for, so it was auto-denied.' >&2
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"","denied_actions":[{"action":"read_file","display_name":"ReadFile"}],"usage":{}}}'
+"#,
+        );
+    }
+
+    fn tool_event(&self) {
+        self.write_agy(
+            r#"printf '%s\n' '{"event":"step_update","step_update":{"state":"ERROR","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/secret"}}}}'
 printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","usage":{}}}'
-"#,
-        );
-    }
-
-    fn late_chunk_receipts(&self) {
-        self.write_agy(
-            r#"emit_read() {
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{\"name\":\"read_file\",\"parameters\":{\"Path\":\"$PWD/$1\"},\"output\":\"1 lines, $2 bytes\"}}}"
-}
-emit_read bundle.part-001-of-007.md 32768
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","usage":{}}}'
-emit_read bundle.part-002-of-007.md 32768
-emit_read bundle.part-003-of-007.md 32768
-emit_read bundle.part-004-of-007.md 32768
-emit_read bundle.part-005-of-007.md 32768
-emit_read bundle.part-006-of-007.md 32768
-emit_read bundle.part-007-of-007.md 3392
-"#,
-        );
-    }
-
-    fn multiple_results(&self) {
-        self.write_agy(
-            r#"emit_read() {
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{\"name\":\"read_file\",\"parameters\":{\"Path\":\"$PWD/$1\"},\"output\":\"1 lines, $2 bytes\"}}}"
-}
-emit_read bundle.part-001-of-007.md 32768
-emit_read bundle.part-002-of-007.md 32768
-emit_read bundle.part-003-of-007.md 32768
-emit_read bundle.part-004-of-007.md 32768
-emit_read bundle.part-005-of-007.md 32768
-emit_read bundle.part-006-of-007.md 32768
-emit_read bundle.part-007-of-007.md 3392
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","usage":{}}}'
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"also must not pass","usage":{}}}'
-"#,
-        );
-    }
-
-    fn empty_response_after_denial(&self) {
-        self.write_agy(
-            r#"printf '%s\n' 'tool permission denied: run_command' >&2
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"  \n","error":"tool permission denied","usage":{}}}'
 "#,
         );
     }
@@ -239,6 +208,8 @@ fn ask_passes_existing_bundle_inline_and_prints_answer() {
             "What does answer return? Reply with one number.",
             "--files",
             fixture.source_path.to_str().unwrap(),
+            "--format",
+            "json",
         ])
         .output()
         .unwrap();
@@ -303,9 +274,9 @@ fn ask_passes_existing_bundle_inline_and_prints_answer() {
 }
 
 #[test]
-fn ask_fails_when_agy_denial_leaves_an_empty_response() {
+fn ask_rejects_denied_action_with_empty_real_result_shape() {
     let fixture = AgyFixture::new();
-    fixture.empty_response_after_denial();
+    fixture.denied_empty_result();
     let output = fixture
         .command()
         .args([
@@ -316,20 +287,38 @@ fn ask_fails_when_agy_denial_leaves_an_empty_response() {
             "--model",
             "gemini-4-neon-xhigh",
             "--prompt",
-            "run ls",
+            "read a file",
         ])
         .output()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("Antigravity CLI returned an empty response"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("tool permission denied"),
-        "stderr: {stderr}"
-    );
+    assert!(stderr.contains("part 1"), "stderr: {stderr}");
+    assert!(stderr.contains("read_file"), "stderr: {stderr}");
+}
+
+#[test]
+fn ask_rejects_unexpected_tool_event() {
+    let fixture = AgyFixture::new();
+    fixture.tool_event();
+    let output = fixture
+        .command()
+        .args([
+            "ask",
+            "--no-session",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt",
+            "answer",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unexpected tool event"), "stderr: {stderr}");
+    assert!(stderr.contains("read_file"), "stderr: {stderr}");
 }
 
 #[test]
@@ -363,9 +352,9 @@ fn ask_reports_login_error_when_agy_does_not_read_large_stdin() {
 }
 
 #[test]
-fn ask_delivers_large_prompt_as_byte_identical_chunks() {
+fn ask_delivers_large_prompt_as_byte_identical_inline_parts() {
     let fixture = AgyFixture::new();
-    fixture.complete_chunk_reads();
+    fixture.multipart_results();
     let prompt_path = fixture.large_prompt();
     let prompt_text = fs::read_to_string(&prompt_path).unwrap();
 
@@ -388,26 +377,47 @@ fn ask_delivers_large_prompt_as_byte_identical_chunks() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(json_stdout(&output)["content"], "chunk answer");
-    assert_eq!(
-        fs::read_to_string(&fixture.reconstructed_path).unwrap(),
-        prompt_text
-    );
-    let input: Value = serde_json::from_slice(&fs::read(&fixture.stdin_path).unwrap()).unwrap();
-    let instruction = input["message"]["content"].as_str().unwrap();
-    assert!(instruction.contains("consecutive parts of ONE document"));
-    assert!(instruction.contains("bundle.part-007-of-007.md"));
-    assert!(!instruction.contains(&prompt_text));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("7 chunks; verified 8 full-file reads"));
+    let payload = json_stdout(&output);
+    assert_eq!(payload["content"], "multipart answer");
+    assert_eq!(payload["usage"]["input_tokens"], 18);
+    assert_eq!(payload["usage"]["output_tokens"], 7);
+    assert_eq!(payload["usage"]["thoughts_tokens"], 3);
+    assert_eq!(payload["usage"]["total_tokens"], 27);
+
+    let stdin = fs::read(&fixture.stdin_path).unwrap();
+    let messages: Vec<Value> = serde_json::Deserializer::from_slice(&stdin)
+        .into_iter()
+        .map(|message| message.unwrap())
+        .collect();
+    assert_eq!(messages.len(), 2);
+    let mut reconstructed = String::new();
+    for (index, message) in messages.iter().enumerate() {
+        let text = message["message"]["content"].as_str().unwrap();
+        assert!(text.len() <= 180_000);
+        let (header, part) = text.split_once("\n\n").unwrap();
+        assert!(header.contains(&format!("Part {} of 2", index + 1)));
+        if index + 1 < messages.len() {
+            assert!(header.contains("Reply with only: ACK"));
+        } else {
+            assert!(header.contains("the last part"));
+        }
+        assert!(part.is_empty() || part.ends_with('\n'));
+        reconstructed.push_str(part);
+    }
+    assert_eq!(reconstructed.as_bytes(), prompt_text.as_bytes());
+    let args = fs::read_to_string(&fixture.args_path).unwrap();
+    assert!(args
+        .lines()
+        .zip(args.lines().skip(1))
+        .any(|pair| pair.0 == "--settings"
+            && !pair.1.contains("allow")
+            && pair.1.contains("read_file(*)")));
 }
 
 #[test]
-fn ask_rejects_chunk_receipts_after_the_terminal_result() {
+fn ask_rejects_missing_part_result() {
     let fixture = AgyFixture::new();
-    fixture.late_chunk_receipts();
-    let prompt_path = fixture.large_prompt();
-
+    fixture.missing_result();
     let output = fixture
         .command()
         .args([
@@ -418,21 +428,22 @@ fn ask_rejects_chunk_receipts_after_the_terminal_result() {
             "--model",
             "gemini-4-neon-xhigh",
             "--prompt-file",
-            prompt_path.to_str().unwrap(),
+            fixture.large_prompt().to_str().unwrap(),
         ])
         .output()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("after terminal result"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("missing result for part 2 of 2"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
-fn ask_rejects_multiple_terminal_results() {
+fn ask_rejects_extra_part_result() {
     let fixture = AgyFixture::new();
-    fixture.multiple_results();
-    let prompt_path = fixture.large_prompt();
-
+    fixture.extra_result();
     let output = fixture
         .command()
         .args([
@@ -443,24 +454,22 @@ fn ask_rejects_multiple_terminal_results() {
             "--model",
             "gemini-4-neon-xhigh",
             "--prompt-file",
-            prompt_path.to_str().unwrap(),
+            fixture.large_prompt().to_str().unwrap(),
         ])
         .output()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("multiple result events"),
+        stderr.contains("unexpected event after part 2"),
         "stderr: {stderr}"
     );
 }
 
 #[test]
-fn ask_fails_when_agy_does_not_read_every_chunk() {
+fn ask_rejects_prompt_above_tested_total_limit_before_running() {
     let fixture = AgyFixture::new();
-    fixture.incomplete_chunk_reads();
-    let prompt_path = fixture.large_prompt();
-
+    let prompt = "x".repeat(288 * 1024 + 1);
     let output = fixture
         .command()
         .args([
@@ -470,19 +479,17 @@ fn ask_fails_when_agy_does_not_read_every_chunk() {
             "agy",
             "--model",
             "gemini-4-neon-xhigh",
-            "--prompt-file",
-            prompt_path.to_str().unwrap(),
+            "--prompt",
+            &prompt,
         ])
         .output()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("294913 bytes"), "stderr: {stderr}");
     assert!(
-        stderr.contains("incomplete prompt read"),
+        stderr.contains("tested limit is 294912 bytes"),
         "stderr: {stderr}"
     );
-    assert!(
-        stderr.contains("first unverified chunk is bundle.part-002-of-007.md"),
-        "stderr: {stderr}"
-    );
+    assert!(!fixture.stdin_path.exists());
 }

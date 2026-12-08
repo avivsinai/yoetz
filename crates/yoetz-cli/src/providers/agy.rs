@@ -1,9 +1,7 @@
 use super::process::{bounded_diagnostic, remaining_timeout, run_output, ProcessTimeout};
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,18 +15,15 @@ const AGY_BINARY: &str = "agy";
 const CLI_NAME: &str = "Antigravity";
 const TESTED_AGY_VERSION: &str = "1.5.25";
 const INLINE_PREAMBLE: &str = "Do not use tools. Answer from the text below only.";
-// Deny rules override user allow rules and every execution mode. Read access
-// remains available for chunk files, as it is for a normal agy session.
-const CHUNKED_SESSION_PERMISSIONS: &str = r#"{"permissions":{"allow":["read_file(*)"],"deny":["command(*)","unsandboxed(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"]}}"#;
-const INLINE_SESSION_PERMISSIONS: &str = r#"{"permissions":{"deny":["command(*)","unsandboxed(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)","read_file(*)"]}}"#;
+// Deny rules override user allow rules and every execution mode.
+const SESSION_PERMISSIONS: &str = r#"{"permissions":{"deny":["command(*)","unsandboxed(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)","read_file(*)"]}}"#;
 // agy 1.5.25 clipped model-bound user content at 192,000 bytes on 2026-12-08.
-// Leave room for the inline preamble and its /plan wrapper.
+// Leave room for the message header and its /plan wrapper.
 const MAX_INLINE_PROMPT_BYTES: usize = 180_000;
-// agy 1.5.25 read_file capped each call at 46,080 bytes on 2026-12-08,
-// including long physical lines, and an unrestricted read returned at most 800
-// lines in the T3 probe. Keep margins below both observed per-read limits.
-const PROMPT_CHUNK_BYTES: usize = 32 * 1024;
-const PROMPT_CHUNK_LINES: usize = 600;
+const PART_HEADER_RESERVE_BYTES: usize = 160;
+// Only the 289,046-byte real multi-message run is verified. The per-message
+// cap is observed, but larger per-conversation limits are unknown.
+const MAX_TOTAL_PROMPT_BYTES: usize = 288 * 1024;
 
 #[derive(Debug, Error)]
 pub(crate) enum AgyError {
@@ -42,8 +37,8 @@ pub(crate) enum AgyError {
     RunFailed(String),
     #[error("Antigravity CLI returned an empty response: {0}")]
     EmptyResponse(String),
-    #[error("Antigravity CLI returned an incomplete prompt read: {0}")]
-    IncompletePrompt(String),
+    #[error("Antigravity CLI prompt is {size} bytes; the tested limit is {limit} bytes. Split the bundle before asking")]
+    PromptTooLarge { size: usize, limit: usize },
     #[error("Antigravity CLI output format changed (expected agy {version}): {detail}")]
     OutputFormatChanged {
         version: &'static str,
@@ -71,14 +66,6 @@ pub(crate) struct AgyDiscovery {
 
 pub(crate) type AgyDiscoveryOutcome = std::result::Result<AgyDiscovery, String>;
 
-#[derive(Debug)]
-struct PromptChunk {
-    name: String,
-    path: PathBuf,
-    bytes: usize,
-    lines: usize,
-}
-
 #[derive(Debug, Deserialize)]
 struct AgyResult {
     conversation_id: Option<String>,
@@ -86,7 +73,14 @@ struct AgyResult {
     response: String,
     error: Option<String>,
     #[serde(default)]
+    denied_actions: Vec<AgyDeniedAction>,
+    #[serde(default)]
     usage: AgyUsage,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyDeniedAction {
+    action: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -113,6 +107,13 @@ pub(crate) async fn complete(
     timeout_duration: Duration,
     discovery: &Arc<OnceCell<AgyDiscoveryOutcome>>,
 ) -> Result<AgyCompletion> {
+    if prompt.len() > MAX_TOTAL_PROMPT_BYTES {
+        return Err(AgyError::PromptTooLarge {
+            size: prompt.len(),
+            limit: MAX_TOTAL_PROMPT_BYTES,
+        }
+        .into());
+    }
     let started = Instant::now();
     let discovery = cached_discovery(timeout_duration, discovery).await?;
     let remaining = remaining_timeout(timeout_duration, started.elapsed(), CLI_NAME)
@@ -160,24 +161,21 @@ async fn complete_with_discovered(
     }
 
     let workspace = TempDir::new().context("create isolated Antigravity workspace")?;
-    let inline_prompt = format!("{INLINE_PREAMBLE}\n\n{prompt}");
-    let chunks = if inline_prompt.len() <= MAX_INLINE_PROMPT_BYTES {
-        Vec::new()
-    } else {
-        write_prompt_chunks(workspace.path(), prompt)?
-    };
-    let prompt = if chunks.is_empty() {
-        inline_prompt
-    } else {
-        chunk_instruction(&chunks)
-    };
-    let mut input = serde_json::to_vec(&serde_json::json!({
-        "event": "user",
-        "message": {"role": "user", "content": prompt}
-    }))
-    .context("serialize Antigravity CLI input")?;
-    input.push(b'\n');
-    let args = completion_args(invocation_model, timeout_duration, chunks.is_empty());
+    let messages = prompt_messages(prompt);
+    let part_count = messages.len();
+    let mut input = Vec::new();
+    for content in messages {
+        serde_json::to_writer(
+            &mut input,
+            &serde_json::json!({
+                "event": "user",
+                "message": {"role": "user", "content": content}
+            }),
+        )
+        .context("serialize Antigravity CLI input")?;
+        input.push(b'\n');
+    }
+    let args = completion_args(invocation_model, timeout_duration);
     let output = run_output(
         binary,
         &args,
@@ -189,58 +187,47 @@ async fn complete_with_discovered(
     .await
     .map_err(map_process_error)?
     .ok_or(AgyError::NotInstalled)?;
-    parse_completion(output, &chunks)
+    parse_completion(output, part_count)
 }
 
-fn write_prompt_chunks(workspace: &Path, prompt: &str) -> Result<Vec<PromptChunk>> {
-    let ranges = prompt_chunk_ranges(prompt);
+fn prompt_messages(prompt: &str) -> Vec<String> {
+    let inline = format!("{INLINE_PREAMBLE}\n\n{prompt}");
+    if inline.len() <= MAX_INLINE_PROMPT_BYTES {
+        return vec![inline];
+    }
+
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < prompt.len() {
+        let mut end =
+            (start + MAX_INLINE_PROMPT_BYTES - PART_HEADER_RESERVE_BYTES).min(prompt.len());
+        while !prompt.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some(newline) = prompt[start..end].rfind('\n') {
+            end = start + newline + 1;
+        }
+        ranges.push((start, end));
+        start = end;
+    }
     let total = ranges.len();
     ranges
         .into_iter()
         .enumerate()
         .map(|(index, (start, end))| {
-            let content = &prompt[start..end];
-            let name = format!("bundle.part-{:03}-of-{total:03}.md", index + 1);
-            let path = workspace.join(&name);
-            std::fs::write(&path, content)
-                .with_context(|| format!("write isolated Antigravity prompt chunk {name}"))?;
-            Ok(PromptChunk {
-                name,
-                path,
-                bytes: content.len(),
-                lines: content.lines().count(),
-            })
+            let part = index + 1;
+            let header = if part < total {
+                format!(
+                    "Part {part} of {total} of ONE document. More parts follow. Do not answer yet. Reply with only: ACK"
+                )
+            } else {
+                format!(
+                    "Part {part} of {total}, the last part. The {total} parts in order are one document. Do not use tools. Now answer from the whole document."
+                )
+            };
+            format!("{header}\n\n{}", &prompt[start..end])
         })
         .collect()
-}
-
-fn prompt_chunk_ranges(prompt: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    while start < prompt.len() {
-        let mut end = (start + PROMPT_CHUNK_BYTES).min(prompt.len());
-        while !prompt.is_char_boundary(end) {
-            end -= 1;
-        }
-        if let Some((index, _)) = prompt[start..end]
-            .match_indices('\n')
-            .nth(PROMPT_CHUNK_LINES - 1)
-        {
-            end = start + index + 1;
-        }
-        ranges.push((start, end));
-        start = end;
-    }
-    ranges
-}
-
-fn chunk_instruction(chunks: &[PromptChunk]) -> String {
-    let mut instruction = "The files listed below are consecutive parts of ONE document, split at arbitrary byte positions. Read every file with exactly one unrestricted read_file call per file, in the listed order, before answering. Do not set ByteOffset, StartLine, or EndLine. Do not use shell commands or other tools. Answer from that document only.\n\n".to_string();
-    for chunk in chunks {
-        instruction.push_str(&chunk.name);
-        instruction.push('\n');
-    }
-    instruction
 }
 
 pub(crate) fn invocation_model(model: &str) -> &str {
@@ -250,7 +237,7 @@ pub(crate) fn invocation_model(model: &str) -> &str {
     }
 }
 
-fn completion_args(model: &str, timeout_duration: Duration, inline: bool) -> Vec<OsString> {
+fn completion_args(model: &str, timeout_duration: Duration) -> Vec<OsString> {
     vec![
         "--print=".into(),
         "--input-format".into(),
@@ -261,12 +248,7 @@ fn completion_args(model: &str, timeout_duration: Duration, inline: bool) -> Vec
         "plan".into(),
         "--sandbox".into(),
         "--settings".into(),
-        if inline {
-            INLINE_SESSION_PERMISSIONS
-        } else {
-            CHUNKED_SESSION_PERMISSIONS
-        }
-        .into(),
+        SESSION_PERMISSIONS.into(),
         "--model".into(),
         model.into(),
         "--print-timeout".into(),
@@ -298,17 +280,19 @@ async fn discover_agy(timeout_duration: Duration) -> Result<AgyDiscovery> {
     })
 }
 
-fn parse_completion(output: Output, chunks: &[PromptChunk]) -> Result<AgyCompletion> {
+fn parse_completion(output: Output, part_count: usize) -> Result<AgyCompletion> {
     if !output.status.success() {
         return Err(output_error(output, "consult failed").into());
     }
     if output.stdout.iter().all(|byte| byte.is_ascii_whitespace()) {
-        return Err(AgyError::EmptyResponse(empty_diagnostic(&output, None)).into());
+        return Err(AgyError::EmptyResponse(format!(
+            "part 1: {}",
+            empty_diagnostic(&output, None)
+        ))
+        .into());
     }
 
-    let mut result = None;
-    let mut result_seen = false;
-    let mut coverage = ReadCoverage::default();
+    let mut results = Vec::with_capacity(part_count);
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         if line.trim().is_empty() {
             continue;
@@ -319,189 +303,97 @@ fn parse_completion(output: Output, chunks: &[PromptChunk]) -> Result<AgyComplet
         if !event.is_object() {
             continue;
         }
-        if event.get("event").and_then(serde_json::Value::as_str) == Some("result") {
-            if result_seen {
-                return Err(AgyError::OutputFormatChanged {
-                    version: TESTED_AGY_VERSION,
-                    detail: "multiple result events; exactly one terminal result is required"
-                        .to_string(),
-                }
+        if results.len() == part_count {
+            return Err(AgyError::OutputFormatChanged {
+                version: TESTED_AGY_VERSION,
+                detail: format!("unexpected event after part {part_count}: {event}"),
+            }
+            .into());
+        }
+        if let Some(step) = event.get("step_update") {
+            if step.get("step_type").and_then(serde_json::Value::as_str) == Some("tool") {
+                let tool = step
+                    .get("tool_name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown");
+                return Err(AgyError::RunFailed(format!(
+                    "unexpected tool event '{tool}' during part {}; all tools are denied by the session policy",
+                    results.len() + 1
+                ))
                 .into());
             }
+        }
+        if event.get("event").and_then(serde_json::Value::as_str) == Some("result") {
+            let part = results.len() + 1;
             let value = event
                 .get("result")
                 .cloned()
-                .ok_or_else(|| anyhow!("Antigravity CLI result event has no result field"))?;
-            result = Some(
-                serde_json::from_value::<AgyResult>(value)
-                    .context("Antigravity CLI returned an unrecognized result")?,
-            );
-            result_seen = true;
-        } else if result_seen {
-            return Err(AgyError::OutputFormatChanged {
-                version: TESTED_AGY_VERSION,
-                detail: format!("unexpected event after terminal result: {event}"),
+                .ok_or_else(|| anyhow!("Antigravity CLI part {part} result has no result field"))?;
+            let result = serde_json::from_value::<AgyResult>(value).with_context(|| {
+                format!("Antigravity CLI returned an unrecognized part {part} result")
+            })?;
+            if let Some(denied) = result.denied_actions.first() {
+                return Err(AgyError::RunFailed(format!(
+                    "Antigravity CLI denied tool '{}' during part {part}; all tools must remain unused",
+                    denied.action
+                ))
+                .into());
             }
-            .into());
-        } else {
-            record_chunk_read(&event, chunks, &mut coverage);
+            results.push(result);
         }
     }
-    let result = result.ok_or_else(|| {
-        AgyError::RunFailed(
-            "stream-json ended without a result event; check `agy` logging and authentication"
-                .to_string(),
-        )
-    })?;
-    if result.status != "SUCCESS" {
-        let detail = result
-            .error
-            .unwrap_or_else(|| format!("status={}", result.status));
-        return Err(AgyError::RunFailed(detail).into());
+    if results.len() < part_count {
+        return Err(AgyError::OutputFormatChanged {
+            version: TESTED_AGY_VERSION,
+            detail: format!(
+                "missing result for part {} of {part_count}; received {} results",
+                results.len() + 1,
+                results.len()
+            ),
+        }
+        .into());
     }
-    if result.response.trim().is_empty() {
-        return Err(
-            AgyError::EmptyResponse(empty_diagnostic(&output, result.error.as_deref())).into(),
-        );
-    }
-    verify_chunk_coverage(chunks, &coverage)?;
 
+    for (index, result) in results.iter().enumerate() {
+        let part = index + 1;
+        if result.status != "SUCCESS" {
+            let detail = result
+                .error
+                .clone()
+                .unwrap_or_else(|| format!("status={}", result.status));
+            return Err(AgyError::RunFailed(format!(
+                "Antigravity CLI part {part} failed: {detail}"
+            ))
+            .into());
+        }
+        if result.response.trim().is_empty() {
+            return Err(AgyError::EmptyResponse(format!(
+                "part {part}: {}",
+                empty_diagnostic(&output, result.error.as_deref())
+            ))
+            .into());
+        }
+    }
+
+    let usage = Usage {
+        input_tokens: sum_tokens(&results, |usage| usage.input_tokens),
+        output_tokens: sum_tokens(&results, |usage| usage.output_tokens),
+        thoughts_tokens: sum_tokens(&results, |usage| usage.thinking_tokens),
+        total_tokens: sum_tokens(&results, |usage| usage.total_tokens),
+        ..Usage::default()
+    };
+    let result = results.pop().expect("at least one prompt part");
     Ok(AgyCompletion {
         content: result.response,
-        usage: Usage {
-            input_tokens: result.usage.input_tokens,
-            output_tokens: result.usage.output_tokens,
-            thoughts_tokens: result.usage.thinking_tokens,
-            total_tokens: result.usage.total_tokens,
-            ..Usage::default()
-        },
+        usage,
         response_id: result.conversation_id,
     })
 }
 
-#[derive(Default)]
-struct ReadCoverage {
-    verified: HashSet<usize>,
-    read_events: usize,
-    failed_reads: HashMap<usize, String>,
-    format_drift: HashMap<usize, String>,
-    unattributed_format_drift: Option<String>,
-}
-
-fn record_chunk_read(
-    event: &serde_json::Value,
-    chunks: &[PromptChunk],
-    coverage: &mut ReadCoverage,
-) {
-    let Some(step) = event.get("step_update") else {
-        return;
-    };
-    if step.get("step_type").and_then(serde_json::Value::as_str) != Some("tool")
-        || step.get("tool_name").and_then(serde_json::Value::as_str) != Some("read_file")
-    {
-        return;
-    }
-    let Some(info) = step.get("tool_info") else {
-        coverage.unattributed_format_drift = Some("read_file event has no tool_info".to_string());
-        return;
-    };
-    let Some(parameters) = info
-        .get("parameters")
-        .and_then(serde_json::Value::as_object)
-    else {
-        coverage.unattributed_format_drift =
-            Some("read_file event has no parameters object".to_string());
-        return;
-    };
-    let Some(path) = parameters.get("Path").and_then(serde_json::Value::as_str) else {
-        coverage.unattributed_format_drift =
-            Some("read_file parameters have no Path string".to_string());
-        return;
-    };
-    let Some(index) = chunks
-        .iter()
-        .position(|chunk| chunk.path.to_string_lossy() == path)
-    else {
-        return;
-    };
-    let name = &chunks[index].name;
-    if ["ByteOffset", "StartLine", "EndLine"]
-        .iter()
-        .any(|key| parameters.contains_key(*key))
-    {
-        coverage
-            .failed_reads
-            .insert(index, "a ranged read but no verified full read".to_string());
-        return;
-    }
-    match step.get("state").and_then(serde_json::Value::as_str) {
-        Some("ACTIVE") => return,
-        Some("DONE") => {}
-        state => {
-            coverage.failed_reads.insert(
-                index,
-                format!("a failed read (state={state:?}) but no verified full read"),
-            );
-            return;
-        }
-    }
-    let expected = format!(
-        "{} lines, {} bytes",
-        chunks[index].lines, chunks[index].bytes
-    );
-    match info.get("output").and_then(serde_json::Value::as_str) {
-        Some(actual) if actual == expected => {
-            coverage.verified.insert(index);
-            coverage.read_events += 1;
-        }
-        actual => {
-            coverage.format_drift.insert(
-                index,
-                format!("{name} read summary was {actual:?}, expected {expected:?}"),
-            );
-        }
-    }
-}
-
-fn verify_chunk_coverage(chunks: &[PromptChunk], coverage: &ReadCoverage) -> Result<()> {
-    if chunks.is_empty() {
-        return Ok(());
-    }
-    if let Some((index, chunk)) = chunks
-        .iter()
-        .enumerate()
-        .find(|(index, _)| !coverage.verified.contains(index))
-    {
-        if let Some(detail) = coverage
-            .format_drift
-            .get(&index)
-            .or(coverage.unattributed_format_drift.as_ref())
-        {
-            return Err(AgyError::OutputFormatChanged {
-                version: TESTED_AGY_VERSION,
-                detail: detail.clone(),
-            }
-            .into());
-        }
-        let seen = coverage
-            .failed_reads
-            .get(&index)
-            .map(String::as_str)
-            .unwrap_or("no full-file read");
-        return Err(AgyError::IncompletePrompt(format!(
-            "first unverified chunk is {}; seen: {seen}; verified {}/{} chunks",
-            chunk.name,
-            coverage.verified.len(),
-            chunks.len()
-        ))
-        .into());
-    }
-    eprintln!(
-        "agy prompt delivery: {} chunks; verified {} full-file reads for all chunks",
-        chunks.len(),
-        coverage.read_events
-    );
-    Ok(())
+fn sum_tokens(results: &[AgyResult], select: impl Fn(&AgyUsage) -> Option<u64>) -> Option<u64> {
+    results.iter().fold(None, |total, result| {
+        select(&result.usage).map(|value| total.unwrap_or(0) + value)
+    })
 }
 
 fn output_error(output: Output, action: &str) -> AgyError {
