@@ -296,7 +296,7 @@ fn ask_passes_existing_bundle_inline_and_prints_answer() {
     assert!(args.lines().zip(args.lines().skip(1)).any(|pair| {
         pair == (
             "--settings",
-            r#"{"permissions":{"allow":["read_file(*)"],"deny":["command(*)","unsandboxed(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"]}}"#
+            r#"{"permissions":{"deny":["command(*)","unsandboxed(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)","read_file(*)"]}}"#
         )
     }));
     assert!(!args.lines().any(|arg| arg == "--effort"));
