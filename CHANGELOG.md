@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- Report `agy` error results as run failures and correct the documented total prompt-size cap wording.
 
 ## [0.5.104] - 2026-12-08
 ### Added

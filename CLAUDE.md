@@ -169,8 +169,9 @@ inline on stdin and large prompts as several inline messages in one process,
 preserving the document bytes.
 Session settings deny every tool, including reads, writes, shell, MCP and
 network actions; Deny overrides user Allow rules, while user Deny rules and
-other settings remain inherited. The per-message cap is 180,000 bytes and total
-input is capped at the verified 289,046-byte run rounded down to 294,912 bytes.
-Larger per-conversation limits are unknown. Sandbox can be unavailable, and
+other settings remain inherited. The per-message cap is 180,000 bytes. Total
+input is capped at 288 KiB (294,912 bytes). The largest verified real run is
+289,046 bytes; larger sizes up to the cap are accepted but not verified. Larger
+per-conversation limits are unknown. Sandbox can be unavailable, and
 direct `browser_*` controls have no documented permission action. Never pass
 Antigravity permission-bypass flags.
