@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - ChatGPT recipe keeps ChatGPT's automatic model family and changes only effort to Pro, including the new Enterprise Instant split view and power slider. An Enterprise Latest pill such as 5.6 Pro passes through the plain-Pro slug and post-close checks instead of failing with `family_composer_pill_unverified`.
 - Claude recipe accepts a stable Fable 5.2 Max chip without opening the picker, supports hidden yoetz-owned tabs, and asks the user to acknowledge the new Auto tool-approval notice instead of accepting it automatically.
 
+## [0.5.101] - 2026-12-07
+### Security
+- Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [0.5.100] - 2026-12-06
 ### Added
 - Document Gemini 4 Neon setup and text requests through the direct Gemini API in the Yoetz skill.
