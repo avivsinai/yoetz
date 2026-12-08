@@ -170,15 +170,24 @@ yoetz ask --provider agy --model gemini-4-neon-xhigh \
 ```
 
 `--prompt-file` reuses the exact bundle markdown; do not create a second prompt
-format. Yoetz sends small prompts inline over stdin NDJSON in plan + sandbox
-mode from an empty temporary workspace. Bundles over ~180 KB use ordered,
-byte-identical chunk files that agy reads in one turn; Yoetz verifies every
-read, which adds tool turns and tokens. A nine-chunk XHigh run hit the
-177-second inner timeout, so use a higher `--timeout-secs` (for example, 600)
-for large bundles. Empty output or incomplete coverage is an error. Use
-`agy/<model>` in a mixed council. The unsupported-options rules
-are the same as for Cursor. Antigravity saves conversations; no no-save option
-is documented.
+format. Yoetz sends small prompts inline over stdin NDJSON. Bundles over ~180
+KB use ordered, byte-identical chunk files that agy reads in one turn; Yoetz
+verifies every read, which adds tool turns and tokens. `--timeout-secs`
+defaults to 180; XHigh can take many minutes, so use 600 for a medium bundle
+and up to 1800 for a large one. Empty output or incomplete coverage is an
+error.
+
+Yoetz requests plan mode and the OS sandbox, which can be a no-op on unsupported
+hosts. Session settings allow `read_file(*)` and deny all command, unsandboxed,
+write_file, MCP, read_url, execute_url, and download_url actions. Deny overrides
+Allow, so user Allow rules cannot override this policy; user Deny rules still
+apply. Other settings remain inherited. The model may read any user-readable
+file and return its contents. Direct `browser_*` controls have no documented
+permission action, which is a known gap; instructions allow only `read_file`.
+
+Use `agy/<model>` in a mixed council. The unsupported-options rules are the
+same as for Cursor. Antigravity saves conversations; no no-save option is
+documented.
 
 ## Browser recipes (ChatGPT Pro, Claude)
 

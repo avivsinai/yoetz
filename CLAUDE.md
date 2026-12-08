@@ -163,7 +163,11 @@ API keys come from environment variables; the README lists them and the config
 file locations. The `cursor` backend runs `cursor-agent` in read-only Ask mode
 in a temporary yoetz-owned workspace: keep it behind the shared
 ask/review/council dispatcher, never point it at the real repository, and never
-pass Cursor force, YOLO or MCP-approval flags. The `agy` backend likewise runs
-in plan + sandbox mode in an empty temporary workspace, with small prompts
+pass Cursor force, YOLO or MCP-approval flags. The `agy` backend requests plan
+mode and the OS sandbox in an empty temporary workspace, with small prompts
 inline on stdin and large prompts in byte-identical chunks whose reads are
-verified, and never passes Antigravity permission-bypass flags.
+verified. Session settings allow `read_file(*)` and deny shell, write, MCP and
+network actions; Deny overrides user Allow rules, while user Deny rules and
+other settings remain inherited. Sandbox can be unavailable, and direct
+`browser_*` controls have no documented permission action. Never pass
+Antigravity permission-bypass flags.

@@ -17,6 +17,9 @@ const AGY_BINARY: &str = "agy";
 const CLI_NAME: &str = "Antigravity";
 const TESTED_AGY_VERSION: &str = "1.5.25";
 const INLINE_PREAMBLE: &str = "Do not use tools. Answer from the text below only.";
+// Deny rules override user allow rules and every execution mode. Read access
+// remains available for chunk files, as it is for a normal agy session.
+const SESSION_PERMISSIONS: &str = r#"{"permissions":{"allow":["read_file(*)"],"deny":["command(*)","unsandboxed(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"]}}"#;
 // agy 1.5.25 clipped model-bound user content at 192,000 bytes on 2026-12-08.
 // Leave room for the inline preamble and its /plan wrapper.
 const MAX_INLINE_PROMPT_BYTES: usize = 180_000;
@@ -256,6 +259,8 @@ fn completion_args(model: &str, timeout_duration: Duration) -> Vec<OsString> {
         "--mode".into(),
         "plan".into(),
         "--sandbox".into(),
+        "--settings".into(),
+        SESSION_PERMISSIONS.into(),
         "--model".into(),
         model.into(),
         "--print-timeout".into(),

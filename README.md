@@ -275,17 +275,30 @@ yoetz council -p "Challenge this design" \
   --models "agy/gemini-4-neon-xhigh,$OTHER_MODEL" --format json
 ```
 
-Yoetz sends small prompts inline over stdin NDJSON in plan + sandbox mode,
-from an empty temporary workspace. Bundles over ~180 KB are split into ordered,
-byte-identical files that agy reads with `read_file` in one turn; Yoetz verifies
-every read and fails if coverage is incomplete. Paged delivery costs more tool
-turns and tokens; a nine-chunk XHigh run hit the 177-second inner timeout before
-answering, so large bundles need a higher `--timeout-secs` (for example, 600).
-The model id selects its effort, so `gemini-4-neon-xhigh` needs no separate effort flag. Empty responses and failed runs return an error
-instead of exiting silently. Media, response schemas, explicit output-token
-limits, non-default temperature, and dollar budgets fail closed. Antigravity
-saves each call as a conversation; it has no documented no-save option, and
-Yoetz does not delete conversations.
+Yoetz sends small prompts inline over stdin NDJSON. Bundles over ~180 KB are
+split into ordered, byte-identical files that agy reads with `read_file` in one
+turn; Yoetz verifies every read and fails if coverage is incomplete. Paged
+delivery costs more tool turns and tokens. `--timeout-secs` defaults to 180;
+XHigh on a large bundle can take many minutes, so use 600 for a medium bundle
+and up to 1800 for a large one. The model id selects its effort, so
+`gemini-4-neon-xhigh` needs no separate effort flag. Empty responses and failed
+runs return an error instead of exiting silently.
+
+Yoetz requests plan mode and the OS sandbox from an empty temporary workspace.
+The sandbox has no effect when the host cannot provide it. Session permissions
+allow `read_file(*)`, and deny `command(*)`, `unsandboxed(*)`, `write_file(*)`,
+`mcp(*)`, `read_url(*)`, `execute_url(*)`, and `download_url(*)`. Deny takes
+precedence over Ask and Allow, so a user Allow rule cannot override this list;
+the user's own Deny rules still apply. Other Antigravity settings remain
+inherited. Thus the model can read any file your user can read, but the
+documented shell, write, MCP, and network actions are blocked and content comes
+back in the answer. The permission docs cover browser navigation and downloads,
+but document no action for direct `browser_*` controls; that is a known gap.
+The instructions allow only `read_file`.
+
+Media, response schemas, explicit output-token limits, non-default temperature,
+and dollar budgets fail closed. Antigravity saves each call as a conversation;
+it has no documented no-save option, and Yoetz does not delete conversations.
 
 ## Agent Usage
 
@@ -409,9 +422,11 @@ also configure them as direct providers.
 Bundles are prompt input, not a control channel. Treat bundled repository
 content, issues, logs, and pasted browser output as untrusted. Keep intent in
 CLI flags and the prompt, do not bundle secrets, and review generated changes
-before you apply them. Cursor and Antigravity calls get only the rendered
-consult, in an isolated temporary workspace, in read-only mode without
-permission-bypass flags.
+before you apply them. Cursor calls get only the rendered consult in an
+isolated temporary workspace, in read-only Ask mode without force, YOLO, or MCP
+auto-approval. Antigravity calls get the rendered consult in an empty temporary
+workspace, request plan + sandbox, and use the session deny list above without
+permission-bypass flags. Other user settings remain inherited.
 
 Security policy: [SECURITY.md](SECURITY.md).
 
