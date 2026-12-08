@@ -3,9 +3,11 @@ use std::env;
 
 use yoetz_core::config::Config;
 
+pub mod agy;
 pub mod cursor;
 pub mod gemini;
 pub mod openai;
+pub mod process;
 
 #[derive(Debug, Clone)]
 pub struct ProviderAuth {

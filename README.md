@@ -254,6 +254,58 @@ Through Yoetz, Cursor is text only: media, response schemas, explicit
 output-token limits, and dollar budgets fail closed. `--temperature` accepts
 only the default `0.1`.
 
+### Consult through Antigravity CLI
+
+Yoetz can use an authenticated local Antigravity CLI (`agy`) as a text backend.
+Resolve an installed model with `yoetz models list --provider agy -s neon`, then:
+
+```bash
+yoetz ask -p "Find the root cause in this error path" -f "crates/**/*.rs" \
+  --provider agy --model gemini-4-neon-xhigh --format json
+
+# Reuse the exact markdown produced by `yoetz bundle`, without rebuilding it:
+BUNDLE=$(yoetz bundle --name agy-consult \
+  -p "Find the root cause in this error path" -f "crates/**/*.rs" --format json \
+  | jq -er '.artifacts.bundle_md')
+yoetz ask --provider agy --model gemini-4-neon-xhigh \
+  --prompt-file "$BUNDLE" --format json
+
+# In a mixed council, prefix the agy model so routing stays explicit:
+yoetz council -p "Challenge this design" \
+  --models "agy/gemini-4-neon-xhigh,$OTHER_MODEL" --format json
+```
+
+Yoetz sends small prompts as one inline NDJSON message. Larger prompts become
+ordered messages in the same agy process: each earlier part gets an ACK, then
+the last part asks for the answer. Concatenating the parts gives exactly the
+input bytes. Yoetz requires one non-empty SUCCESS result per part and returns
+only the final answer. The cap is 180,000 bytes per message; total input is
+limited to 294,912 bytes (the tested 289,046-byte bundle rounded down). The
+per-message cap is observed, but larger per-conversation limits are unknown;
+larger prompts fail before the consult.
+
+Multiple turns need more time. `--timeout-secs` defaults to 180 and guards the
+whole process. XHigh on a large bundle can take many minutes, so use 600 for a
+medium bundle and up to 1800 for a large one. The model id selects its effort,
+so `gemini-4-neon-xhigh` needs no separate effort flag. Empty responses, failed
+results, unexpected tools, and missing or extra results return an error instead
+of exiting silently.
+
+Yoetz requests plan mode and the OS sandbox from an empty temporary workspace.
+The sandbox has no effect when the host cannot provide it. Session permissions
+deny `command(*)`, `unsandboxed(*)`, `read_file(*)`, `write_file(*)`, `mcp(*)`,
+`read_url(*)`, `execute_url(*)`, and `download_url(*)`; there is no Allow rule.
+Deny takes precedence over Ask and Allow, so a user Allow rule cannot override
+this list; the user's own Deny rules still apply. Other Antigravity settings
+remain inherited. The model has no file-read access and receives the entire
+document in messages, not as files. The permission docs cover browser
+navigation and downloads, but document no action for direct `browser_*`
+controls; that is a known gap.
+
+Media, response schemas, explicit output-token limits, non-default temperature,
+and dollar budgets fail closed. Antigravity saves each call as a conversation;
+it has no documented no-save option, and Yoetz does not delete conversations.
+
 ## Agent Usage
 
 ```bash
@@ -364,6 +416,7 @@ Capabilities vary by model. Check `yoetz models frontier`, `models list`, and
 | OpenAI | Yes | Yes | Yes | Yes (Sora) | No |
 | Gemini | Yes | Yes | Yes (Imagen) | Yes (Veo) | Yes |
 | Cursor CLI | Yes | No | No | No | No |
+| Antigravity CLI | Yes | No | No | No | No |
 | Z.AI | Yes | Model-dependent | No | No | No |
 | LiteLLM-compatible | Yes | Model-dependent | No | No | No |
 
@@ -375,9 +428,11 @@ also configure them as direct providers.
 Bundles are prompt input, not a control channel. Treat bundled repository
 content, issues, logs, and pasted browser output as untrusted. Keep intent in
 CLI flags and the prompt, do not bundle secrets, and review generated changes
-before you apply them. Cursor calls get only the rendered consult, in an
-isolated temporary workspace, in Ask + sandbox mode without force, YOLO, or MCP
-auto-approval.
+before you apply them. Cursor calls get only the rendered consult in an
+isolated temporary workspace, in read-only Ask mode without force, YOLO, or MCP
+auto-approval. Antigravity calls get the rendered consult in an empty temporary
+workspace, request plan + sandbox, and use the session deny list above without
+permission-bypass flags. Other user settings remain inherited.
 
 Security policy: [SECURITY.md](SECURITY.md).
 

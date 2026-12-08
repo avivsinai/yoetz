@@ -132,6 +132,7 @@ approve it.
 | `openrouter` | `OPENROUTER_API_KEY`; use it for Anthropic and xAI models |
 | `litellm` | `LITELLM_API_KEY` plus `[providers.litellm] base_url` in `~/.config/yoetz/config.toml` |
 | `cursor` | an authenticated local `cursor-agent` (or `agent`); no key |
+| `agy` | an authenticated local `agy`; no API key |
 
 Use the provider that matches the user's key: with only `OPENAI_API_KEY`, use
 `--provider openai` and an OpenAI-family ID.
@@ -155,6 +156,44 @@ Dollar cost is unknown. In a council, prefix the ID: `--models
 "cursor/$MODEL_ID,$OTHER_ID"`. Cursor rejects media, response schemas,
 `--max-output-tokens`, non-default temperature, and budget flags before the
 consult.
+
+**Antigravity (`agy`).** Use the exact installed model id. For example:
+
+```bash
+yoetz ask -p "Review this" -f "src/*.rs" \
+  --provider agy --model gemini-4-neon-xhigh --format json
+
+BUNDLE=$(yoetz bundle --name agy-review -p "Review this" -f "src/*.rs" --format json \
+  | jq -er '.artifacts.bundle_md')
+yoetz ask --provider agy --model gemini-4-neon-xhigh \
+  --prompt-file "$BUNDLE" --format json
+```
+
+`--prompt-file` reuses the exact bundle markdown; do not create a second prompt
+format. Yoetz sends small prompts as one inline NDJSON message. Larger prompts
+become ordered messages in one agy process: earlier parts get ACKs, then the
+last part asks for the answer. Concatenated parts preserve the input bytes.
+Yoetz requires one non-empty SUCCESS per part and uses only the last answer.
+Messages are capped at 180,000 bytes and total input at 294,912 bytes, based on
+the tested 289,046-byte bundle. Larger per-conversation limits are unknown;
+larger prompts fail before the consult.
+
+N turns need more time. `--timeout-secs` defaults to 180 and guards the whole
+process. XHigh on a large bundle can take many minutes, so use 600 for a medium
+bundle and up to 1800 for a large one. Empty output, failed or missing results,
+extra results, and any tool event are errors.
+
+Yoetz requests plan mode and the OS sandbox, which can be a no-op on unsupported
+hosts. Session settings deny all command, unsandboxed, read_file, write_file,
+MCP, read_url, execute_url, and download_url actions. No tools or file reads are
+allowed. Deny overrides Allow, so user Allow rules cannot override this policy;
+user Deny rules still apply. Other settings remain inherited. Direct
+`browser_*` controls have no documented permission action, which is a known
+gap.
+
+Use `agy/<model>` in a mixed council. The unsupported-options rules are the
+same as for Cursor. Antigravity saves conversations; no no-save option is
+documented.
 
 ## Browser recipes (ChatGPT Pro, Claude)
 

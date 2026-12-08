@@ -163,4 +163,14 @@ API keys come from environment variables; the README lists them and the config
 file locations. The `cursor` backend runs `cursor-agent` in read-only Ask mode
 in a temporary yoetz-owned workspace: keep it behind the shared
 ask/review/council dispatcher, never point it at the real repository, and never
-pass Cursor force, YOLO or MCP-approval flags.
+pass Cursor force, YOLO or MCP-approval flags. The `agy` backend requests plan
+mode and the OS sandbox in an empty temporary workspace, with small prompts
+inline on stdin and large prompts as several inline messages in one process,
+preserving the document bytes.
+Session settings deny every tool, including reads, writes, shell, MCP and
+network actions; Deny overrides user Allow rules, while user Deny rules and
+other settings remain inherited. The per-message cap is 180,000 bytes and total
+input is capped at the verified 289,046-byte run rounded down to 294,912 bytes.
+Larger per-conversation limits are unknown. Sandbox can be unavailable, and
+direct `browser_*` controls have no documented permission action. Never pass
+Antigravity permission-bypass flags.

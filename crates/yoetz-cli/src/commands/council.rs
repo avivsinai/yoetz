@@ -224,6 +224,7 @@ pub(crate) async fn handle_council(
             let provider = provider.clone();
             let litellm = ctx.litellm.clone();
             let cursor_discovery = std::sync::Arc::clone(&ctx.cursor_discovery);
+            let agy_discovery = std::sync::Arc::clone(&ctx.agy_discovery);
             let cursor_timeout = ctx.timeout_duration;
             let semaphore = std::sync::Arc::clone(&semaphore);
             let temperature = args.temperature;
@@ -242,6 +243,7 @@ pub(crate) async fn handle_council(
                     &litellm,
                     cursor_timeout,
                     &cursor_discovery,
+                    &agy_discovery,
                     Some(&provider),
                     &model,
                     prompt.as_str(),
