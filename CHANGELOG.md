@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.103] - 2026-12-08
 ### Fixed
 - Claude recipe recognizes the December 2026 attachment card, whose card link no longer carries a `title`; the upload no longer times out at `attachment_readiness` with `thumbnail_labels=[""]`.
+
 
 ## [0.5.102] - 2026-12-08
 ### Fixed
