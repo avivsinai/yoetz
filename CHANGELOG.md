@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.104] - 2026-12-08
 ### Added
 - Add the local Antigravity CLI (`agy`) as a text backend for `ask`, `review`, `council`, and model discovery, with inline small prompts, byte-identical multi-message delivery for large bundles, session-enforced deny rules for every tool, and strict per-part result validation.
+
 
 ## [0.5.103] - 2026-12-08
 ### Fixed
