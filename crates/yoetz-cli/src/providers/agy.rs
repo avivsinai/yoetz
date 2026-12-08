@@ -296,6 +296,7 @@ fn parse_completion(output: Output, chunks: &[PromptChunk]) -> Result<AgyComplet
     }
 
     let mut result = None;
+    let mut result_seen = false;
     let mut coverage = ReadCoverage::default();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         if line.trim().is_empty() {
@@ -308,6 +309,14 @@ fn parse_completion(output: Output, chunks: &[PromptChunk]) -> Result<AgyComplet
             continue;
         }
         if event.get("event").and_then(serde_json::Value::as_str) == Some("result") {
+            if result_seen {
+                return Err(AgyError::OutputFormatChanged {
+                    version: TESTED_AGY_VERSION,
+                    detail: "multiple result events; exactly one terminal result is required"
+                        .to_string(),
+                }
+                .into());
+            }
             let value = event
                 .get("result")
                 .cloned()
@@ -316,6 +325,13 @@ fn parse_completion(output: Output, chunks: &[PromptChunk]) -> Result<AgyComplet
                 serde_json::from_value::<AgyResult>(value)
                     .context("Antigravity CLI returned an unrecognized result")?,
             );
+            result_seen = true;
+        } else if result_seen {
+            return Err(AgyError::OutputFormatChanged {
+                version: TESTED_AGY_VERSION,
+                detail: format!("unexpected event after terminal result: {event}"),
+            }
+            .into());
         } else {
             record_chunk_read(&event, chunks, &mut coverage);
         }

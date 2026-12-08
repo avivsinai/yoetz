@@ -157,6 +157,41 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","stat
         );
     }
 
+    fn late_chunk_receipts(&self) {
+        self.write_agy(
+            r#"emit_read() {
+  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{\"name\":\"read_file\",\"parameters\":{\"Path\":\"$PWD/$1\"},\"output\":\"1 lines, $2 bytes\"}}}"
+}
+emit_read bundle.part-001-of-007.md 32768
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","usage":{}}}'
+emit_read bundle.part-002-of-007.md 32768
+emit_read bundle.part-003-of-007.md 32768
+emit_read bundle.part-004-of-007.md 32768
+emit_read bundle.part-005-of-007.md 32768
+emit_read bundle.part-006-of-007.md 32768
+emit_read bundle.part-007-of-007.md 3392
+"#,
+        );
+    }
+
+    fn multiple_results(&self) {
+        self.write_agy(
+            r#"emit_read() {
+  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{\"name\":\"read_file\",\"parameters\":{\"Path\":\"$PWD/$1\"},\"output\":\"1 lines, $2 bytes\"}}}"
+}
+emit_read bundle.part-001-of-007.md 32768
+emit_read bundle.part-002-of-007.md 32768
+emit_read bundle.part-003-of-007.md 32768
+emit_read bundle.part-004-of-007.md 32768
+emit_read bundle.part-005-of-007.md 32768
+emit_read bundle.part-006-of-007.md 32768
+emit_read bundle.part-007-of-007.md 3392
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","usage":{}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"also must not pass","usage":{}}}'
+"#,
+        );
+    }
+
     fn empty_response_after_denial(&self) {
         self.write_agy(
             r#"printf '%s\n' 'tool permission denied: run_command' >&2
@@ -359,6 +394,59 @@ fn ask_delivers_large_prompt_as_byte_identical_chunks() {
     assert!(!instruction.contains(&prompt_text));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("7 chunks; verified 8 full-file reads"));
+}
+
+#[test]
+fn ask_rejects_chunk_receipts_after_the_terminal_result() {
+    let fixture = AgyFixture::new();
+    fixture.late_chunk_receipts();
+    let prompt_path = fixture.large_prompt();
+
+    let output = fixture
+        .command()
+        .args([
+            "ask",
+            "--no-session",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt-file",
+            prompt_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("after terminal result"), "stderr: {stderr}");
+}
+
+#[test]
+fn ask_rejects_multiple_terminal_results() {
+    let fixture = AgyFixture::new();
+    fixture.multiple_results();
+    let prompt_path = fixture.large_prompt();
+
+    let output = fixture
+        .command()
+        .args([
+            "ask",
+            "--no-session",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt-file",
+            prompt_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("multiple result events"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
