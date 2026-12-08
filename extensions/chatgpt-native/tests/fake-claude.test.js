@@ -1183,6 +1183,80 @@ test("fake Claude model picker requires the user to acknowledge the Auto notice"
   assert.equal(fixture.modelButtonClicks, 0);
 });
 
+test("fake Claude matching chip does not bypass the required Auto notice acknowledgement", async () => {
+  const fixture = makeClaudeModelFixture({ initiallyConfigured: true, requiresDraftAcknowledgement: true });
+
+  await assert.rejects(
+    configureModelState(fixture.root, { model_selection_timeout_ms: 100 }),
+    (error) => error?.code === "manual_handoff"
+      && error?.phase === "model_selection"
+      && error?.side_effect_started === false
+      && /acknowledge yourself/.test(error?.message ?? "")
+  );
+  assert.equal(fixture.noticeAcknowledged, false);
+  assert.equal(fixture.modelButtonClicks, 0);
+});
+
+test("fake Claude chip-only proof requires a closed picker", async () => {
+  const fixture = makeClaudeModelFixture({ initiallyConfigured: true });
+  fixture.modelButton.click();
+  const previousPointerEvent = globalThis.PointerEvent;
+  const previousMouseEvent = globalThis.MouseEvent;
+  const previousKeyboardEvent = globalThis.KeyboardEvent;
+  globalThis.PointerEvent = FakePointerEvent;
+  globalThis.MouseEvent = FakeMouseEvent;
+  globalThis.KeyboardEvent = FakeKeyboardEvent;
+  try {
+    const result = await configureModelState(fixture.root, { model_selection_timeout_ms: 100 });
+
+    assert.equal(result.status, "selected", JSON.stringify(result));
+    assert.equal(result.model_proof_kind, null, "an open picker must use the full checked-radio proof");
+    assert.equal(result.modelVerified, true);
+    assert.equal(result.maxVerified, true);
+    assert.equal(result.menuClosed, true);
+    assert.equal(claudeSiteAdapter.isAcceptableModelSelection(result), true);
+  } finally {
+    globalThis.PointerEvent = previousPointerEvent;
+    globalThis.MouseEvent = previousMouseEvent;
+    globalThis.KeyboardEvent = previousKeyboardEvent;
+  }
+});
+
+test("fake Claude chip-only proof requires exact chip text in the driver and adapter", async () => {
+  const fixture = makeClaudeModelFixture({ initiallyConfigured: true, initialChip: "Fable 5.2 Max Something" });
+  const previousPointerEvent = globalThis.PointerEvent;
+  const previousMouseEvent = globalThis.MouseEvent;
+  const previousKeyboardEvent = globalThis.KeyboardEvent;
+  globalThis.PointerEvent = FakePointerEvent;
+  globalThis.MouseEvent = FakeMouseEvent;
+  globalThis.KeyboardEvent = FakeKeyboardEvent;
+  try {
+    const result = await configureModelState(fixture.root, { model_selection_timeout_ms: 100 });
+
+    assert.equal(result.status, "selected", JSON.stringify(result));
+    assert.equal(result.model_proof_kind, null, "a suffixed chip must not produce chip-only proof");
+    const chipSelection = {
+      status: "selected",
+      requested_model: "fable-5-max",
+      model_used: "Fable 5 Max",
+      model_proof_kind: "chip_fable_5_2_max",
+      modelChip: "Fable 5.2 Max Something",
+      menuClosed: true,
+      modelVerified: false,
+      maxVerified: false
+    };
+    assert.equal(claudeSiteAdapter.isAcceptableModelSelection(chipSelection), false);
+    assert.equal(claudeSiteAdapter.isAcceptableModelSelection({
+      ...chipSelection,
+      modelChip: "Fable 5.2 Max"
+    }), true);
+  } finally {
+    globalThis.PointerEvent = previousPointerEvent;
+    globalThis.MouseEvent = previousMouseEvent;
+    globalThis.KeyboardEvent = previousKeyboardEvent;
+  }
+});
+
 test("fake Claude model picker does not treat an older Fable chip as current", async () => {
   const fixture = makeClaudeModelFixture({ initiallyConfigured: true, initialChip: "Fable 5.1 Max" });
   const previousPointerEvent = globalThis.PointerEvent;

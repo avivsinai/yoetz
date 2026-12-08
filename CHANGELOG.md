@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 ### Fixed
 - ChatGPT recipe keeps ChatGPT's automatic model family and changes only effort to Pro, including the new Enterprise Instant split view and power slider. An Enterprise Latest pill such as 5.6 Pro passes through the plain-Pro slug and post-close checks instead of failing with `family_composer_pill_unverified`.
-- Claude recipe accepts a stable Fable 5.2 Max chip without opening the picker, supports hidden yoetz-owned tabs, and asks the user to acknowledge the new Auto tool-approval notice instead of accepting it automatically.
+- Claude recipe accepts a stable Fable 5.2 Max chip without opening the picker, supports hidden yoetz-owned tabs, and asks the user to acknowledge the new Auto tool-approval notice instead of accepting it automatically, including when the chip is already selected.
 
 ## [0.5.101] - 2026-12-07
 ### Security

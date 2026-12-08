@@ -459,28 +459,35 @@ export async function ensureConversationLoaded(root = document, conversationId, 
   );
 }
 
+export function isFable52MaxChip(value) {
+  return /^Fable 5\.2 Max$/i.test(normalizeText(value));
+}
+
 export async function configureModelState(root, job = {}) {
   const timeoutMs = Number(job.model_selection_timeout_ms) || 10000;
   let modelButton = await waitForModelState(root, () => root.querySelector(MODEL_SELECTOR), 20000, "model selector");
   let modelChip = normalizeText(modelButton.innerText || modelButton.textContent);
-  if (/^Fable 5\.2\s+Max\b/i.test(modelChip)) {
+  if (isFable52MaxChip(modelChip)) {
     await sleep(MODEL_MENU_SETTLE_MS);
     modelButton = await waitForModelState(root, () => root.querySelector(MODEL_SELECTOR), 20000, "model selector");
     modelChip = normalizeText(modelButton.innerText || modelButton.textContent);
   }
-  if (/^Fable 5\.2\s+Max\b/i.test(modelChip)) {
+  // Check after the waits so a notice mounted during hydration cannot slip through.
+  assertDraftNoticeHandled(root);
+  if (isFable52MaxChip(modelChip)) {
     const menuClosed = modelButton.getAttribute("aria-expanded") !== "true"
       && openMenuItems(root, "[role='menuitemradio']").length === 0;
-    return {
-      status: "selected",
-      requested_model: "fable-5-max",
-      model_used: "Fable 5 Max",
-      menuClosed,
-      ...modelSelectionDiagnostics(root),
-      model_proof_kind: "chip_fable_5_2_max"
-    };
+    if (menuClosed) {
+      return {
+        status: "selected",
+        requested_model: "fable-5-max",
+        model_used: "Fable 5 Max",
+        menuClosed,
+        ...modelSelectionDiagnostics(root),
+        model_proof_kind: "chip_fable_5_2_max"
+      };
+    }
   }
-  assertDraftNoticeHandled(root);
   await openModelMenu(root, modelButton, timeoutMs);
   const fable = await waitForModelOptional(root, () => openMenuItems(root, "[role='menuitemradio']")
     .find((element) => textStartsWith(element, "fable 5")), timeoutMs);
