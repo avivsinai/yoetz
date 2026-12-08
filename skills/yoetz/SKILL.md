@@ -170,10 +170,15 @@ yoetz ask --provider agy --model gemini-4-neon-xhigh \
 ```
 
 `--prompt-file` reuses the exact bundle markdown; do not create a second prompt
-format. Yoetz sends the prompt inline over stdin NDJSON in plan + sandbox mode
-from an empty temporary workspace. Empty output is an error. Use
-`agy/<model>` in a mixed council. The unsupported-options rules are the same as
-for Cursor. Antigravity saves conversations; no no-save option is documented.
+format. Yoetz sends small prompts inline over stdin NDJSON in plan + sandbox
+mode from an empty temporary workspace. Bundles over ~180 KB use ordered,
+byte-identical chunk files that agy reads in one turn; Yoetz verifies every
+read, which adds tool turns and tokens. A nine-chunk XHigh run hit the
+177-second inner timeout, so use a higher `--timeout-secs` (for example, 600)
+for large bundles. Empty output or incomplete coverage is an error. Use
+`agy/<model>` in a mixed council. The unsupported-options rules
+are the same as for Cursor. Antigravity saves conversations; no no-save option
+is documented.
 
 ## Browser recipes (ChatGPT Pro, Claude)
 

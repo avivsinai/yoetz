@@ -275,13 +275,17 @@ yoetz council -p "Challenge this design" \
   --models "agy/gemini-4-neon-xhigh,$OTHER_MODEL" --format json
 ```
 
-Yoetz sends the full prompt inline over stdin NDJSON in plan + sandbox mode,
-from an empty temporary workspace. The model id selects its effort, so
-`gemini-4-neon-xhigh` needs no separate effort flag. Empty responses and failed
-runs return an error instead of exiting silently. Media, response schemas,
-explicit output-token limits, non-default temperature, and dollar budgets fail
-closed. Antigravity saves each call as a conversation; it has no documented
-no-save option, and Yoetz does not delete conversations.
+Yoetz sends small prompts inline over stdin NDJSON in plan + sandbox mode,
+from an empty temporary workspace. Bundles over ~180 KB are split into ordered,
+byte-identical files that agy reads with `read_file` in one turn; Yoetz verifies
+every read and fails if coverage is incomplete. Paged delivery costs more tool
+turns and tokens; a nine-chunk XHigh run hit the 177-second inner timeout before
+answering, so large bundles need a higher `--timeout-secs` (for example, 600).
+The model id selects its effort, so `gemini-4-neon-xhigh` needs no separate effort flag. Empty responses and failed runs return an error
+instead of exiting silently. Media, response schemas, explicit output-token
+limits, non-default temperature, and dollar budgets fail closed. Antigravity
+saves each call as a conversation; it has no documented no-save option, and
+Yoetz does not delete conversations.
 
 ## Agent Usage
 
