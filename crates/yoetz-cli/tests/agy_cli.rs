@@ -330,6 +330,37 @@ fn ask_rejects_unexpected_tool_event() {
 }
 
 #[test]
+fn ask_reports_run_failure_when_failed_result_has_no_num_turns() {
+    let fixture = AgyFixture::new();
+    fixture.write_agy(
+        r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"ERROR","response":"","error":"quota exhausted","usage":{}}}'
+"#,
+    );
+    let output = fixture
+        .command()
+        .args([
+            "ask",
+            "--no-session",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt",
+            "answer",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Antigravity CLI failed"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("part 1 failed: quota exhausted"));
+    assert!(!stderr.contains("output format changed"));
+}
+
+#[test]
 fn ask_reports_login_error_when_agy_does_not_read_large_stdin() {
     let fixture = AgyFixture::new();
     fixture.fail_before_reading_stdin();
@@ -501,7 +532,7 @@ fn ask_rejects_extra_part_result() {
 }
 
 #[test]
-fn ask_rejects_prompt_above_tested_total_limit_before_running() {
+fn ask_rejects_prompt_above_total_limit_before_running() {
     let fixture = AgyFixture::new();
     // A file, not argv: Linux caps one argument at 128 KiB.
     let prompt_path = fixture.source_path.with_file_name("too-large.md");
@@ -524,7 +555,7 @@ fn ask_rejects_prompt_above_tested_total_limit_before_running() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("294913 bytes"), "stderr: {stderr}");
     assert!(
-        stderr.contains("tested limit is 294912 bytes"),
+        stderr.contains("total cap is 294912 bytes"),
         "stderr: {stderr}"
     );
     assert!(!fixture.stdin_path.exists());

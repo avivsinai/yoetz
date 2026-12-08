@@ -174,9 +174,10 @@ format. Yoetz sends small prompts as one inline NDJSON message. Larger prompts
 become ordered messages in one agy process: earlier parts get ACKs, then the
 last part asks for the answer. Concatenated parts preserve the input bytes.
 Yoetz requires one non-empty SUCCESS per part and uses only the last answer.
-Messages are capped at 180,000 bytes and total input at 294,912 bytes, based on
-the tested 289,046-byte bundle. Larger per-conversation limits are unknown;
-larger prompts fail before the consult.
+Messages are capped at 180,000 bytes and total input at 288 KiB (294,912 bytes).
+The largest verified real run is 289,046 bytes; larger sizes up to the cap are
+accepted but not verified. Larger per-conversation limits are unknown. Prompts
+above the cap fail before the consult.
 
 N turns need more time. `--timeout-secs` defaults to 180 and guards the whole
 process. XHigh on a large bundle can take many minutes, so use 600 for a medium

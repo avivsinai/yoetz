@@ -21,8 +21,8 @@ const SESSION_PERMISSIONS: &str = r#"{"permissions":{"deny":["command(*)","unsan
 // Leave room for the message header and its /plan wrapper.
 const MAX_INLINE_PROMPT_BYTES: usize = 180_000;
 const PART_HEADER_RESERVE_BYTES: usize = 160;
-// Only the 289,046-byte real multi-message run is verified. The per-message
-// cap is observed, but larger per-conversation limits are unknown.
+// The largest verified real run is 289,046 bytes. Larger sizes up to this
+// 288 KiB cap are accepted but not verified.
 const MAX_TOTAL_PROMPT_BYTES: usize = 288 * 1024;
 
 #[derive(Debug, Error)]
@@ -37,7 +37,7 @@ pub(crate) enum AgyError {
     RunFailed(String),
     #[error("Antigravity CLI returned an empty response: {0}")]
     EmptyResponse(String),
-    #[error("Antigravity CLI prompt is {size} bytes; the tested limit is {limit} bytes. Split the bundle before asking")]
+    #[error("Antigravity CLI prompt is {size} bytes; the total cap is {limit} bytes. Split the bundle before asking")]
     PromptTooLarge { size: usize, limit: usize },
     #[error("Antigravity CLI output format changed (expected agy {version}): {detail}")]
     OutputFormatChanged {
@@ -353,6 +353,16 @@ fn parse_completion(output: Output, part_count: usize) -> Result<AgyCompletion> 
             let result = serde_json::from_value::<AgyResult>(value).with_context(|| {
                 format!("Antigravity CLI returned an unrecognized part {part} result")
             })?;
+            if result.status != "SUCCESS" {
+                let detail = result
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| format!("status={}", result.status));
+                return Err(AgyError::RunFailed(format!(
+                    "Antigravity CLI part {part} failed: {detail}"
+                ))
+                .into());
+            }
             let actual_turn = result
                 .num_turns
                 .ok_or_else(|| AgyError::OutputFormatChanged {
@@ -409,16 +419,6 @@ fn parse_completion(output: Output, part_count: usize) -> Result<AgyCompletion> 
 
     for (index, result) in results.iter().enumerate() {
         let part = index + 1;
-        if result.status != "SUCCESS" {
-            let detail = result
-                .error
-                .clone()
-                .unwrap_or_else(|| format!("status={}", result.status));
-            return Err(AgyError::RunFailed(format!(
-                "Antigravity CLI part {part} failed: {detail}"
-            ))
-            .into());
-        }
         if result.response.trim().is_empty() {
             return Err(AgyError::EmptyResponse(format!(
                 "part {part}: {}",
