@@ -132,6 +132,7 @@ approve it.
 | `openrouter` | `OPENROUTER_API_KEY`; use it for Anthropic and xAI models |
 | `litellm` | `LITELLM_API_KEY` plus `[providers.litellm] base_url` in `~/.config/yoetz/config.toml` |
 | `cursor` | an authenticated local `cursor-agent` (or `agent`); no key |
+| `agy` | an authenticated local `agy`; no API key |
 
 Use the provider that matches the user's key: with only `OPENAI_API_KEY`, use
 `--provider openai` and an OpenAI-family ID.
@@ -155,6 +156,24 @@ Dollar cost is unknown. In a council, prefix the ID: `--models
 "cursor/$MODEL_ID,$OTHER_ID"`. Cursor rejects media, response schemas,
 `--max-output-tokens`, non-default temperature, and budget flags before the
 consult.
+
+**Antigravity (`agy`).** Use the exact installed model id. For example:
+
+```bash
+yoetz ask -p "Review this" -f "src/*.rs" \
+  --provider agy --model gemini-4-neon-xhigh --format json
+
+BUNDLE=$(yoetz bundle --name agy-review -p "Review this" -f "src/*.rs" --format json \
+  | jq -er '.artifacts.bundle_md')
+yoetz ask --provider agy --model gemini-4-neon-xhigh \
+  --prompt-file "$BUNDLE" --format json
+```
+
+`--prompt-file` reuses the exact bundle markdown; do not create a second prompt
+format. Yoetz sends the prompt inline over stdin NDJSON in plan + sandbox mode
+from an empty temporary workspace. Empty output is an error. Use
+`agy/<model>` in a mixed council. The unsupported-options rules are the same as
+for Cursor. Antigravity saves conversations; no no-save option is documented.
 
 ## Browser recipes (ChatGPT Pro, Claude)
 

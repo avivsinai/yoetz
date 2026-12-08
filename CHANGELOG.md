@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- Add the local Antigravity CLI (`agy`) as a text backend for `ask`, `review`, `council`, and model discovery, including inline bundle input and fail-closed empty-response errors.
 
 ## [0.5.102] - 2026-12-08
 ### Fixed

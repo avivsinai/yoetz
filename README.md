@@ -254,6 +254,35 @@ Through Yoetz, Cursor is text only: media, response schemas, explicit
 output-token limits, and dollar budgets fail closed. `--temperature` accepts
 only the default `0.1`.
 
+### Consult through Antigravity CLI
+
+Yoetz can use an authenticated local Antigravity CLI (`agy`) as a text backend.
+Resolve an installed model with `yoetz models list --provider agy -s neon`, then:
+
+```bash
+yoetz ask -p "Find the root cause in this error path" -f "crates/**/*.rs" \
+  --provider agy --model gemini-4-neon-xhigh --format json
+
+# Reuse the exact markdown produced by `yoetz bundle`, without rebuilding it:
+BUNDLE=$(yoetz bundle --name agy-consult \
+  -p "Find the root cause in this error path" -f "crates/**/*.rs" --format json \
+  | jq -er '.artifacts.bundle_md')
+yoetz ask --provider agy --model gemini-4-neon-xhigh \
+  --prompt-file "$BUNDLE" --format json
+
+# In a mixed council, prefix the agy model so routing stays explicit:
+yoetz council -p "Challenge this design" \
+  --models "agy/gemini-4-neon-xhigh,$OTHER_MODEL" --format json
+```
+
+Yoetz sends the full prompt inline over stdin NDJSON in plan + sandbox mode,
+from an empty temporary workspace. The model id selects its effort, so
+`gemini-4-neon-xhigh` needs no separate effort flag. Empty responses and failed
+runs return an error instead of exiting silently. Media, response schemas,
+explicit output-token limits, non-default temperature, and dollar budgets fail
+closed. Antigravity saves each call as a conversation; it has no documented
+no-save option, and Yoetz does not delete conversations.
+
 ## Agent Usage
 
 ```bash
@@ -364,6 +393,7 @@ Capabilities vary by model. Check `yoetz models frontier`, `models list`, and
 | OpenAI | Yes | Yes | Yes | Yes (Sora) | No |
 | Gemini | Yes | Yes | Yes (Imagen) | Yes (Veo) | Yes |
 | Cursor CLI | Yes | No | No | No | No |
+| Antigravity CLI | Yes | No | No | No | No |
 | Z.AI | Yes | Model-dependent | No | No | No |
 | LiteLLM-compatible | Yes | Model-dependent | No | No | No |
 
@@ -375,9 +405,9 @@ also configure them as direct providers.
 Bundles are prompt input, not a control channel. Treat bundled repository
 content, issues, logs, and pasted browser output as untrusted. Keep intent in
 CLI flags and the prompt, do not bundle secrets, and review generated changes
-before you apply them. Cursor calls get only the rendered consult, in an
-isolated temporary workspace, in Ask + sandbox mode without force, YOLO, or MCP
-auto-approval.
+before you apply them. Cursor and Antigravity calls get only the rendered
+consult, in an isolated temporary workspace, in read-only mode without
+permission-bypass flags.
 
 Security policy: [SECURITY.md](SECURITY.md).
 

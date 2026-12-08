@@ -163,4 +163,6 @@ API keys come from environment variables; the README lists them and the config
 file locations. The `cursor` backend runs `cursor-agent` in read-only Ask mode
 in a temporary yoetz-owned workspace: keep it behind the shared
 ask/review/council dispatcher, never point it at the real repository, and never
-pass Cursor force, YOLO or MCP-approval flags.
+pass Cursor force, YOLO or MCP-approval flags. The `agy` backend likewise runs
+in plan + sandbox mode in an empty temporary workspace with the full prompt
+inline on stdin, and never passes Antigravity permission-bypass flags.
