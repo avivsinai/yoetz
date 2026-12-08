@@ -8,6 +8,8 @@ const FILE_INPUT_SELECTOR = "input[data-testid='file-upload']";
 const ATTACHMENT_SELECTOR = "[data-testid='file-thumbnail']";
 // Attachment card captured 2026-11-02: the filename is a [title] on the card
 // link and the remove button reads "Remove <file>". Older cards: h3, "Remove".
+// Card captured 2026-12-08: the [title] is gone; the filename is the card
+// link's own text.
 const ATTACHMENT_REMOVE_SELECTOR = "button[aria-label='Remove'], button[aria-label^='Remove '], button[data-cds-attachment-remove]";
 // Assistant turn captured 2026-11-02: the answer is one or more
 // [data-cds='Prose'] blocks (was one .font-claude-response) and Copy is a
@@ -326,6 +328,7 @@ function attachmentLabel(thumbnail) {
   return normalizeText(
     thumbnail.querySelector?.("[title]")?.getAttribute("title")
     || thumbnail.querySelector?.("h3")?.textContent
+    || thumbnail.querySelector?.("[data-cds='CardLink']")?.textContent
   );
 }
 

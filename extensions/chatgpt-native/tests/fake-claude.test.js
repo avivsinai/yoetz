@@ -598,6 +598,45 @@ test("Claude upload recognizes the 2026-11-02 attachment card (yz-ejp)", async (
   }
 });
 
+test("Claude upload recognizes the 2026-12-08 attachment card without a title attribute", async () => {
+  // Field defect, run 20261208T141936Z_a4b93e: the bundle attached, but the
+  // card link lost its [title]; the filename is only the link's text and the
+  // remove label, so attachment_readiness timed out with thumbnail_labels=[""].
+  const cardHtml = await readFile(
+    new URL("./fixtures/claude-attachment/attachment-card-2026-12-08.html", import.meta.url),
+    "utf8"
+  );
+  const page = new JSDOM(`<!doctype html><body>${cardHtml}</body>`).window.document;
+  const previousDataTransfer = globalThis.DataTransfer;
+  globalThis.DataTransfer = FakeDataTransfer;
+  try {
+    let attached = false;
+    const send = { disabled: false, getAttribute: () => null };
+    const input = {
+      files: null,
+      dispatchEvent() {
+        attached = true;
+        return true;
+      }
+    };
+    const root = {
+      querySelector(selector) {
+        if (selector === "input[data-testid='file-upload']") return input;
+        if (selector === "button[aria-label='Send message']") return send;
+        return null;
+      },
+      querySelectorAll(selector) {
+        return attached ? page.querySelectorAll(selector) : [];
+      }
+    };
+    const file = new File(["bundle"], "bundle.md", { type: "text/markdown" });
+
+    assert.equal(await uploadFile(root, file, { timeoutMs: 300 }), true);
+  } finally {
+    globalThis.DataTransfer = previousDataTransfer;
+  }
+});
+
 test("fake Claude upload accepts a later duplicate thumbnail that has the remove control", async () => {
   const previousDataTransfer = globalThis.DataTransfer;
   globalThis.DataTransfer = FakeDataTransfer;
