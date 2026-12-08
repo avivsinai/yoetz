@@ -142,6 +142,7 @@ emit_read bundle.part-004-of-007.md 32768
 emit_read bundle.part-005-of-007.md 32768
 emit_read bundle.part-006-of-007.md 32768
 emit_read bundle.part-002-of-007.md 32768
+printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{\"name\":\"read_file\",\"parameters\":{\"Path\":\"$PWD/bundle.part-002-of-007.md\",\"StartLine\":2,\"EndLine\":3},\"output\":\"2 lines, 100 bytes\"}}}"
 emit_read bundle.part-007-of-007.md 3392
 printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"chunk answer","usage":{}}}'
 "#,

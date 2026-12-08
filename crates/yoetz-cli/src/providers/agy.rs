@@ -1,7 +1,7 @@
 use super::process::{bounded_diagnostic, remaining_timeout, run_output, ProcessTimeout};
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -356,8 +356,9 @@ fn parse_completion(output: Output, chunks: &[PromptChunk]) -> Result<AgyComplet
 struct ReadCoverage {
     verified: HashSet<usize>,
     read_events: usize,
-    invalid_read: Option<String>,
-    format_drift: Option<String>,
+    failed_reads: HashMap<usize, String>,
+    format_drift: HashMap<usize, String>,
+    unattributed_format_drift: Option<String>,
 }
 
 fn record_chunk_read(
@@ -374,18 +375,20 @@ fn record_chunk_read(
         return;
     }
     let Some(info) = step.get("tool_info") else {
-        coverage.format_drift = Some("read_file event has no tool_info".to_string());
+        coverage.unattributed_format_drift = Some("read_file event has no tool_info".to_string());
         return;
     };
     let Some(parameters) = info
         .get("parameters")
         .and_then(serde_json::Value::as_object)
     else {
-        coverage.format_drift = Some("read_file event has no parameters object".to_string());
+        coverage.unattributed_format_drift =
+            Some("read_file event has no parameters object".to_string());
         return;
     };
     let Some(path) = parameters.get("Path").and_then(serde_json::Value::as_str) else {
-        coverage.format_drift = Some("read_file parameters have no Path string".to_string());
+        coverage.unattributed_format_drift =
+            Some("read_file parameters have no Path string".to_string());
         return;
     };
     let Some(index) = chunks
@@ -399,18 +402,19 @@ fn record_chunk_read(
         .iter()
         .any(|key| parameters.contains_key(*key))
     {
-        coverage.invalid_read = Some(format!(
-            "{name} used a ranged read; an unrestricted full-file read is required"
-        ));
+        coverage
+            .failed_reads
+            .insert(index, "a ranged read but no verified full read".to_string());
         return;
     }
     match step.get("state").and_then(serde_json::Value::as_str) {
         Some("ACTIVE") => return,
         Some("DONE") => {}
         state => {
-            coverage.invalid_read = Some(format!(
-                "{name} read did not complete successfully (state={state:?})"
-            ));
+            coverage.failed_reads.insert(
+                index,
+                format!("a failed read (state={state:?}) but no verified full read"),
+            );
             return;
         }
     }
@@ -424,9 +428,10 @@ fn record_chunk_read(
             coverage.read_events += 1;
         }
         actual => {
-            coverage.format_drift = Some(format!(
-                "{name} read summary was {actual:?}, expected {expected:?}"
-            ));
+            coverage.format_drift.insert(
+                index,
+                format!("{name} read summary was {actual:?}, expected {expected:?}"),
+            );
         }
     }
 }
@@ -435,24 +440,29 @@ fn verify_chunk_coverage(chunks: &[PromptChunk], coverage: &ReadCoverage) -> Res
     if chunks.is_empty() {
         return Ok(());
     }
-    if let Some(detail) = &coverage.invalid_read {
-        return Err(AgyError::IncompletePrompt(detail.clone()).into());
-    }
-    if let Some(detail) = &coverage.format_drift {
-        return Err(AgyError::OutputFormatChanged {
-            version: TESTED_AGY_VERSION,
-            detail: detail.clone(),
-        }
-        .into());
-    }
-    if let Some(chunk) = chunks
+    if let Some((index, chunk)) = chunks
         .iter()
         .enumerate()
         .find(|(index, _)| !coverage.verified.contains(index))
-        .map(|(_, chunk)| chunk)
     {
+        if let Some(detail) = coverage
+            .format_drift
+            .get(&index)
+            .or(coverage.unattributed_format_drift.as_ref())
+        {
+            return Err(AgyError::OutputFormatChanged {
+                version: TESTED_AGY_VERSION,
+                detail: detail.clone(),
+            }
+            .into());
+        }
+        let seen = coverage
+            .failed_reads
+            .get(&index)
+            .map(String::as_str)
+            .unwrap_or("no full-file read");
         return Err(AgyError::IncompletePrompt(format!(
-            "first unverified chunk is {}; verified {}/{} chunks",
+            "first unverified chunk is {}; seen: {seen}; verified {}/{} chunks",
             chunk.name,
             coverage.verified.len(),
             chunks.len()
