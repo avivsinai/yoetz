@@ -9,8 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 - Add the local Antigravity CLI (`agy`) as a text backend for `ask`, `review`, `council`, and model discovery, with inline small prompts, verified chunk-file delivery for large bundles, session-enforced tool deny rules, and fail-closed empty-response errors.
 
+## [0.5.103] - 2026-12-08
 ### Fixed
 - Claude recipe recognizes the December 2026 attachment card, whose card link no longer carries a `title`; the upload no longer times out at `attachment_readiness` with `thumbnail_labels=[""]`.
+
 
 ## [0.5.102] - 2026-12-08
 ### Fixed
