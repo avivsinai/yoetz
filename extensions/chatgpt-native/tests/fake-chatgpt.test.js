@@ -2865,6 +2865,40 @@ test("ChatGPT model selection reports Latest Pro when the family radio reads GPT
   assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
 });
 
+test("ChatGPT model selection prefers literal Latest over an earlier GPT-6 row", async () => {
+  const fixture = makeLatestPickerFixture({
+    family: "GPT-6",
+    effort: "Pro",
+    families: ["GPT-6", "Latest", "GPT-5.6 Sol"]
+  });
+
+  const result = await configureModelState(fixture.doc, {
+    pickerTimeoutMs: 100, picker_settle_ms: 5, intervalMs: 25, actionSettleMs: 5
+  });
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.model_used, "Latest Pro");
+  assert.equal(result.family_label, "Latest", "DOM order must not replace literal Latest with GPT-6");
+  assert.equal(fixture.familyClicks(), 1);
+});
+
+test("ChatGPT model selection rejects a family change after the effort move", async () => {
+  const fixture = makeLatestPickerFixture({
+    family: "Latest",
+    effort: "High",
+    families: ["Latest", "GPT-6", "GPT-5.6 Sol"],
+    familyAfterEffortSelection: "GPT-6"
+  });
+
+  const result = await configureModelState(fixture.doc, {
+    pickerTimeoutMs: 100, picker_settle_ms: 5, intervalMs: 25, actionSettleMs: 5
+  });
+
+  assert.equal(result.status, "unavailable", JSON.stringify(result));
+  assert.equal(result.failure_reason, "model_selection_verification_failed");
+  assert.equal(result.family_label, "GPT-6");
+});
+
 // The label is documented by OpenAI; the menu uses the synthetic picker fixture.
 test("ChatGPT selects the documented 6 Pro row under Latest and verifies the send proof", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "High", proLabel: "6 Pro" });
@@ -4762,7 +4796,8 @@ function makeLatestPickerFixture({
   workChecked = null,
   pillLabelAfterSelection = null,
   proLabel = "Pro",
-  checkedProLabel = proLabel
+  checkedProLabel = proLabel,
+  familyAfterEffortSelection = null
 }) {
   let currentFamily = family;
   let currentEffort = effort;
@@ -4882,6 +4917,9 @@ function makeLatestPickerFixture({
             currentEffort = "Instant";
           } else {
             currentEffort = label;
+          }
+          if (label === "Pro" && familyAfterEffortSelection) {
+            currentFamily = familyAfterEffortSelection;
           }
           updatePill(true);
           closeMenus();

@@ -933,7 +933,9 @@ export function readPicker(root, { pill = null, leftoverTriggers = [], familySur
       : itemIsChecked;
     const familyOptions = familyRadios.map((item) => optionLabel(item)).filter(Boolean);
     const checkedFamily = familyRadios.find((item) => familyChecked(item)) ?? null;
-    const latestOption = familyRadios.find((item) => familyIsLatest(optionLabel(item))) ?? null;
+    const latestOption = familyRadios.find((item) => foldedModelText(optionLabel(item)) === "latest")
+      ?? familyRadios.find((item) => familyIsLatest(optionLabel(item)))
+      ?? null;
     // When family was read from a submenu (familySurface), the label comes
     // from the checked radio, not state.family_label (which is the trigger
     // text like "Model\nLatest").

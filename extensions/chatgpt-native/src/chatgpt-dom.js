@@ -1768,7 +1768,7 @@ async function selectLatestChatProModel(root, options = {}) {
     r = read(root, { familySurface: familySubmenu });
     availableFamilies = r.family.options.length > 0 ? r.family.options : availableFamilies;
   }
-  const familyVerified = r.family.checkedCount === 1 && familyIsLatest(r.family.label);
+  const familyVerified = familyIsTarget(r.family);
   const effortVerified = !r.effort.disabled && isChatProEffortLabel(r.effort.label);
   if (!familyVerified || !effortVerified) {
     await closeModelPicker(root, modelButton);
