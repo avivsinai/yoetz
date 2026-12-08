@@ -560,15 +560,19 @@ function readMenuPickerState(menu, structurallyTrusted = false) {
 }
 
 function splitViewPowerSlider(surface) {
-  const power = Array.from(surface?.ownerDocument?.querySelectorAll?.("*") ?? [])
-    .find((node) => {
-      if (node.getAttribute?.("data-model-picker-power-slider") === null) return false;
-      for (let current = node; current; current = current.parentElement) {
-        if (current.getAttribute?.("data-effort-header") === "true") return true;
-      }
-      return false;
-    });
-  return power?.querySelector?.('[role="slider"]') ?? null;
+  const headers = Array.from(surface?.querySelectorAll?.('[data-effort-header="true"]') ?? []);
+  for (const header of headers) {
+    // The December 2026 Enterprise layout puts the power slider in a sibling
+    // branch of the effort header. Their nearest shared ancestor also covers
+    // older layouts where the header contains the slider.
+    for (let scope = header.parentElement; scope; scope = scope.parentElement) {
+      const power = scope.querySelector?.("[data-model-picker-power-slider]");
+      const slider = power?.querySelector?.('[role="slider"]');
+      if (slider) return slider;
+      if (scope === surface) break;
+    }
+  }
+  return null;
 }
 
 function readSliderPickerState(root, structurallyTrustedSurface = null) {

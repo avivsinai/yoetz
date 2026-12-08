@@ -6538,6 +6538,11 @@ function matchesSimpleSelector(element, selector) {
   const text = String(element.innerText ?? element.textContent ?? "");
 
   if (selector === "*") return true;
+  const exactAttribute = selector.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+  if (exactAttribute) {
+    const value = attr(exactAttribute[1]);
+    return exactAttribute[2] === undefined ? value != null : value === exactAttribute[2];
+  }
 
   if (selector.startsWith("button:has(")) {
     const inner = selector.slice("button:has(".length, -1);
