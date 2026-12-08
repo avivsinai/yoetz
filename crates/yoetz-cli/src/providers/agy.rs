@@ -72,6 +72,7 @@ struct AgyResult {
     status: String,
     response: String,
     error: Option<String>,
+    num_turns: Option<u64>,
     #[serde(default)]
     denied_actions: Vec<AgyDeniedAction>,
     #[serde(default)]
@@ -293,6 +294,7 @@ fn parse_completion(output: Output, part_count: usize) -> Result<AgyCompletion> 
     }
 
     let mut results = Vec::with_capacity(part_count);
+    let mut conversation_id = None;
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         if line.trim().is_empty() {
             continue;
@@ -309,6 +311,25 @@ fn parse_completion(output: Output, part_count: usize) -> Result<AgyCompletion> 
                 detail: format!("unexpected event after part {part_count}: {event}"),
             }
             .into());
+        }
+        if event.get("event").and_then(serde_json::Value::as_str) == Some("init") {
+            if let Some(id) = event
+                .get("conversation_id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
+            {
+                if conversation_id
+                    .as_deref()
+                    .is_some_and(|expected| expected != id)
+                {
+                    return Err(AgyError::OutputFormatChanged {
+                        version: TESTED_AGY_VERSION,
+                        detail: format!("conversation_id mismatch in init: expected {conversation_id:?}, got {id:?}"),
+                    }
+                    .into());
+                }
+                conversation_id = Some(id.to_string());
+            }
         }
         if let Some(step) = event.get("step_update") {
             if step.get("step_type").and_then(serde_json::Value::as_str) == Some("tool") {
@@ -332,6 +353,38 @@ fn parse_completion(output: Output, part_count: usize) -> Result<AgyCompletion> 
             let result = serde_json::from_value::<AgyResult>(value).with_context(|| {
                 format!("Antigravity CLI returned an unrecognized part {part} result")
             })?;
+            let actual_turn = result
+                .num_turns
+                .ok_or_else(|| AgyError::OutputFormatChanged {
+                    version: TESTED_AGY_VERSION,
+                    detail: format!("part {part}: missing num_turns"),
+                })?;
+            if actual_turn != part as u64 {
+                return Err(AgyError::OutputFormatChanged {
+                    version: TESTED_AGY_VERSION,
+                    detail: format!("part {part}: expected num_turns={part}, got {actual_turn}"),
+                }
+                .into());
+            }
+            let actual_id = result
+                .conversation_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| AgyError::OutputFormatChanged {
+                    version: TESTED_AGY_VERSION,
+                    detail: format!("part {part}: missing conversation_id"),
+                })?;
+            if conversation_id
+                .as_deref()
+                .is_some_and(|expected| expected != actual_id)
+            {
+                return Err(AgyError::OutputFormatChanged {
+                    version: TESTED_AGY_VERSION,
+                    detail: format!("part {part}: conversation_id mismatch; expected {conversation_id:?}, got {actual_id:?}"),
+                }
+                .into());
+            }
+            conversation_id = Some(actual_id.to_string());
             if let Some(denied) = result.denied_actions.first() {
                 return Err(AgyError::RunFailed(format!(
                     "Antigravity CLI denied tool '{}' during part {part}; all tools must remain unused",
@@ -375,24 +428,17 @@ fn parse_completion(output: Output, part_count: usize) -> Result<AgyCompletion> 
         }
     }
 
-    let usage = Usage {
-        input_tokens: sum_tokens(&results, |usage| usage.input_tokens),
-        output_tokens: sum_tokens(&results, |usage| usage.output_tokens),
-        thoughts_tokens: sum_tokens(&results, |usage| usage.thinking_tokens),
-        total_tokens: sum_tokens(&results, |usage| usage.total_tokens),
-        ..Usage::default()
-    };
     let result = results.pop().expect("at least one prompt part");
     Ok(AgyCompletion {
         content: result.response,
-        usage,
+        usage: Usage {
+            input_tokens: result.usage.input_tokens,
+            output_tokens: result.usage.output_tokens,
+            thoughts_tokens: result.usage.thinking_tokens,
+            total_tokens: result.usage.total_tokens,
+            ..Usage::default()
+        },
         response_id: result.conversation_id,
-    })
-}
-
-fn sum_tokens(results: &[AgyResult], select: impl Fn(&AgyUsage) -> Option<u64>) -> Option<u64> {
-    results.iter().fold(None, |total, result| {
-        select(&result.usage).map(|value| total.unwrap_or(0) + value)
     })
 }
 

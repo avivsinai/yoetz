@@ -53,7 +53,7 @@ impl AgyFixture {
         };
         fixture.write_agy(
             r#"printf '%s\n' 'update available'
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"agy answer","usage":{"input_tokens":11,"output_tokens":4,"thinking_tokens":2,"total_tokens":15}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"agy answer","num_turns":1,"usage":{"input_tokens":11,"output_tokens":4,"thinking_tokens":2,"total_tokens":15}}}'
 "#,
         );
         fixture
@@ -129,15 +129,23 @@ exit 1
 
     fn multipart_results(&self) {
         self.write_agy(
-            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","usage":{"input_tokens":11,"output_tokens":4,"thinking_tokens":2,"total_tokens":17}}}'
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"multipart answer","usage":{"input_tokens":7,"output_tokens":3,"thinking_tokens":1,"total_tokens":10}}}'
+            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","num_turns":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":5,"total_tokens":125}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"multipart answer","num_turns":2,"usage":{"input_tokens":150,"output_tokens":30,"thinking_tokens":8,"total_tokens":188}}}'
+"#,
+        );
+    }
+
+    fn duplicate_first_result(&self) {
+        self.write_agy(
+            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","num_turns":1,"usage":{}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","num_turns":1,"usage":{}}}'
 "#,
         );
     }
 
     fn missing_result(&self) {
         self.write_agy(
-            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","usage":{}}}'
+            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","num_turns":1,"usage":{}}}'
 "#,
         );
     }
@@ -147,7 +155,7 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","stat
         let agy = self.bin_dir.join("agy");
         let mut text = fs::read_to_string(&agy).unwrap();
         text.push_str(
-            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","usage":{}}}'
+            r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","num_turns":3,"usage":{}}}'
 "#,
         );
         fs::write(agy, text).unwrap();
@@ -156,7 +164,7 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","stat
     fn denied_empty_result(&self) {
         self.write_agy(
             r#"printf '%s\n' 'jetski: no output produced — a tool required the "read_file" permission that headless mode cannot prompt for, so it was auto-denied.' >&2
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"","denied_actions":[{"action":"read_file","display_name":"ReadFile"}],"usage":{}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"","num_turns":1,"denied_actions":[{"action":"read_file","display_name":"ReadFile"}],"usage":{}}}'
 "#,
         );
     }
@@ -164,7 +172,7 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","stat
     fn tool_event(&self) {
         self.write_agy(
             r#"printf '%s\n' '{"event":"step_update","step_update":{"state":"ERROR","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/secret"}}}}'
-printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","usage":{}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","num_turns":1,"usage":{}}}'
 "#,
         );
     }
@@ -379,10 +387,10 @@ fn ask_delivers_large_prompt_as_byte_identical_inline_parts() {
     );
     let payload = json_stdout(&output);
     assert_eq!(payload["content"], "multipart answer");
-    assert_eq!(payload["usage"]["input_tokens"], 18);
-    assert_eq!(payload["usage"]["output_tokens"], 7);
-    assert_eq!(payload["usage"]["thoughts_tokens"], 3);
-    assert_eq!(payload["usage"]["total_tokens"], 27);
+    assert_eq!(payload["usage"]["input_tokens"], 150);
+    assert_eq!(payload["usage"]["output_tokens"], 30);
+    assert_eq!(payload["usage"]["thoughts_tokens"], 8);
+    assert_eq!(payload["usage"]["total_tokens"], 188);
 
     let stdin = fs::read(&fixture.stdin_path).unwrap();
     let messages: Vec<Value> = serde_json::Deserializer::from_slice(&stdin)
@@ -412,6 +420,32 @@ fn ask_delivers_large_prompt_as_byte_identical_inline_parts() {
         .any(|pair| pair.0 == "--settings"
             && !pair.1.contains("allow")
             && pair.1.contains("read_file(*)")));
+}
+
+#[test]
+fn ask_rejects_duplicate_first_turn_instead_of_final_answer() {
+    let fixture = AgyFixture::new();
+    fixture.duplicate_first_result();
+    let output = fixture
+        .command()
+        .args([
+            "ask",
+            "--no-session",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt-file",
+            fixture.large_prompt().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("part 2: expected num_turns=2, got 1"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
