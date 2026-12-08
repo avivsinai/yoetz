@@ -16,20 +16,25 @@ pub(crate) async fn handle_models(
 ) -> Result<()> {
     match args.command {
         ModelsCommand::List(list_args) => {
-            let cursor_source = list_args
-                .provider
-                .as_deref()
-                .is_some_and(|provider| provider.eq_ignore_ascii_case("cursor"));
-            let registry = if cursor_source {
-                cursor_registry(ctx).await?
+            let local_cli_provider = list_args.provider.as_deref().and_then(|provider| {
+                if provider.eq_ignore_ascii_case("cursor") {
+                    Some("cursor")
+                } else if provider.eq_ignore_ascii_case("agy") {
+                    Some("agy")
+                } else {
+                    None
+                }
+            });
+            let registry = if let Some(provider) = local_cli_provider {
+                local_cli_registry(ctx, provider).await?
             } else {
                 registry::load_registry_with_auto_sync(&ctx.client, &ctx.config)
                     .await?
                     .unwrap_or_default()
                     .with_inferred_tiers()
             };
-            let filtered = if cursor_source {
-                filter_cursor_registry(&registry, &list_args)
+            let filtered = if local_cli_provider.is_some() {
+                filter_local_cli_registry(&registry, &list_args)
             } else {
                 filter_registry(&registry, &list_args)
             };
@@ -84,23 +89,23 @@ pub(crate) async fn handle_models(
     }
 }
 
-fn filter_cursor_registry(registry: &ModelRegistry, args: &ModelsListArgs) -> ModelRegistry {
+fn filter_local_cli_registry(registry: &ModelRegistry, args: &ModelsListArgs) -> ModelRegistry {
     let Some(search) = args.search.as_deref() else {
         return registry.clone();
     };
-    let needle = normalize_cursor_search(search);
+    let needle = normalize_local_cli_search(search);
     let mut filtered = ModelRegistry::default();
     filtered.models = registry
         .models
         .iter()
-        .filter(|model| normalize_cursor_search(&model.id).contains(&needle))
+        .filter(|model| normalize_local_cli_search(&model.id).contains(&needle))
         .cloned()
         .collect();
     filtered.rebuild_index();
     filtered
 }
 
-fn normalize_cursor_search(value: &str) -> String {
+fn normalize_local_cli_search(value: &str) -> String {
     value
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())
@@ -108,15 +113,26 @@ fn normalize_cursor_search(value: &str) -> String {
         .collect()
 }
 
-async fn cursor_registry(ctx: &AppContext) -> Result<ModelRegistry> {
-    let models =
-        providers::cursor::list_models(ctx.timeout_duration, &ctx.cursor_discovery).await?;
+async fn local_cli_registry(ctx: &AppContext, provider: &str) -> Result<ModelRegistry> {
+    let ids: Vec<String> = match provider {
+        "cursor" => providers::cursor::list_models(ctx.timeout_duration, &ctx.cursor_discovery)
+            .await?
+            .into_iter()
+            .map(|model| model.id)
+            .collect(),
+        "agy" => providers::agy::list_models(ctx.timeout_duration, &ctx.agy_discovery)
+            .await?
+            .into_iter()
+            .map(|model| model.id)
+            .collect(),
+        _ => unreachable!("local CLI provider is validated by the caller"),
+    };
     let mut registry = ModelRegistry::default();
-    registry.models = models
+    registry.models = ids
         .into_iter()
-        .map(|model| yoetz_core::registry::ModelEntry {
-            id: model.id,
-            provider: Some("cursor".to_string()),
+        .map(|id| yoetz_core::registry::ModelEntry {
+            id,
+            provider: Some(provider.to_string()),
             ..Default::default()
         })
         .collect();
@@ -368,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn cursor_search_is_predictable_substring_matching() {
+    fn local_cli_search_is_predictable_substring_matching() {
         let mut registry = ModelRegistry::default();
         registry.models = ["cursor-grok-4.6-xhigh", "cursor-grok-4.5-high", "gpt-5.6"]
             .into_iter()
@@ -384,7 +400,7 @@ mod tests {
             provider: Some("cursor".to_string()),
         };
 
-        let filtered = filter_cursor_registry(&registry, &args);
+        let filtered = filter_local_cli_registry(&registry, &args);
 
         assert_eq!(filtered.models.len(), 1);
         assert_eq!(filtered.models[0].id, "cursor-grok-4.6-xhigh");

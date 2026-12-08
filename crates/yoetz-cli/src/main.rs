@@ -132,6 +132,7 @@ struct AppContext {
     timeout_duration: Duration,
     cursor_discovery:
         std::sync::Arc<tokio::sync::OnceCell<providers::cursor::CursorDiscoveryOutcome>>,
+    agy_discovery: std::sync::Arc<tokio::sync::OnceCell<providers::agy::AgyDiscoveryOutcome>>,
 }
 
 #[derive(Subcommand)]
@@ -1346,6 +1347,7 @@ async fn main() -> Result<()> {
         allow_unknown: cli.allow_unknown,
         timeout_duration: Duration::from_secs(cli.timeout_secs),
         cursor_discovery: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+        agy_discovery: std::sync::Arc::new(tokio::sync::OnceCell::new()),
     };
 
     match cli.command {
@@ -6227,6 +6229,7 @@ mod tests {
             allow_unknown: false,
             timeout_duration: Duration::from_secs(1),
             cursor_discovery: Arc::new(tokio::sync::OnceCell::new()),
+            agy_discovery: Arc::new(tokio::sync::OnceCell::new()),
         }
     }
 
@@ -9813,10 +9816,11 @@ async fn call_litellm(
 
 async fn call_model(
     litellm: &LiteLLM,
-    cursor_timeout: Duration,
+    cli_timeout: Duration,
     cursor_discovery: &std::sync::Arc<
         tokio::sync::OnceCell<providers::cursor::CursorDiscoveryOutcome>,
     >,
+    agy_discovery: &std::sync::Arc<tokio::sync::OnceCell<providers::agy::AgyDiscoveryOutcome>>,
     provider: Option<&str>,
     model: &str,
     prompt: &str,
@@ -9837,7 +9841,25 @@ async fn call_model(
             None,
         )?;
         let result =
-            providers::cursor::complete(model, prompt, cursor_timeout, cursor_discovery).await?;
+            providers::cursor::complete(model, prompt, cli_timeout, cursor_discovery).await?;
+        return Ok(CallResult {
+            content: result.content,
+            usage: result.usage,
+            response_id: result.response_id,
+            header_cost: None,
+        });
+    }
+    if is_agy_provider(provider) {
+        validate_cursor_options(
+            provider,
+            max_output_tokens,
+            response_format.as_ref(),
+            !images.is_empty() || video.is_some(),
+            temperature,
+            None,
+            None,
+        )?;
+        let result = providers::agy::complete(model, prompt, cli_timeout, agy_discovery).await?;
         return Ok(CallResult {
             content: result.content,
             usage: result.usage,
@@ -9863,6 +9885,20 @@ fn is_cursor_provider(provider: Option<&str>) -> bool {
     provider.is_some_and(|provider| provider.eq_ignore_ascii_case("cursor"))
 }
 
+fn is_agy_provider(provider: Option<&str>) -> bool {
+    provider.is_some_and(|provider| provider.eq_ignore_ascii_case("agy"))
+}
+
+fn local_cli_name(provider: Option<&str>) -> Option<&'static str> {
+    if is_cursor_provider(provider) {
+        Some("Cursor")
+    } else if is_agy_provider(provider) {
+        Some("Antigravity")
+    } else {
+        None
+    }
+}
+
 fn validate_cursor_options(
     provider: Option<&str>,
     max_output_tokens: Option<usize>,
@@ -9872,30 +9908,32 @@ fn validate_cursor_options(
     max_cost_usd: Option<f64>,
     daily_budget_usd: Option<f64>,
 ) -> Result<()> {
-    if !is_cursor_provider(provider) {
+    let Some(cli_name) = local_cli_name(provider) else {
         return Ok(());
-    }
+    };
     if has_media {
-        return Err(anyhow!("Cursor CLI provider does not support media inputs"));
+        return Err(anyhow!(
+            "{cli_name} CLI provider does not support media inputs"
+        ));
     }
     if response_format.is_some() {
         return Err(anyhow!(
-            "Cursor CLI provider does not support --response-format or --response-schema"
+            "{cli_name} CLI provider does not support --response-format or --response-schema"
         ));
     }
     if max_output_tokens.is_some() {
         return Err(anyhow!(
-            "Cursor CLI provider does not support --max-output-tokens"
+            "{cli_name} CLI provider does not support --max-output-tokens"
         ));
     }
     if temperature != DEFAULT_TEMPERATURE {
         return Err(anyhow!(
-            "Cursor CLI provider cannot honor --temperature; only Yoetz's default {DEFAULT_TEMPERATURE} is accepted because omission and explicit {DEFAULT_TEMPERATURE} are indistinguishable"
+            "{cli_name} CLI provider cannot honor --temperature; only Yoetz's default {DEFAULT_TEMPERATURE} is accepted because omission and explicit {DEFAULT_TEMPERATURE} are indistinguishable"
         ));
     }
     if max_cost_usd.is_some() || daily_budget_usd.is_some() {
         return Err(anyhow!(
-            "Cursor CLI provider does not report dollar cost, so --max-cost-usd and --daily-budget-usd are unavailable"
+            "{cli_name} CLI provider does not report dollar cost, so --max-cost-usd and --daily-budget-usd are unavailable"
         ));
     }
     Ok(())
@@ -9907,11 +9945,13 @@ pub(crate) fn resolve_provider_for_model(
     model: &str,
     registry: Option<&ModelRegistry>,
 ) -> Option<String> {
-    if model
-        .split_once('/')
-        .is_some_and(|(prefix, rest)| prefix.eq_ignore_ascii_case("cursor") && !rest.is_empty())
-    {
-        return Some("cursor".to_string());
+    if let Some((prefix, rest)) = model.split_once('/') {
+        if !rest.is_empty() && prefix.eq_ignore_ascii_case("cursor") {
+            return Some("cursor".to_string());
+        }
+        if !rest.is_empty() && prefix.eq_ignore_ascii_case("agy") {
+            return Some("agy".to_string());
+        }
     }
     if !model.contains('/') {
         return None;
@@ -10063,7 +10103,7 @@ fn resolve_max_output_tokens_for_provider(
     registry: Option<&ModelRegistry>,
     model_id: Option<&str>,
 ) -> Option<usize> {
-    if is_cursor_provider(provider) {
+    if local_cli_name(provider).is_some() {
         return requested;
     }
     resolve_max_output_tokens(requested, config, registry, model_id)
@@ -10074,7 +10114,7 @@ fn resolve_registry_model_id(
     model_id: Option<&str>,
     registry: Option<&ModelRegistry>,
 ) -> Option<String> {
-    if is_cursor_provider(provider) {
+    if local_cli_name(provider).is_some() {
         return None;
     }
     let model_id = model_id?;
