@@ -91,5 +91,18 @@
       "Same split-view markup as the personal 2026-10-08 capture; only the effort differs: the slider reads 'Medium, 2 of 5.' (Pro is 5 of 5) where the personal account persists Pro.",
       "The driver therefore takes the effort-move path, and the picker now reopens into the last active view: close + reopen stayed in this family view with the slider inert. Clicking the checked GPT-6 radio returns to the effort view with the menu open (live trace 2026-10-09); the fake-page test 'split-view picker that reopens into the family view\u2026' pins the selection contract."
     ]
+  },
+  "2026-12-07-enterprise-latest-5-6-pro-family-view.html": {
+    "shape": "slider",
+    "ready": true,
+    "family": { "label": "Latest", "checked": true, "checkedCount": 1, "options": ["Latest", "GPT-6.2", "GPT-6", "GPT-5.6Leaving on December 23"], "latest": true },
+    "effort": { "label": "Pro", "disabled": false, "kind": "slider", "options": [] },
+    "nav": { "expanded": false },
+    "_provenance": "Live capture via yoetz browser extension dump-picker --run-id 20261207T090533Z_d3c514 (yoetz-owned Chat tab, ChatGPT Enterprise workspace, 2026-12-07); serialized by src/picker-serializer.js.",
+    "_notes": [
+      "Latest CHECKED, but the header and closed pill read '5.6 Pro' (data-model-selection-label=gpt-5-6-pro): Latest at Pro resolves to GPT-5.6 Pro on this workspace.",
+      "The list now also carries GPT-6.2, GPT-6 and 'GPT-5.6 / Leaving on December 23'. The pill version names the listed GPT-5.6 row, so main failed closed with family_composer_pill_unverified.",
+      "The driver keeps Latest selected: Pro effort resolves to a supported model automatically."
+    ]
   }
 }

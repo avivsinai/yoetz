@@ -13,7 +13,9 @@ test("manifest is one multi-site transport package", () => {
   assert.equal(manifest.name, "Yoetz Native Transport");
   assert.deepEqual(manifest.host_permissions, ["https://chatgpt.com/*", "https://claude.ai/*"]);
   const shimScript = manifest.content_scripts[0];
-  assert.deepEqual(shimScript.matches, ["https://chatgpt.com/*_yoetz=*"]);
+  // claude.ai (live 2026-12-07): a hidden yoetz tab never runs
+  // requestAnimationFrame, so the Base UI model menu never opens without the shim.
+  assert.deepEqual(shimScript.matches, ["https://chatgpt.com/*_yoetz=*", "https://claude.ai/*_yoetz=*"]);
   assert.deepEqual(shimScript.js, ["src/page-visibility-shim.js"]);
   assert.equal(shimScript.run_at, "document_start");
   assert.equal(shimScript.world, "MAIN");

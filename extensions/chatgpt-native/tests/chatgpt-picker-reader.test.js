@@ -66,6 +66,31 @@ for (const name of fixtures) {
   });
 }
 
+test("Enterprise Instant fixture scopes its sibling power slider to the active picker", () => {
+  const html = readFileSync(join(fixturesDir, "2026-12-07-enterprise-latest-5-6-pro-family-view.html"), "utf8");
+  const dom = new JSDOM(html);
+  const document = dom.window.document;
+  const surface = document.querySelector('[role="menu"]');
+  const localSlider = surface.querySelector('[data-model-picker-power-slider] [role="slider"]');
+  localSlider.setAttribute("aria-valuenow", "0");
+  surface.querySelector('[role="status"]').textContent = "Instant, 1 of 5.";
+  const foreign = document.createElement("div");
+  foreign.innerHTML = `<div data-effort-header="true">
+    <div data-model-picker-power-slider><span role="slider" aria-valuemin="0" aria-valuemax="4" aria-valuenow="0"></span></div>
+  </div>`;
+  document.body.insertBefore(foreign, surface);
+  const foreignSlider = foreign.querySelector('[role="slider"]');
+
+  const read = readPicker(document);
+
+  assert.equal(read.family.label, "Latest");
+  assert.equal(read.effort.label, null, "Instant must not be read as an effort tier");
+  assert.equal(read.effort.control, localSlider, "use the active surface's sibling power slider, not a foreign slider");
+  assert.notEqual(read.effort.control, foreignSlider);
+  assert.equal(read.effort.kind, "slider");
+  assert.equal(read.ready, true);
+});
+
 // Boundary lock: the reader module must contain ZERO layout-dependent
 // identifiers. The reader is jsdom-pure; if any of these leak in, jsdom
 // fixtures would silently diverge from live Chrome. See ARCHITECTURE.md

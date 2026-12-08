@@ -1296,7 +1296,7 @@ export function verifyChatgptModelSelectionBeforeSend(root = document, selection
   const pickerOpen = Boolean(findPickerState(root))
     || openComposerPickerLeftovers(root).some((leftover) => leftoverSurfaceIsOpen(root, leftover.trigger));
   let currentFamilyStatus = closedPillFamilyStatus(
-    pillText, selection.family_label, selection.family_label_candidates
+    pillText, selection.family_label, selection.family_label_candidates, pillSelectionSlug(modelButton)
   );
   if (selection.status === "selected" && currentFamilyStatus === "skipped"
     && !matchesVerifiedClosedPill(pillText, selection)) {
@@ -1584,6 +1584,10 @@ async function selectLatestChatProModel(root, options = {}) {
   // separate submenu the driver reveals it (revealFamily, clicks only) and
   // re-reads with familySurface so the reader sees the radios there.
   if (!r.family.checked && r.nav.viewToggle && !r.nav.expanded) {
+    // The December Enterprise Instant view has no effort label yet. Its view
+    // control mounts before its switch handler is interactive; the capture
+    // path's 900 ms wait succeeds where the original 250 ms click closes it.
+    await sleep(Number(options.actionSettleMs ?? (r.effort.label ? 250 : 900)));
     realClick(r.nav.viewToggle);
     await sleep(Number(options.actionSettleMs ?? 250));
     r = await waitForRead(root, options);
@@ -1593,9 +1597,14 @@ async function selectLatestChatProModel(root, options = {}) {
   let familySubmenu = await revealFamily(root, r, options);
   r = read(root, { familySurface: familySubmenu });
   availableFamilies = r.family.options.length > 0 ? r.family.options : availableFamilies;
-  const familyOk = r.family.checkedCount === 1 && familyIsLatest(r.family.label);
+  // Keep ChatGPT's automatic family. Moving effort to Pro is sufficient;
+  // ChatGPT resolves that effort to a model which supports it.
+  const targetOption = (family) => family.latestOption;
+  const familyIsTarget = (family) => family.checkedCount === 1 && familyIsLatest(family.label)
+    && (!targetOption(family) || familyOptionName(family.label) === familyOptionName(textOf(targetOption(family))));
+  const familyOk = familyIsTarget(r.family);
   if (!familyOk) {
-    if (r.family.checkedCount !== 1 || !r.family.latestOption) {
+    if (r.family.checkedCount !== 1 || !targetOption(r.family)) {
       await closeModelPicker(root, modelButton);
       // A Sol-only menu fails closed here: Latest is absent so there is
       // nothing to click, and the warning names the refused Sol fallback.
@@ -1610,7 +1619,7 @@ async function selectLatestChatProModel(root, options = {}) {
         r.family.checkedCount === 1 ? "model_family_not_found" : "model_family_menu_unverified"
       );
     }
-    realClick(r.family.latestOption);
+    realClick(targetOption(r.family));
     await sleep(Number(options.actionSettleMs ?? 250));
     if (!await closeModelPicker(root, modelButton)) {
       return selectionFailure(base, modelButton, r, availableFamilies, "ChatGPT model picker did not close after selecting Latest", "model_picker_close_failed");
@@ -1632,7 +1641,7 @@ async function selectLatestChatProModel(root, options = {}) {
     familySubmenu = await revealFamily(root, r, options);
     r = read(root, { familySurface: familySubmenu });
     availableFamilies = r.family.options.length > 0 ? r.family.options : availableFamilies;
-    const familyOkAfterSelect = r.family.checkedCount === 1 && familyIsLatest(r.family.label);
+    const familyOkAfterSelect = familyIsTarget(r.family);
     if (!familyOkAfterSelect) {
       await closeModelPicker(root, modelButton);
       return selectionFailure(base, modelButton, r, availableFamilies, "Latest family menu selection could not be verified", "model_family_selection_unverified");
@@ -1679,8 +1688,8 @@ async function selectLatestChatProModel(root, options = {}) {
       // with the menu still open; close + reopen stays as the fallback, and
       // also covers a picker that closes on the radio click.
       if (effortControlIsInert(r.effort.control) && r.family.checked
-        && familyIsLatest(r.family.label) && r.family.latestOption) {
-        realClick(r.family.latestOption);
+        && familyIsTarget(r.family) && targetOption(r.family)) {
+        realClick(targetOption(r.family));
         r = await waitForLiveEffortSlider(root, options);
       }
       if (!r.shape || (effortControlIsInert(r.effort.control) && r.nav.viewToggle)) {
@@ -1741,10 +1750,17 @@ async function selectLatestChatProModel(root, options = {}) {
     }
   }
 
-  // Re-verify family + effort after the effort move. Re-reveal the family
-  // submenu (if the family lives there) and re-read with familySurface. If
-  // revealFamily returns null (inline family or no trigger), keep the existing
-  // r which already carries the family value from the init read.
+  // Re-verify family + effort after the effort move. A slider reopen can land
+  // on the collapsed effort view, whose label (for example "6 Pro") is not
+  // family proof. Expand the split view again before accepting the checked radio.
+  if (!r.family.checked && r.nav.viewToggle && !r.nav.expanded) {
+    await sleep(Number(options.actionSettleMs ?? 250));
+    realClick(r.nav.viewToggle);
+    await sleep(Number(options.actionSettleMs ?? 250));
+    r = await waitForRead(root, options);
+    availableFamilies = r.family.options.length > 0 ? r.family.options : availableFamilies;
+  }
+  // Then re-reveal a separate family submenu, if this picker uses one.
   observedEffortLabel = strongestProEffortLabel(observedEffortLabel, r.effort.label);
   const reverifySubmenu = await revealFamily(root, r, options);
   if (reverifySubmenu) {
@@ -1752,7 +1768,7 @@ async function selectLatestChatProModel(root, options = {}) {
     r = read(root, { familySurface: familySubmenu });
     availableFamilies = r.family.options.length > 0 ? r.family.options : availableFamilies;
   }
-  const familyVerified = r.family.checkedCount === 1 && familyIsLatest(r.family.label);
+  const familyVerified = familyIsTarget(r.family);
   const effortVerified = !r.effort.disabled && isChatProEffortLabel(r.effort.label);
   if (!familyVerified || !effortVerified) {
     await closeModelPicker(root, modelButton);
@@ -1778,7 +1794,7 @@ async function selectLatestChatProModel(root, options = {}) {
   }
   modelButton = await waitForModelButton(root, options);
   const pillText = modelControlLabel(modelButton);
-  const closedPill = closedPillDiagnostics(pillText, r, verifiedEffortLabel);
+  const closedPill = closedPillDiagnostics(pillText, r, verifiedEffortLabel, pillSelectionSlug(modelButton));
   if (closedPill.closed_pill_family_status === "unverified") {
     return selectionFailure(base, modelButton, r, availableFamilies, "ChatGPT composer model pill reported another model family after closing the picker", "family_composer_pill_unverified", closeEvidence);
   }
@@ -1792,7 +1808,9 @@ async function selectLatestChatProModel(root, options = {}) {
     post_close_picker_close_verification: null
   };
   if (closedPill.closed_pill_family_status === "skipped") {
-    postClose = await reverifyModelSelectionAfterClose(root, modelButton, verifiedEffortLabel, options);
+    postClose = await reverifyModelSelectionAfterClose(
+      root, modelButton, verifiedEffortLabel, familyOptionName(r.family.label), options
+    );
     if (!postClose.ok) {
       const quotaLocked = postClose.post_close_failure_reason === "effort_options_disabled";
       return selectionFailure(
@@ -1813,6 +1831,10 @@ async function selectLatestChatProModel(root, options = {}) {
     ? combinedVerificationStatus(pickerFamilyStatus, postClose.post_close_family_status)
     : combinedVerificationStatus(pickerFamilyStatus, closedPill.closed_pill_family_status);
   const warnings = [];
+  // Only the automatic-Pro slug rule in closedPillFamilyStatus lets such a pill through.
+  if (closedPill.closed_pill_family_status === "skipped" && pillNamesOtherListedFamily(pillText, r.family.options)) {
+    warnings.push(`ChatGPT automatic model at Pro resolves to ${closedPill.closed_pill_selection_slug}`);
+  }
 
   return {
     status: "selected",
@@ -1889,7 +1911,12 @@ async function openModelPicker(root, modelButton, options = {}) {
     if (!modelPickerTriggerIsOpen(currentButton)) {
       for (const activate of [openWithPointerEvents, pressEnter, pressSpace]) {
         try {
-          if (await activate(currentButton, openedOrTriggered, { settleMs })) break;
+          // A trigger can report open on pointerdown before its menu mounts.
+          // Only a mounted surface may abort the pointer sequence; a trailing
+          // click is still required by the December 2026 Enterprise picker.
+          const activationSignal = activate === openWithPointerEvents ? openSignal : openedOrTriggered;
+          if (await activate(currentButton, activationSignal, { settleMs })) break;
+          if (openedOrTriggered()) break;
         } catch {
           recordModelPickerActivationException(root);
           // Try the next activation path; ChatGPT changes this control frequently.
@@ -2086,7 +2113,7 @@ async function closeModelPickerResult(root, modelButton, state = null, options =
   };
 }
 
-async function reverifyModelSelectionAfterClose(root, modelButton, initialEffortLabel, options = {}) {
+async function reverifyModelSelectionAfterClose(root, modelButton, initialEffortLabel, establishedFamily, options = {}) {
   const reopenedButton = await waitForModelButton(root, options);
   if (!reopenedButton) {
     return {
@@ -2123,7 +2150,11 @@ async function reverifyModelSelectionAfterClose(root, modelButton, initialEffort
   const observedEffortLabel = strongestProEffortLabel(initialEffortLabel, r.effort.label);
   const familySubmenu = await revealFamily(root, r, options);
   r = read(root, { familySurface: familySubmenu });
-  const familyStatus = r.family.checkedCount === 1 && familyIsLatest(r.family.label) ? "verified" : "unverified";
+  const familyStatus = r.family.checkedCount === 1
+    && familyIsLatest(r.family.label)
+    && familyOptionName(r.family.label) === establishedFamily
+    ? "verified"
+    : "unverified";
   const effortStatus = !r.effort.disabled && isChatProEffortLabel(r.effort.label) ? "verified" : "unverified";
   const disabledPro = effortStatus === "unverified" ? r.effort.disabled ? { reason: r.effort.disabledReason } : null : null;
   const close = await closeModelPickerResult(root, reopenedButton, r, { requireProPill: true });
@@ -2131,7 +2162,7 @@ async function reverifyModelSelectionAfterClose(root, modelButton, initialEffort
   const effortLabel = effortStatus === "verified"
     ? strongestProEffortLabel(observedEffortLabel, r.effort.label)
     : r.effort.label;
-  const closedPill = closedPillDiagnostics(modelControlLabel(closedButton), r, effortLabel);
+  const closedPill = closedPillDiagnostics(modelControlLabel(closedButton), r, effortLabel, pillSelectionSlug(closedButton));
   return {
     ok: familyStatus === "verified"
       && effortStatus === "verified"
@@ -2370,15 +2401,41 @@ function pillHasModelFamilyToken(pillText) {
 // "5.6 Pro" on a ChatGPT Enterprise workspace (live 2026-10-17). For Latest a
 // version contradicts the family only when it names another listed family
 // ("5.6 Sol Pro", "5.5 Pro"); otherwise the post-close picker re-read proves it.
-function closedPillFamilyStatus(pillText, familyLabel, familyOptions) {
+// Automatic Pro (live 2026-12-07, Enterprise): Latest at Pro resolves to
+// GPT-5.6 Pro while the list also carries a "GPT-5.6 / Leaving on December 23"
+// row, so "5.6 Pro" names a listed family. The driver keeps Latest and changes
+// only effort; ChatGPT resolves Pro to a model which supports it.
+// When the pill's own selection slug is the plain Pro model of that same
+// version (gpt-5-6-pro, never a Sol or other variant), the pill is ambiguous
+// rather than contradictory: it stays "skipped" and the post-close re-read
+// must prove Latest is the checked radio.
+function closedPillFamilyStatus(pillText, familyLabel, familyOptions, selectionSlug = null) {
   if (pillConfirmsFamilyLabel(pillText, familyLabel)) return "verified";
   if (!pillHasModelFamilyToken(pillText)) return "skipped";
   const otherFamilies = (familyOptions ?? []).filter((option) => !familyIsLatest(option));
   // Literal "Latest" only: a versioned target ("GPT-6") contradicts any other version.
   if (foldedModelText(familyLabel) !== "latest" || otherFamilies.length === 0) return "unverified";
-  return otherFamilies.some((option) => pillConfirmsFamilyLabel(pillText, familyOptionName(option)))
-    ? "unverified"
-    : "skipped";
+  if (!pillNamesOtherListedFamily(pillText, familyOptions)) return "skipped";
+  return pillSlugIsPlainProOf(pillText, selectionSlug) ? "skipped" : "unverified";
+}
+
+function pillNamesOtherListedFamily(pillText, familyOptions) {
+  return (familyOptions ?? []).some((option) => !familyIsLatest(option)
+    && pillConfirmsFamilyLabel(pillText, familyOptionName(option)));
+}
+
+// The composer pill's own model slug: <span data-model-selection-label="gpt-5-6-pro">5.6</span> Pro.
+function pillSelectionSlug(node) {
+  const slug = node?.getAttribute?.("data-model-selection-label")
+    ?? node?.querySelector?.("[data-model-selection-label]")?.getAttribute?.("data-model-selection-label");
+  return foldedModelText(slug ?? "") || null;
+}
+
+// True only for a plain Pro slug (gpt-<version>-pro) whose version is the pill's version.
+function pillSlugIsPlainProOf(pillText, selectionSlug) {
+  const slugVersion = /^gpt-(\d+(?:-\d+)*)-pro$/.exec(selectionSlug ?? "")?.[1]?.replace(/-/g, ".");
+  const pillVersion = /\b(\d+(?:\.\d+)*)\b/.exec(normalizeText(pillText))?.[1];
+  return Boolean(slugVersion) && slugVersion === pillVersion;
 }
 
 // A family row can carry a note in a sibling span ("GPT-5.5" + "Leaving on
@@ -2388,15 +2445,16 @@ function familyOptionName(option) {
 }
 
 // The effort label comes from the checked row, slider, or personal picker.
-function closedPillDiagnostics(pillText, readValue, effortLabel = readValue?.effort?.label) {
+function closedPillDiagnostics(pillText, readValue, effortLabel = readValue?.effort?.label, selectionSlug = null) {
   const text = pillText ?? "";
   const familyLabel = readValue?.family?.label ?? null;
   const familyStatus = text && familyLabel
-    ? closedPillFamilyStatus(text, familyLabel, readValue?.family?.options)
+    ? closedPillFamilyStatus(text, familyLabel, readValue?.family?.options, selectionSlug)
     : "skipped";
   const verificationStatus = (ok) => (ok ? "verified" : "unverified");
   return {
     closed_pill_text: text || null,
+    closed_pill_selection_slug: selectionSlug,
     closed_pill_family_status: familyStatus,
     closed_pill_effort_status: text && effortLabel
       ? verificationStatus(pillConfirmsEffortLabel(text, effortLabel))
@@ -2527,7 +2585,7 @@ function selectionFailure(base, modelButton, readValue, availableFamilies, warni
   const pickerEffort = Boolean(shape) && !readValue?.effort?.disabled && isChatProEffortLabel(readValue?.effort?.label) ? "verified" : "unverified";
   const pillText = modelControlLabel(modelButton);
   const closedPill = options.closedPill
-    ? closedPillDiagnostics(pillText, readValue, options.verifiedEffortLabel)
+    ? closedPillDiagnostics(pillText, readValue, options.verifiedEffortLabel, pillSelectionSlug(modelButton))
     : {
         closed_pill_text: null,
         closed_pill_family_status: "skipped",

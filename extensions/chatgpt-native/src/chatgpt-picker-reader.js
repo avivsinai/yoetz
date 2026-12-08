@@ -492,7 +492,8 @@ function hybridFamilyView(surface, structurallyTrusted = false) {
   // Smarter power slider would qualify and then be dragged as "effort".
   return surfaceHasParsableEffortSlider(surface)
     || Array.from(surface.querySelectorAll?.("*") ?? [])
-      .some((node) => node.getAttribute?.("data-testid") === "composer-model-picker-slider-advanced-view");
+      .some((node) => node.getAttribute?.("data-testid") === "composer-model-picker-slider-advanced-view"
+        || node.getAttribute?.("data-model-picker-view") === "advanced");
 }
 
 function findSliderPickerSurface(root) {
@@ -558,6 +559,22 @@ function readMenuPickerState(menu, structurallyTrusted = false) {
   };
 }
 
+function splitViewPowerSlider(surface) {
+  const headers = Array.from(surface?.querySelectorAll?.('[data-effort-header="true"]') ?? []);
+  for (const header of headers) {
+    // The December 2026 Enterprise layout puts the power slider in a sibling
+    // branch of the effort header. Their nearest shared ancestor also covers
+    // older layouts where the header contains the slider.
+    for (let scope = header.parentElement; scope; scope = scope.parentElement) {
+      const power = scope.querySelector?.("[data-model-picker-power-slider]");
+      const slider = power?.querySelector?.('[role="slider"]');
+      if (slider) return slider;
+      if (scope === surface) break;
+    }
+  }
+  return null;
+}
+
 function readSliderPickerState(root, structurallyTrustedSurface = null) {
   const surface = structurallyTrustedSurface ?? findSliderPickerSurface(root);
   if (!surface) return null;
@@ -578,6 +595,7 @@ function readSliderPickerState(root, structurallyTrustedSurface = null) {
       family_label_ambiguous: false,
       effort_items: [],
       effort_slider: effortSlider,
+      effort_power_slider: splitViewPowerSlider(surface),
       effort_move_method: null,
       surface_trust: structurallyTrusted ? "aria_controls_structural" : "visible"
     };
@@ -612,6 +630,7 @@ function readSliderPickerState(root, structurallyTrustedSurface = null) {
     family_label_ambiguous: structurallyTrusted ? familyEvidence?.ambiguous ?? false : false,
     effort_items: [],
     effort_slider: effortSlider,
+    effort_power_slider: splitViewPowerSlider(surface),
     effort_move_method: null,
     surface_trust: structurallyTrusted ? "aria_controls_structural" : "visible"
   };
@@ -702,7 +721,7 @@ function pickerStateIsReady(state) {
     // A family view can mount before its effort controls; without an effort
     // slider, tier rows, or the disabled ladder the surface is still
     // hydrating and must keep the open/retry budget alive.
-    if (!state.effort_slider && !surfaceHasEffortRows(surface)) return false;
+    if (!state.effort_slider && !state.effort_power_slider && !surfaceHasEffortRows(surface)) return false;
   }
   // jsdom boundary: the original read computed style opacity === "0" to gate
   // an opacity-0 wrapper. jsdom has no layout/computed opacity, and invariant
@@ -918,7 +937,9 @@ export function readPicker(root, { pill = null, leftoverTriggers = [], familySur
       : itemIsChecked;
     const familyOptions = familyRadios.map((item) => optionLabel(item)).filter(Boolean);
     const checkedFamily = familyRadios.find((item) => familyChecked(item)) ?? null;
-    const latestOption = familyRadios.find((item) => familyIsLatest(optionLabel(item))) ?? null;
+    const latestOption = familyRadios.find((item) => foldedModelText(optionLabel(item)) === "latest")
+      ?? familyRadios.find((item) => familyIsLatest(optionLabel(item)))
+      ?? null;
     // When family was read from a submenu (familySurface), the label comes
     // from the checked radio, not state.family_label (which is the trigger
     // text like "Model\nLatest").
@@ -946,6 +967,14 @@ export function readPicker(root, { pill = null, leftoverTriggers = [], familySur
       if (snapshot) {
         effortLabel = snapshot.display_label ?? null;
         effortControl = state.effort_slider ?? null;
+        effortKind = "slider";
+      } else if (state.effort_power_slider) {
+        // The December 2026 Enterprise split view uses this same power slider
+        // for effort after a family is checked. At Instant its snapshot is
+        // intentionally null; exposing the control lets the driver open the
+        // family view, return to effort, then move End -> Pro. Other speed
+        // sliders, including the September list picker, remain excluded.
+        effortControl = state.effort_power_slider;
         effortKind = "slider";
       } else {
         // A slider-shaped surface can carry tier rows (menuitemradio) instead

@@ -31,7 +31,8 @@
   "content_scripts": [
     {
       "matches": [
-        "https://chatgpt.com/*_yoetz=*"
+        "https://chatgpt.com/*_yoetz=*",
+        "https://claude.ai/*_yoetz=*"
       ],
       "js": [
         "src/page-visibility-shim.js"
