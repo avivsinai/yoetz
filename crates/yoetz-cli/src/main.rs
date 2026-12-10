@@ -6277,13 +6277,13 @@ fn push_manifest(out: &mut String, bundle: &yoetz_core::types::Bundle) {
     }
     if !bundle.unmatched_patterns.is_empty() {
         out.push_str(&format!(
-            "Patterns that matched no file: {}\n",
+            "\nPatterns that matched no file: {}\n",
             bundle.unmatched_patterns.join(", ")
         ));
     }
     if bundle.skipped_generated > 0 {
         out.push_str(&format!(
-            "--all skipped {} generated file(s) (lock and minified files).\n",
+            "\n--all skipped {} generated file(s) (lock and minified files).\n",
             bundle.skipped_generated
         ));
     }
