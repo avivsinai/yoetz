@@ -737,7 +737,9 @@ fn bundle_reports_limit_omissions_in_json_warning_and_markdown() {
     let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
     assert!(markdown.contains("(omitted: bundle size limit reached)"));
     assert!(!markdown.contains("[omitted: exceeds max_total_bytes]"));
-    let dropped_section = markdown.split("### src/b.txt").nth(1).unwrap();
+    // The dropped file's own section: up to the next heading, if any.
+    let after_heading = markdown.split("### src/b.txt").nth(1).unwrap();
+    let dropped_section = after_heading.split("\n## ").next().unwrap();
     assert!(!dropped_section.contains("```"));
 }
 
