@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - Make bundle size limits deterministic and report omitted or truncated files without placeholder content.
 - Make bundle `-f` handle existing bracketed, hidden, and external paths and report unmatched glob patterns.
+- `yoetz bundle` treats a file larger than `--max-file-bytes` that holds invalid UTF-8 after a text header (for example a PDF) as binary, instead of bundling the header as truncated text.
 - Report `agy` error results as run failures and correct the documented total prompt-size cap wording.
 
 ## [0.5.104] - 2026-12-08
