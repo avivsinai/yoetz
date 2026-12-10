@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Add a bundle manifest with file status and shown bytes, plus language names on known code fences; paths use a reversible escape, and a bundle that only the manifest would push over the `agy` prompt cap is saved and sent without it.
 
 ## [0.5.106] - 2026-12-10
 ### Fixed
@@ -15,9 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Make bundle `-f` handle existing bracketed, hidden, and external paths and report unmatched glob patterns.
 - Publish the Yoetz skill under its explicit Skild scope to avoid publisher lookup failures in the release workflow.
 
-
-### Changed
-- Add a bundle manifest with file status and shown bytes, plus language names on known code fences; paths use a reversible escape, and `agy` gets the plain bundle when the manifest alone would cross its prompt cap.
 
 ## [0.5.105] - 2026-12-10
 ### Changed

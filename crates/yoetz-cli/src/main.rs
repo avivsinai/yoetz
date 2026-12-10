@@ -6152,22 +6152,31 @@ fn render_bundle_md(bundle: &yoetz_core::types::Bundle) -> String {
     render_bundle(bundle, true)
 }
 
-/// The bundle markdown to send to `provider`.
-///
-/// The manifest, the fence languages and the path escapes are decoration.
-/// The `agy` CLI refuses a prompt above its total cap. So `agy` gets the
-/// plain bundle when the decoration costs it something the plain bundle
-/// keeps: the whole prompt (the decorated one is over the cap), or the
-/// repeated task (dropped from the decorated one to stay under the cap).
-/// The saved `bundle.md` is always the decorated one.
+/// The bundle markdown to send to `provider`. `agy` gets the form that
+/// fits its prompt cap. The `bundle.md` that `ask` and `council` save is
+/// always the decorated one.
 pub(crate) fn render_bundle_prompt(
     bundle: &yoetz_core::types::Bundle,
     provider: Option<&str>,
 ) -> String {
-    let decorated = render_bundle_md(bundle);
-    if !is_agy_provider(provider) {
-        return decorated;
+    if is_agy_provider(provider) {
+        render_bundle_within_agy_cap(bundle)
+    } else {
+        render_bundle_md(bundle)
     }
+}
+
+/// The decorated bundle markdown, unless the decoration costs an `agy` run
+/// something that the plain form keeps.
+///
+/// The manifest, the fence languages and the escaped path headings are
+/// decoration. The `agy` CLI refuses a prompt above its total cap. So this
+/// returns the plain form (as before the decoration existed) when that one
+/// fits the cap and the decorated one is over it, or had to drop the
+/// repeated task to stay under it. `yoetz bundle` saves this form, because
+/// its file is what `ask --prompt-file --provider agy` sends.
+pub(crate) fn render_bundle_within_agy_cap(bundle: &yoetz_core::types::Bundle) -> String {
+    let decorated = render_bundle_md(bundle);
     let limit = providers::agy::MAX_TOTAL_PROMPT_BYTES;
     let plain = render_bundle(bundle, false);
     let lost_repeat =
@@ -6196,7 +6205,10 @@ fn render_bundle(bundle: &yoetz_core::types::Bundle, decorated: bool) -> String 
     for file in &bundle.files {
         let status = bundle_file_status(file);
         if decorated {
-            out.push_str(&format!("### {}\n\n", display_path(&file.path)));
+            out.push_str(&format!(
+                "### {}\n\n",
+                inline_code(&display_path(&file.path))
+            ));
         } else {
             out.push_str(&format!("### {}\n\n", file.path));
         }
@@ -6364,6 +6376,18 @@ fn display_path(path: &str) -> String {
     displayed
 }
 
+/// A Markdown code span that shows `text` literally: the delimiter is longer
+/// than every backtick run in the text.
+fn inline_code(text: &str) -> String {
+    let delimiter = "`".repeat(longest_backtick_run(text) + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{delimiter}{pad}{text}{pad}{delimiter}")
+}
+
 fn file_language(path: &str) -> &'static str {
     let extension = Path::new(path)
         .extension()
@@ -6407,20 +6431,21 @@ fn push_fenced_prompt(out: &mut String, prompt: &str) {
 }
 
 fn markdown_fence(content: &str) -> String {
+    "`".repeat(std::cmp::max(3, longest_backtick_run(content) + 1))
+}
+
+fn longest_backtick_run(content: &str) -> usize {
     let mut max_run = 0usize;
     let mut current = 0usize;
     for ch in content.chars() {
         if ch == '`' {
             current += 1;
-            if current > max_run {
-                max_run = current;
-            }
+            max_run = max_run.max(current);
         } else {
             current = 0;
         }
     }
-    let len = std::cmp::max(3, max_run + 1);
-    "`".repeat(len)
+    max_run
 }
 
 #[cfg(test)]

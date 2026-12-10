@@ -663,6 +663,64 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","stat
 }
 
 #[test]
+fn bundle_saved_at_the_agy_limit_round_trips_through_ask_prompt_file() {
+    // The documented flow: `yoetz bundle`, then `ask --prompt-file`. The plain
+    // form of this bundle is exactly the agy cap, the manifest would cross it.
+    let fixture = AgyFixture::new();
+    fixture.multipart_results();
+    let dir = fixture.source_path.parent().unwrap().join("notes");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("notes-a.txt"), "a".repeat(147_000)).unwrap();
+    fs::write(dir.join("notes-b.txt"), "b".repeat(147_470)).unwrap();
+
+    let bundled = fixture
+        .command()
+        .current_dir(&dir)
+        .args([
+            "bundle",
+            "--prompt",
+            "review",
+            "--files",
+            "notes-a.txt",
+            "--files",
+            "notes-b.txt",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bundled.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&bundled.stderr)
+    );
+    let bundle_md = json_stdout(&bundled)["artifacts"]["bundle_md"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(fs::metadata(&bundle_md).unwrap().len(), 288 * 1024);
+
+    let asked = fixture
+        .command()
+        .args([
+            "ask",
+            "--no-session",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt-file",
+            &bundle_md,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        asked.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&asked.stderr)
+    );
+    assert_eq!(json_stdout(&asked)["content"], "multipart answer");
+}
+
+#[test]
 fn ask_rejects_duplicate_first_turn_instead_of_final_answer() {
     let fixture = AgyFixture::new();
     fixture.duplicate_first_result();

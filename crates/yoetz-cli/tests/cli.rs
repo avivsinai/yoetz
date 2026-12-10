@@ -759,6 +759,7 @@ fn bundle_markdown_shows_paths_literally_with_a_reversible_escape() {
         "tab name.txt",
         "pipe|star*.txt",
         "back\\slash.txt",
+        "tick`.txt",
     ] {
         fs::write(dir.path().join(name), "x").unwrap();
     }
@@ -787,10 +788,13 @@ fn bundle_markdown_shows_paths_literally_with_a_reversible_escape() {
             "listing: {shown}"
         );
         assert!(
-            markdown.contains(&format!("### {shown}\n")),
+            markdown.contains(&format!("### `{shown}`\n")),
             "heading: {shown}"
         );
     }
+    // A backtick in the name: a longer code span delimiter.
+    assert!(markdown.contains("### ``tick`.txt``\n"));
+    assert!(markdown.contains("  tick`.txt\n"));
 }
 
 #[test]
@@ -888,7 +892,7 @@ fn bundle_reports_limit_omissions_in_json_warning_and_markdown() {
     assert!(markdown.contains("(omitted: bundle size limit reached)"));
     assert!(!markdown.contains("[omitted: exceeds max_total_bytes]"));
     // The dropped file's own section: up to the next heading, if any.
-    let after_heading = markdown.split("### src/b.txt").nth(1).unwrap();
+    let after_heading = markdown.split("### `src/b.txt`").nth(1).unwrap();
     let dropped_section = after_heading.split("\n## ").next().unwrap();
     assert!(!dropped_section.contains("```"));
 }
@@ -923,7 +927,7 @@ fn bundle_truncation_marks_gap_between_head_and_tail_fences() {
     );
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
-    let section = markdown.split("### long.txt").nth(1).unwrap();
+    let section = markdown.split("### `long.txt`").nth(1).unwrap();
     let marker = "[truncated: 910 bytes omitted]";
     let marker_index = section.find(marker).unwrap();
     assert_eq!(section[..marker_index].matches("```").count() % 2, 0);
