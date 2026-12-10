@@ -561,6 +561,61 @@ fn ask_bundle_near_the_agy_limit_is_sent_without_the_repeat() {
 }
 
 #[test]
+fn ask_bundle_at_the_agy_limit_is_sent_without_the_manifest() {
+    // Plain rendering of these two files with the prompt `review` is exactly
+    // the agy cap (294,912 bytes). The manifest alone would cross it.
+    let ask = |second_file_bytes: usize| {
+        let fixture = AgyFixture::new();
+        fixture.multipart_results();
+        let dir = fixture.source_path.parent().unwrap().join("notes");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("notes-a.txt"), "a".repeat(147_000)).unwrap();
+        fs::write(dir.join("notes-b.txt"), "b".repeat(second_file_bytes)).unwrap();
+        let output = fixture
+            .command()
+            .current_dir(&dir)
+            .args([
+                "ask",
+                "--provider",
+                "agy",
+                "--model",
+                "gemini-4-neon-xhigh",
+                "--prompt",
+                "review",
+                "--files",
+                "notes-a.txt",
+                "--files",
+                "notes-b.txt",
+            ])
+            .output()
+            .unwrap();
+        (fixture, output)
+    };
+
+    let (fixture, output) = ask(147_470);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sent: String = agy_messages(&fixture)
+        .iter()
+        .map(|message| message.split_once("\n\n").unwrap().1)
+        .collect();
+    assert_eq!(sent.len(), 288 * 1024);
+    assert!(!sent.contains("## Manifest"));
+    // The saved artifact keeps the manifest.
+    let payload = json_stdout(&output);
+    let saved = fs::read_to_string(payload["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    assert!(saved.contains("## Manifest"));
+
+    let (_fixture, output) = ask(147_471);
+    assert!(!output.status.success());
+    // One byte more: the plain form is over the cap too, so nothing is sent.
+    assert!(String::from_utf8_lossy(&output.stderr).contains("total cap is 294912 bytes"));
+}
+
+#[test]
 fn ask_rejects_duplicate_first_turn_instead_of_final_answer() {
     let fixture = AgyFixture::new();
     fixture.duplicate_first_result();

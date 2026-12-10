@@ -746,8 +746,51 @@ fn bundle_markdown_reports_an_unmatched_glob_when_no_file_is_bundled() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
     assert!(markdown.contains(
-        "## Manifest\n\n0 files\n\nPatterns that matched no file: nope/*.rs  ## Files\n\n## Files\n"
+        "## Manifest\n\n0 files\n\nPatterns that matched no file: nope/*.rs\\n\\n## Files\n\n## Files\n"
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_markdown_shows_paths_literally_with_a_reversible_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "tab\tname.txt",
+        "tab name.txt",
+        "pipe|star*.txt",
+        "back\\slash.txt",
+    ] {
+        fs::write(dir.path().join(name), "x").unwrap();
+    }
+
+    let output = yoetz()
+        .current_dir(dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .args(["bundle", "--prompt", "review", "--all", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    for shown in [
+        "tab\\tname.txt",
+        "tab name.txt",
+        "pipe|star*.txt",
+        "back\\\\slash.txt",
+    ] {
+        assert!(
+            markdown.contains(&format!("  {shown}\n")),
+            "listing: {shown}"
+        );
+        assert!(
+            markdown.contains(&format!("### {shown}\n")),
+            "heading: {shown}"
+        );
+    }
 }
 
 #[test]
@@ -935,15 +978,21 @@ fn bundle_markdown_manifest_lists_all_file_states() {
     let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
     assert!(markdown
         .contains("4 files: 1 included, 1 truncated, 1 omitted (size limit), 1 omitted (binary)"));
-    assert!(markdown.contains("| File | Status | Bytes | Shown |"));
-    for row in [
-        format!("| a-intact.rs | ok | {} | {} |", intact.len(), intact.len()),
-        format!("| b-truncated.txt | truncated | {} | 90 |", truncated.len()),
-        "| c-omitted.txt | omitted (size limit) | 100 | 0 |".to_string(),
-        "| d-binary.bin | omitted (binary) | 3 | 0 |".to_string(),
-    ] {
-        assert!(markdown.contains(&row), "missing row: {row}");
-    }
+    let row = |status: &str, bytes: usize, shown: usize, file: &str| {
+        format!("{status:<20}  {bytes:>10}  {shown:>10}  {file}\n")
+    };
+    let listing = [
+        format!("{:<20}  {:>10}  {:>10}  FILE\n", "STATUS", "BYTES", "SHOWN"),
+        row("ok", intact.len(), intact.len(), "a-intact.rs"),
+        row("truncated", truncated.len(), 90, "b-truncated.txt"),
+        row("omitted (size limit)", 100, 0, "c-omitted.txt"),
+        row("omitted (binary)", 3, 0, "d-binary.bin"),
+    ]
+    .concat();
+    assert!(
+        markdown.contains(&format!("```\n{listing}```\n")),
+        "{markdown}"
+    );
     assert!(markdown.contains("```rust\nfn main() {}"));
     assert!(markdown.find("## Manifest").unwrap() < markdown.find("## Files").unwrap());
 }

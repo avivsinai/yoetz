@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Make bundle size limits deterministic and report omitted or truncated files without placeholder content.
 
 ### Changed
-- Add a bundle manifest with file status and shown bytes, plus language names on known code fences.
+- Add a bundle manifest with file status and shown bytes, plus language names on known code fences; paths use a reversible escape, and `agy` gets the plain bundle when the manifest alone would cross its prompt cap.
 
 ## [0.5.105] - 2026-12-10
 ### Changed

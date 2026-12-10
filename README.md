@@ -220,7 +220,10 @@ The JSON points to `$YOETZ_DIR/sessions/<id>/<name>_<timestamp>.md`. Without
 `--name`, Yoetz derives the name from the prompt. After the prompt, the markdown
 holds a manifest of file statuses and shown bytes (also when no file matched
 but a glob was unmatched or `--all` skipped files); known file types get named
-code fences. Existing `-f` files and
+code fences. Paths are shown literally, with a backslash doubled and control
+characters written as `\t`, `\n`, `\r` or `\u{..}`. For `agy`, when the
+manifest and fence names alone put the prompt over its 288 KiB cap, Yoetz
+sends the bundle without them; the saved markdown is unchanged. Existing `-f` files and
 folders are used literally, including bracketed, hidden, and outside-root paths.
 A named folder includes every file under it, also hidden and gitignored
 files, except `.git` (a folder inside `.git` is refused); `--exclude` still

@@ -215,7 +215,7 @@ pub(crate) async fn handle_ask(
     };
 
     let model_prompt = if let Some(bundle_ref) = &bundle {
-        crate::render_bundle_md(bundle_ref)
+        crate::render_bundle_prompt(bundle_ref, provider_id.as_deref())
     } else {
         prompt.clone()
     };
