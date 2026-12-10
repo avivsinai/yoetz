@@ -166,7 +166,8 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         exclude_builder.add(&format!("!{}", pattern))?;
     }
     let excludes = exclude_builder.build()?;
-    for (directory, display_directory) in &direct_directories {
+    for (named_directory, display_directory) in &direct_directories {
+        let directory = &in_root_coordinates(&options.root, named_directory);
         // A walk never tests its own root against the overrides, so test the
         // named folder and its parents inside the bundle root here.
         let excluded = directory
@@ -309,6 +310,22 @@ impl Collected {
         self.total_chars += consumed_chars;
         self.files.push(file);
         Ok(())
+    }
+}
+
+/// Spell a folder that lies inside the bundle root relative to that root.
+///
+/// Excludes are rooted at the bundle root, so an absolute spelling of an
+/// in-root folder would never match them. A folder outside the root is
+/// returned unchanged.
+fn in_root_coordinates(root: &Path, directory: &Path) -> PathBuf {
+    let (Ok(root_real), Ok(directory_real)) = (root.canonicalize(), directory.canonicalize())
+    else {
+        return directory.to_path_buf();
+    };
+    match directory_real.strip_prefix(&root_real) {
+        Ok(relative) => root.join(relative),
+        Err(_) => directory.to_path_buf(),
     }
 }
 
