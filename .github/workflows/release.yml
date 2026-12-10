@@ -544,9 +544,9 @@ jobs:
         run: ./scripts/check-release-version.sh "${{ needs.prepare.outputs.version }}"
 
       - name: Publish skills
+        env:
+          TAG_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          TAG_VERSION="${{ needs.prepare.outputs.version }}"
-
           echo "$TAG_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$' || {
             echo "ERROR: version '$TAG_VERSION' is not semver"
             exit 1
@@ -570,6 +570,7 @@ jobs:
 
             if OUTPUT=$(npx skild publish \
               --dir "$dir" \
+              --name "@avivsinai/$SKILL" \
               "${ALIAS_ARGS[@]}" \
               --skill-version "$VERSION" 2>&1); then
               echo "$OUTPUT"
@@ -582,6 +583,7 @@ jobs:
               echo "⚠ Alias '$SKILL' taken — retrying without alias..."
               if OUTPUT2=$(npx skild publish \
                 --dir "$dir" \
+                --name "@avivsinai/$SKILL" \
                 --skill-version "$VERSION" 2>&1); then
                 echo "$OUTPUT2"
                 echo "✓ Published $SKILL version $VERSION (without alias)"
