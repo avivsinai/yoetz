@@ -276,7 +276,10 @@ fn extract_text(
 
     match std::str::from_utf8(slice) {
         Ok(s) => (Some(s.to_string()), truncated_by_size, false),
-        Err(e) if truncated_by_size && e.valid_up_to() > 0 => {
+        // The size cut can split the last character: `error_len()` is `None`
+        // only for such an incomplete tail. Any other error is invalid UTF-8,
+        // so the file is binary however much valid text precedes it.
+        Err(e) if truncated_by_size && e.error_len().is_none() => {
             let valid = e.valid_up_to();
             let s = std::str::from_utf8(&slice[..valid]).unwrap_or("");
             (Some(s.to_string()), true, false)
@@ -336,6 +339,28 @@ mod tests {
         assert!(!is_binary);
         let content = content.expect("expected utf-8 content");
         assert!(content.starts_with("hello "));
+    }
+
+    #[test]
+    fn large_binary_file_with_a_text_header_is_binary() {
+        let root = tempfile::tempdir().unwrap();
+        let mut data = b"%PDF-1.7\n".to_vec();
+        data.extend(std::iter::repeat_n([0xff, 0xfe, 0xe2], 100).flatten());
+        fs::write(root.path().join("scan.pdf"), &data).unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["scan.pdf".to_string()],
+                max_file_bytes: 64, // smaller than the file: the size cut applies
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        assert!(bundle.files[0].is_binary);
+        assert_eq!(bundle.files[0].content, None);
     }
 
     #[test]
