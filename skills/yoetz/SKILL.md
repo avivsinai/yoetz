@@ -100,7 +100,7 @@ yoetz review file --path src/main.rs --format json
 # .bundle.unmatched_patterns. Limit omissions appear in .omitted_by_limit;
 # omission and --max-file-bytes truncation warnings name files on stderr.
 # Truncation keeps head and tail lines with an omission count between fences.
-# --all skips .git plus lock/minified files; name one with -f to include it.
+# --all skips .git plus lock/minified files; a file named with -f is still included.
 BUNDLE=$(yoetz bundle -p "Review this" -f "src/**/*.rs" --format json | jq -er '.artifacts.bundle_md')
 
 # generate: image or video
