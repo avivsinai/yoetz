@@ -219,12 +219,14 @@ yoetz bundle -p "Review the browser transport design" --name browser-transport-r
 The JSON points to `$YOETZ_DIR/sessions/<id>/<name>_<timestamp>.md`. Without
 `--name`, Yoetz derives the name from the prompt. Existing `-f` files and
 folders are used literally, including bracketed, hidden, and outside-root paths.
-Folders keep the normal ignore and hidden-file rules. An unmatched glob warns
+A named folder includes every file under it, also hidden and gitignored
+files, except `.git` (a folder inside `.git` is refused); `--exclude` still
+applies. A glob that adds no files warns
 on stderr and is listed in `.bundle.unmatched_patterns`. Files omitted at
 `--max-total-bytes` are listed in `.omitted_by_limit` and shown in markdown as
 `(omitted: bundle size limit reached)`. Omission and `--max-file-bytes`
 truncation warnings name the affected files on stderr. `--all` includes hidden
-files but never walks `.git`; it skips lock and minified files, reports their
+files but never walks `.git`; it skips lock files, minified files and their source maps unless a glob selects them, reports their
 count, and includes any one you name explicitly with `-f`.
 
 ### Generate media
