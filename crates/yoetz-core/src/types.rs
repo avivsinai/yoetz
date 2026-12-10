@@ -123,6 +123,9 @@ pub struct BundleResult {
     /// browser recipe `--bundle` attachment (a ZIP for several files).
     #[serde(default)]
     pub omitted_binary: Vec<String>,
+    /// Files whose contents were omitted at `--max-total-bytes`.
+    #[serde(default)]
+    pub omitted_by_limit: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

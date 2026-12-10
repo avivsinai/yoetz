@@ -92,7 +92,8 @@ yoetz review file --path src/main.rs --format json
 # bundle: package text files for a browser recipe or manual paste. Binary files
 # are left out (listed in .omitted_binary); send screenshots as a ZIP --bundle.
 # Existing -f paths are literal; unmatched globs warn and appear in
-# .bundle.unmatched_patterns.
+# .bundle.unmatched_patterns. Limit omissions appear in .omitted_by_limit;
+# omission and --max-file-bytes truncation warnings name files on stderr.
 BUNDLE=$(yoetz bundle -p "Review this" -f "src/**/*.rs" --format json | jq -er '.artifacts.bundle_md')
 
 # generate: image or video
