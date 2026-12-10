@@ -223,7 +223,9 @@ Folders keep the normal ignore and hidden-file rules. An unmatched glob warns
 on stderr and is listed in `.bundle.unmatched_patterns`. Files omitted at
 `--max-total-bytes` are listed in `.omitted_by_limit` and shown in markdown as
 `(omitted: bundle size limit reached)`. Omission and `--max-file-bytes`
-truncation warnings name the affected files on stderr.
+truncation warnings name the affected files on stderr. `--all` includes hidden
+files but never walks `.git`; it skips lock and minified files, reports their
+count, and includes any one you name explicitly with `-f`.
 
 ### Generate media
 

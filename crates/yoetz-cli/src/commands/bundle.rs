@@ -97,6 +97,13 @@ fn omitted_by_limit_paths(bundle: &Bundle) -> Vec<String> {
 }
 
 pub(crate) fn warn_bundle_file_loss(bundle: &Bundle) {
+    if bundle.skipped_generated > 0 {
+        eprintln!(
+            "note: --all skipped {} generated file(s) (lock and minified files); name one with -f to include it",
+            bundle.skipped_generated
+        );
+    }
+
     let omitted_by_limit = omitted_by_limit_paths(bundle);
     if !omitted_by_limit.is_empty() {
         eprintln!(
@@ -181,6 +188,7 @@ mod tests {
             ],
             stats: BundleStats::default(),
             unmatched_patterns: Vec::new(),
+            skipped_generated: 0,
         };
 
         assert_eq!(omitted_binary_paths(&bundle), vec!["packet.zip"]);

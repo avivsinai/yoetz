@@ -8,6 +8,19 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+const ALL_GENERATED_LOCK_FILES: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "go.sum",
+    "uv.lock",
+    "poetry.lock",
+    "Gemfile.lock",
+    "composer.lock",
+    "flake.lock",
+];
+
 /// Options for building a file bundle for LLM context.
 #[derive(Debug, Clone)]
 pub struct BundleOptions {
@@ -53,6 +66,32 @@ fn expand_tilde(path: &str) -> String {
 /// Returns `true` if the string contains glob metacharacters.
 fn has_glob_chars(s: &str) -> bool {
     s.contains('*') || s.contains('?') || s.contains('[') || s.contains('{')
+}
+
+fn bundle_walker(root: &Path, options: &BundleOptions) -> WalkBuilder {
+    let mut walker = WalkBuilder::new(root);
+    walker
+        .hidden(!options.include_hidden)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(true)
+        .ignore(true)
+        .filter_entry(|entry| {
+            !entry.file_type().is_some_and(|kind| kind.is_dir()) || entry.file_name() != ".git"
+        });
+    walker
+}
+
+fn is_generated_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            ALL_GENERATED_LOCK_FILES.contains(&name)
+                || name.ends_with(".min.js")
+                || name.ends_with(".min.css")
+                || name.ends_with(".map")
+        })
 }
 
 /// Process a single file into a [`BundleFile`] entry.
@@ -177,15 +216,8 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         if excluded {
             continue;
         }
-        let mut walker = WalkBuilder::new(directory);
-        walker
-            .hidden(!options.include_hidden)
-            .sort_by_file_path(|a, b| a.cmp(b))
-            .git_ignore(true)
-            .git_exclude(true)
-            .git_global(true)
-            .ignore(true)
-            .overrides(excludes.clone());
+        let mut walker = bundle_walker(directory, &options);
+        walker.overrides(excludes.clone());
 
         for entry in walker.build() {
             let entry = entry?;
@@ -204,6 +236,8 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
     }
 
     // 3. Walk the root tree for globs, or for --all.
+    let skip_generated = options.include_all && options.include.is_empty();
+    let mut skipped_generated = 0usize;
     let mut matched_globs = HashSet::new();
     if !glob_patterns.is_empty() || options.include_all {
         let mut override_builder = OverrideBuilder::new(&options.root);
@@ -219,15 +253,8 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         }
         let overrides = override_builder.build()?;
 
-        let mut walker = WalkBuilder::new(&options.root);
-        walker
-            .hidden(!options.include_hidden)
-            .sort_by_file_path(|a, b| a.cmp(b))
-            .git_ignore(true)
-            .git_exclude(true)
-            .git_global(true)
-            .ignore(true)
-            .overrides(overrides);
+        let mut walker = bundle_walker(&options.root, &options);
+        walker.overrides(overrides);
 
         for entry in walker.build() {
             let entry = entry?;
@@ -236,6 +263,10 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
             }
 
             let path = entry.path();
+            if skip_generated && is_generated_file(path) {
+                skipped_generated += 1;
+                continue;
+            }
             for (index, matcher) in glob_matchers.iter().enumerate() {
                 if matcher.matched(path, false).is_whitelist() {
                     matched_globs.insert(index);
@@ -280,6 +311,7 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         files,
         stats,
         unmatched_patterns,
+        skipped_generated,
     })
 }
 
@@ -729,6 +761,67 @@ mod tests {
         assert_eq!(bundle.files.len(), 2);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bundle_all_skips_git_and_generated_but_literal_wins() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".git")).unwrap();
+        fs::create_dir_all(root.path().join("src")).unwrap();
+        fs::write(root.path().join(".git/config"), "[remote]\n").unwrap();
+        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
+        fs::write(root.path().join("app.min.js"), "minified").unwrap();
+        fs::write(root.path().join("src/lib.rs"), "pub fn answer() {}\n").unwrap();
+
+        let all = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include_all: true,
+                include_hidden: true,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+        let paths: Vec<_> = all.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/lib.rs"]);
+
+        let literal = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["Cargo.lock".to_string()],
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(literal.files.len(), 1);
+        assert_eq!(literal.files[0].path, "Cargo.lock");
+        assert_eq!(literal.files[0].content.as_deref(), Some("lock"));
+    }
+
+    #[test]
+    fn bundle_named_directory_never_walks_git() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join("vendor");
+        fs::create_dir_all(named.join(".git")).unwrap();
+        fs::create_dir_all(named.join("src")).unwrap();
+        fs::write(named.join(".git/config"), "[remote]\n").unwrap();
+        fs::write(named.join("Cargo.lock"), "lock").unwrap();
+        fs::write(named.join("src/lib.rs"), "pub fn answer() {}\n").unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["vendor".to_string()],
+                include_hidden: true,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+        let paths: Vec<_> = bundle.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, vec!["vendor/Cargo.lock", "vendor/src/lib.rs"]);
     }
 
     #[test]
