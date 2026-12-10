@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Options for building a file bundle for LLM context.
 #[derive(Debug, Clone)]
@@ -132,7 +132,31 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
             continue;
         }
         if resolved_path.is_dir() {
-            direct_directories.push((resolved_path, expanded));
+            // Drop `.` and doubled separators: excludes match on the spelling.
+            let tidy = |path: &Path| -> PathBuf {
+                path.components()
+                    .filter(|part| !matches!(part, Component::CurDir))
+                    .collect()
+            };
+            let directory = options.root.join(tidy(Path::new(&expanded)));
+            if directory
+                .components()
+                .any(|part| part.as_os_str() == ".git")
+            {
+                return Err(anyhow!(
+                    "-f folder is inside .git: {}; name single files with -f instead",
+                    Path::new(&expanded).display()
+                ));
+            }
+            let display = tidy(Path::new(&expanded)).to_string_lossy().to_string();
+            direct_directories.push((
+                if Path::new(&expanded).is_absolute() {
+                    resolved_path.components().collect()
+                } else {
+                    directory
+                },
+                display,
+            ));
             continue;
         }
         if has_glob_chars(&expanded) {
@@ -179,15 +203,15 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         {
             continue;
         }
+        // Naming a folder selects every file under it, also hidden and
+        // ignored ones, as `-f folder` always did. Only `.git` and the
+        // caller's excludes are left out.
         let mut walker = WalkBuilder::new(directory);
         walker
-            .hidden(!options.include_hidden)
+            .standard_filters(false)
             .sort_by_file_path(|a, b| a.cmp(b))
-            .git_ignore(true)
-            .git_exclude(true)
-            .git_global(true)
-            .ignore(true)
-            .overrides(excludes.clone());
+            .overrides(excludes.clone())
+            .filter_entry(|entry| entry.file_name() != ".git");
 
         for entry in walker.build() {
             let entry = entry?;
@@ -278,7 +302,9 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         .map(|(_, pattern)| pattern.clone())
         .collect();
     for pattern in &unmatched_patterns {
-        eprintln!("warning: glob pattern matched no files: {pattern}");
+        eprintln!(
+            "warning: glob pattern added no files (after ignore, hidden and exclude rules): {pattern}"
+        );
     }
 
     let stats = BundleStats {
@@ -345,20 +371,24 @@ fn is_excluded(
 }
 
 /// Spell a folder relative to the bundle root by its supplied name, without
-/// resolving symlinks, when that name lies inside the root.
+/// resolving symlinks below the root, when that name lies inside the root.
+///
+/// The caller can reach the root itself through another spelling (a symlink
+/// to the checkout, or an absolute path while the root is `.`). So find the
+/// nearest parent of the supplied path that resolves to the root, and keep
+/// the supplied names below it.
 fn supplied_in_root(root: &Path, directory: &Path) -> PathBuf {
     if directory.starts_with(root) {
         return directory.to_path_buf();
     }
-    [std::path::absolute(root).ok(), root.canonicalize().ok()]
-        .into_iter()
-        .flatten()
-        .find_map(|root_absolute| {
-            directory
-                .strip_prefix(root_absolute)
-                .ok()
-                .map(|r| root.join(r))
-        })
+    let Ok(root_real) = root.canonicalize() else {
+        return directory.to_path_buf();
+    };
+    directory
+        .ancestors()
+        .find(|parent| parent.canonicalize().is_ok_and(|real| real == root_real))
+        .and_then(|parent| directory.strip_prefix(parent).ok())
+        .map(|relative| root.join(relative))
         .unwrap_or_else(|| directory.to_path_buf())
 }
 
@@ -672,6 +702,93 @@ mod tests {
         assert!(paths_with_exclude("alias/").is_empty());
         assert!(paths_with_exclude("actual/").is_empty());
         assert_eq!(paths_with_exclude("actual/nested/"), vec!["alias/lib.rs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundle_exclude_holds_when_the_root_is_reached_through_a_symlink() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("checkout");
+        fs::create_dir_all(root.join("actual/nested")).unwrap();
+        fs::write(root.join("actual/nested/mod.rs"), "nested").unwrap();
+        std::os::unix::fs::symlink(root.join("actual"), root.join("alias")).unwrap();
+        let entered = temp.path().join("entered");
+        std::os::unix::fs::symlink(&root, &entered).unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.clone(),
+                include: vec![entered.join("alias/nested").to_string_lossy().to_string()],
+                exclude: vec!["alias/".to_string()],
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        assert!(
+            bundle.files.is_empty(),
+            "{:?}",
+            bundle.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn named_folder_takes_hidden_and_ignored_files_and_honors_odd_spellings() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("src/.git")).unwrap();
+        fs::write(root.path().join(".gitignore"), "src/gen.txt\n").unwrap();
+        fs::write(root.path().join("src/lib.rs"), "lib").unwrap();
+        fs::write(root.path().join("src/gen.txt"), "generated").unwrap();
+        fs::write(root.path().join("src/.hidden"), "hidden").unwrap();
+        fs::write(root.path().join("src/.git/config"), "[remote]").unwrap();
+
+        let paths = |include: &str, exclude: &[&str]| -> Vec<String> {
+            let bundle = build_bundle(
+                "prompt",
+                BundleOptions {
+                    root: root.path().to_path_buf(),
+                    include: vec![include.to_string()],
+                    exclude: exclude.iter().map(|e| e.to_string()).collect(),
+                    ..BundleOptions::default()
+                },
+            )
+            .unwrap();
+            bundle.files.into_iter().map(|file| file.path).collect()
+        };
+
+        assert_eq!(
+            paths("src", &[]),
+            vec!["src/.hidden", "src/gen.txt", "src/lib.rs"]
+        );
+        assert_eq!(
+            paths("src//", &["src/lib.rs"]),
+            vec!["src/.hidden", "src/gen.txt"]
+        );
+        assert_eq!(
+            paths("./src/.", &["src/lib.rs"]),
+            vec!["src/.hidden", "src/gen.txt"]
+        );
+    }
+
+    #[test]
+    fn named_folder_inside_git_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".git/hooks")).unwrap();
+        fs::write(root.path().join(".git/config"), "[remote]").unwrap();
+
+        for include in [".git", ".git/hooks"] {
+            let error = build_bundle(
+                "prompt",
+                BundleOptions {
+                    root: root.path().to_path_buf(),
+                    include: vec![include.to_string()],
+                    ..BundleOptions::default()
+                },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("inside .git"), "{error}");
+        }
     }
 
     #[test]
