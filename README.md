@@ -224,9 +224,15 @@ files, except `.git` (a folder inside `.git` is refused); `--exclude` still
 applies. A glob that adds no files warns
 on stderr and is listed in `.bundle.unmatched_patterns`. Files omitted at
 `--max-total-bytes` are listed in `.omitted_by_limit` and shown in markdown as
-`(omitted: bundle size limit reached)`. Omission and `--max-file-bytes`
-truncation warnings name the affected files on stderr. `--all` includes hidden
-files but never walks `.git` (a bundle root inside `.git` is refused); it skips lock files, minified files and their source maps unless a glob selects them, reports their
+`(omitted: bundle size limit reached)`. `--max-file-bytes` keeps complete head
+and tail lines when possible, with `[truncated: N bytes omitted]` after the
+head fence and before the tail fence (a tail is not always kept). In JSON the
+head is `.bundle.files[].content` and the tail is `.bundle.files[].tail`.
+Omission and truncation warnings name the affected files on stderr.
+`--all` includes hidden
+files but never walks `.git` (a bundle root inside `.git` is refused); it
+skips lock files, minified files and their
+source maps unless a glob selects them, reports their
 count, and includes any one you name explicitly with `-f`.
 
 ### Generate media

@@ -817,6 +817,46 @@ fn bundle_reports_limit_omissions_in_json_warning_and_markdown() {
 }
 
 #[test]
+fn bundle_truncation_marks_gap_between_head_and_tail_fences() {
+    let dir = tempfile::tempdir().unwrap();
+    let text: String = (0..100).map(|index| format!("line {index:04}\n")).collect();
+    fs::write(dir.path().join("long.txt"), text).unwrap();
+
+    let output = yoetz()
+        .current_dir(dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .args([
+            "bundle",
+            "--prompt",
+            "review",
+            "--files",
+            "long.txt",
+            "--max-file-bytes",
+            "101",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    let section = markdown.split("### long.txt").nth(1).unwrap();
+    let marker = "[truncated: 910 bytes omitted]";
+    let marker_index = section.find(marker).unwrap();
+    assert_eq!(section[..marker_index].matches("```").count() % 2, 0);
+    let after_marker = &section[marker_index + marker.len()..];
+    assert!(after_marker.trim_start().starts_with("```"));
+    assert!(section.contains("line 0099"));
+    assert!(!section.contains("... [truncated]"));
+}
+
+#[test]
 fn generate_video_openai_rejects_multiple_images() {
     let dir = tempfile::tempdir().unwrap();
     let image_a = dir.path().join("a.png");

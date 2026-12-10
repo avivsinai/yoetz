@@ -117,11 +117,28 @@ fn process_file(
     current_total: usize,
     include_binary: bool,
 ) -> Result<(BundleFile, usize, usize)> {
-    let (data, sha256, file_size) = read_prefix_and_hash(path, max_file_bytes)
-        .with_context(|| format!("read file {display_path}"))?;
+    let FileRead {
+        prefix,
+        suffix,
+        sha256,
+        total: file_size,
+    } = read_and_hash(path, max_file_bytes).with_context(|| format!("read file {display_path}"))?;
     let truncated_by_size = file_size > max_file_bytes;
-    let (mut content, mut truncated, is_binary) =
-        extract_text(&data, max_file_bytes, truncated_by_size);
+    let (mut content, mut truncated, mut is_binary) =
+        extract_text(&prefix, max_file_bytes, truncated_by_size);
+    let mut tail = None;
+    if truncated_by_size && !is_binary {
+        match truncated_parts(content.as_deref().unwrap_or(""), &suffix, max_file_bytes) {
+            Some((head, kept_tail)) => {
+                content = Some(head);
+                tail = kept_tail;
+            }
+            None => {
+                content = None;
+                is_binary = true;
+            }
+        }
+    }
 
     if is_binary && !include_binary {
         return Ok((
@@ -132,20 +149,27 @@ fn process_file(
                 truncated,
                 is_binary,
                 content: None,
+                tail: None,
             },
             0,
             0,
         ));
     }
 
-    let mut content_len = content.as_ref().map(|c| c.len()).unwrap_or(0);
+    let mut content_len = content
+        .as_ref()
+        .map(|c| c.len())
+        .unwrap_or(0)
+        .saturating_add(tail.as_ref().map(|c| c.len()).unwrap_or(0));
     if content_len > 0 && current_total.saturating_add(content_len) > max_total_bytes {
         content = None;
+        tail = None;
         truncated = true;
         content_len = 0;
     }
 
-    let content_chars = content.as_ref().map(|c| c.chars().count()).unwrap_or(0);
+    let content_chars = content.as_ref().map(|c| c.chars().count()).unwrap_or(0)
+        + tail.as_ref().map(|c| c.chars().count()).unwrap_or(0);
 
     Ok((
         BundleFile {
@@ -155,6 +179,7 @@ fn process_file(
             truncated,
             is_binary,
             content,
+            tail,
         },
         content_len,
         content_chars,
@@ -479,6 +504,79 @@ fn file_identity(path: &Path) -> Result<PathBuf> {
         .with_context(|| format!("canonicalize {}", path.display()))
 }
 
+/// Bytes of `--max-file-bytes` that the head of a truncated file may use.
+/// The tail may use the rest.
+fn head_budget(max_bytes: usize) -> usize {
+    if max_bytes == 0 {
+        0
+    } else {
+        (max_bytes.saturating_mul(3) / 4).max(1)
+    }
+}
+
+/// Head and tail of a file that is larger than `max_bytes`.
+///
+/// `window` is the valid text of the first `max_bytes` bytes. `suffix` holds
+/// the last bytes of the file as `read_and_hash` keeps them: the tail window
+/// plus, when the file has them, the 3 bytes before the window.
+///
+/// Returns `None` when the tail window is not text (the file is binary).
+/// Each part ends, or starts, on a line end when that costs at most half of
+/// the part. Otherwise the cut is on a character boundary, so one very long
+/// line still fills its part.
+fn truncated_parts(
+    window: &str,
+    suffix: &[u8],
+    max_bytes: usize,
+) -> Option<(String, Option<String>)> {
+    let mut head_end = head_budget(max_bytes).min(window.len());
+    while !window.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    if let Some(newline) = window[..head_end].rfind('\n') {
+        if newline + 1 >= head_end.div_ceil(2) {
+            head_end = newline + 1;
+        }
+    }
+    let head = window[..head_end].to_string();
+
+    let tail_budget = max_bytes - head_budget(max_bytes);
+    let tail_window = &suffix[suffix.len().saturating_sub(tail_budget)..];
+    if tail_window.contains(&0) {
+        return None;
+    }
+    let window_start = suffix.len() - tail_window.len();
+    let after_line_end = window_start > 0 && suffix[window_start - 1] == b'\n';
+    // The window can start inside a character: at most 3 continuation bytes.
+    let is_continuation = |byte: &u8| *byte & 0xC0 == 0x80;
+    let start = tail_window
+        .iter()
+        .take(3)
+        .take_while(|byte| is_continuation(byte))
+        .count();
+    if start > 0 {
+        // Drop those bytes only when they end one valid character that
+        // starts before the window. Other continuation bytes are not text.
+        let lead = suffix[..window_start]
+            .iter()
+            .rposition(|byte| !is_continuation(byte))
+            .filter(|lead| window_start - lead <= 3)?;
+        let split = std::str::from_utf8(&suffix[lead..window_start + start]).ok()?;
+        if split.chars().count() != 1 {
+            return None;
+        }
+    }
+    let mut tail = std::str::from_utf8(&tail_window[start..]).ok()?;
+    if !after_line_end {
+        if let Some(newline) = tail.find('\n') {
+            if newline < tail.len() / 2 {
+                tail = &tail[newline + 1..];
+            }
+        }
+    }
+    Some((head, (!tail.is_empty()).then(|| tail.to_string())))
+}
+
 fn extract_text(
     data: &[u8],
     max_bytes: usize,
@@ -508,14 +606,25 @@ fn extract_text(
     }
 }
 
-fn read_prefix_and_hash(
-    path: &std::path::Path,
-    max_bytes: usize,
-) -> anyhow::Result<(Vec<u8>, String, usize)> {
+struct FileRead {
+    /// The first `max_bytes` bytes of the file.
+    prefix: Vec<u8>,
+    /// The last bytes of the file: the tail budget plus 3 bytes, which can
+    /// hold the start of a character that the tail cut splits.
+    suffix: Vec<u8>,
+    sha256: String,
+    total: usize,
+}
+
+/// Read a file once: hash all of it, keep its first `max_bytes` bytes and a
+/// bounded window of its last bytes.
+fn read_and_hash(path: &std::path::Path, max_bytes: usize) -> anyhow::Result<FileRead> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     let mut prefix = Vec::with_capacity(std::cmp::min(max_bytes, buf.len()));
+    let suffix_len = (max_bytes - head_budget(max_bytes)).saturating_add(3);
+    let mut suffix: Vec<u8> = Vec::new();
     let mut total = 0usize;
     loop {
         let read = file.read(&mut buf)?;
@@ -529,9 +638,22 @@ fn read_prefix_and_hash(
             let take = remaining.min(read);
             prefix.extend_from_slice(&buf[..take]);
         }
+        suffix.extend_from_slice(&buf[..read]);
+        // Trim at twice the window: the copy cost stays linear in the file
+        // size, also with a large `max_bytes`.
+        if suffix.len() > suffix_len.saturating_mul(2) {
+            suffix.drain(..suffix.len() - suffix_len);
+        }
     }
-    let digest = hasher.finalize();
-    Ok((prefix, hex::encode(digest), total))
+    if suffix.len() > suffix_len {
+        suffix.drain(..suffix.len() - suffix_len);
+    }
+    Ok(FileRead {
+        prefix,
+        suffix,
+        sha256: hex::encode(hasher.finalize()),
+        total,
+    })
 }
 
 /// Rough token count estimate (~4 chars per token).
@@ -581,6 +703,147 @@ mod tests {
 
         assert!(bundle.files[0].is_binary);
         assert_eq!(bundle.files[0].content, None);
+    }
+
+    #[test]
+    fn bundle_truncation_keeps_complete_head_and_tail_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let text: String = (0..100).map(|index| format!("line {index:04}\n")).collect();
+        fs::write(root.path().join("long.txt"), &text).unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["long.txt".to_string()],
+                max_file_bytes: 101,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        let file = &bundle.files[0];
+        let json = serde_json::to_value(file).unwrap();
+        let expected_head: String = (0..7).map(|index| format!("line {index:04}\n")).collect();
+        let expected_tail: String = (98..100)
+            .map(|index| format!("line {index:04}\n"))
+            .collect();
+        assert_eq!(file.content.as_deref(), Some(expected_head.as_str()));
+        assert_eq!(json["tail"].as_str(), Some(expected_tail.as_str()));
+        assert_eq!(file.bytes, text.len());
+        assert!(file.truncated);
+        assert!(bundle.stats.total_bytes <= 101);
+        assert_eq!(bundle.stats.total_bytes, 90);
+    }
+
+    #[test]
+    fn bundle_truncation_long_line_keeps_utf8_boundaries() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("long.txt"), "🙂ab".repeat(100)).unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["long.txt".to_string()],
+                max_file_bytes: 10,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        let file = &bundle.files[0];
+        let json = serde_json::to_value(file).unwrap();
+        let head = file.content.as_deref().unwrap();
+        let tail = json["tail"].as_str().unwrap();
+        assert!(!head.is_empty());
+        assert_eq!(head, "🙂ab");
+        assert_eq!(tail, "ab");
+        assert!(head.len() + tail.len() <= 10);
+        assert!(!file.is_binary);
+    }
+
+    fn truncated_file(data: &[u8], max_file_bytes: usize) -> crate::types::BundleFile {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("big"), data).unwrap();
+        let mut bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["big".to_string()],
+                max_file_bytes,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+        bundle.files.remove(0)
+    }
+
+    #[test]
+    fn truncation_fills_both_parts_of_a_file_with_one_long_line() {
+        // A short first line, then one long line that ends the file.
+        let mut data = b"<?xml version=\"1.0\"?>\n".to_vec();
+        data.extend(std::iter::repeat_n(b'x', 4000));
+        data.push(b'\n');
+
+        let file = truncated_file(&data, 400);
+
+        assert!(!file.is_binary);
+        assert_eq!(file.content.as_deref().map(str::len), Some(300));
+        let tail = file.tail.expect("the long last line fills the tail");
+        assert_eq!(tail.len(), 100);
+        assert!(tail.ends_with("x\n"));
+    }
+
+    #[test]
+    fn truncation_keeps_a_tail_that_starts_on_a_line_start() {
+        let data: Vec<u8> = (0..100)
+            .flat_map(|i| format!("line {i:04}\n").into_bytes())
+            .collect();
+
+        let file = truncated_file(&data, 80);
+
+        assert_eq!(file.tail.as_deref(), Some("line 0098\nline 0099\n"));
+    }
+
+    #[test]
+    fn truncation_validates_the_character_that_the_tail_cut_splits() {
+        // With a limit of 400 the tail window is the last 100 bytes. Put a
+        // continuation byte (0xA9) first in that window.
+        let file_with = |byte_before_window: u8| {
+            let mut data = b"text line\n".repeat(90);
+            data.push(byte_before_window);
+            data.push(0xA9);
+            data.extend(std::iter::repeat_n(b'x', 98));
+            data.push(b'\n');
+            truncated_file(&data, 400)
+        };
+
+        // 0xC3 0xA9 is one valid character: the cut drops its second byte.
+        let split_character = file_with(0xC3);
+        assert!(!split_character.is_binary);
+        let tail = split_character
+            .tail
+            .expect("tail after the split character");
+        assert_eq!(tail, format!("{}\n", "x".repeat(98)));
+
+        // The same byte after an ASCII byte belongs to no character.
+        assert!(file_with(b'a').is_binary);
+    }
+
+    #[test]
+    fn truncated_file_with_binary_bytes_in_the_head_window_or_tail_is_binary() {
+        // Text lines, then bytes that are not UTF-8 and hold no line end,
+        // inside the first max_file_bytes bytes but after the kept head.
+        let mut in_window = b"text line\n".repeat(31);
+        in_window.extend(std::iter::repeat_n(0xff, 60));
+        in_window.extend(b"text line\n".repeat(100));
+        assert!(truncated_file(&in_window, 400).is_binary);
+
+        // A tail that is only UTF-8 continuation bytes.
+        let mut in_tail = b"text line\n".repeat(100);
+        in_tail.extend(std::iter::repeat_n(0x80, 200));
+        assert!(truncated_file(&in_tail, 400).is_binary);
     }
 
     #[test]

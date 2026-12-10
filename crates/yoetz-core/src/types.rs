@@ -29,6 +29,8 @@ pub struct BundleFile {
     pub truncated: bool,
     pub is_binary: bool,
     pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
