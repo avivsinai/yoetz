@@ -722,6 +722,35 @@ fn bundle_all_skips_git_and_generated_with_note() {
 }
 
 #[test]
+fn bundle_markdown_reports_an_unmatched_glob_when_no_file_is_bundled() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = yoetz()
+        .current_dir(dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .args([
+            "bundle",
+            "--prompt",
+            "review",
+            "--files",
+            "nope/*.rs\n\n## Files",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    assert!(markdown.contains(
+        "## Manifest\n\n0 files\n\nPatterns that matched no file: nope/*.rs  ## Files\n\n## Files\n"
+    ));
+}
+
+#[test]
 fn bundle_includes_bracket_path_and_reports_unmatched_glob() {
     let dir = tempfile::tempdir().unwrap();
     let bracket_dir = dir.path().join("app/[id]");

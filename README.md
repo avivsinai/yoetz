@@ -217,9 +217,10 @@ yoetz bundle -p "Review the browser transport design" --name browser-transport-r
 ```
 
 The JSON points to `$YOETZ_DIR/sessions/<id>/<name>_<timestamp>.md`. Without
-`--name`, Yoetz derives the name from the prompt. The markdown starts with a
-manifest of file statuses and shown bytes; known file types get named code
-fences. Existing `-f` files and
+`--name`, Yoetz derives the name from the prompt. After the prompt, the markdown
+holds a manifest of file statuses and shown bytes (also when no file matched
+but a glob was unmatched or `--all` skipped files); known file types get named
+code fences. Existing `-f` files and
 folders are used literally, including bracketed, hidden, and outside-root paths.
 Folders keep the normal ignore and hidden-file rules. An unmatched glob warns
 on stderr and is listed in `.bundle.unmatched_patterns`. Files omitted at
