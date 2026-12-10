@@ -343,20 +343,24 @@ fn is_excluded(
 }
 
 /// Spell a folder relative to the bundle root by its supplied name, without
-/// resolving symlinks, when that name lies inside the root.
+/// resolving symlinks below the root, when that name lies inside the root.
+///
+/// The caller can reach the root itself through another spelling (a symlink
+/// to the checkout, or an absolute path while the root is `.`). So find the
+/// nearest parent of the supplied path that resolves to the root, and keep
+/// the supplied names below it.
 fn supplied_in_root(root: &Path, directory: &Path) -> PathBuf {
     if directory.starts_with(root) {
         return directory.to_path_buf();
     }
-    [std::path::absolute(root).ok(), root.canonicalize().ok()]
-        .into_iter()
-        .flatten()
-        .find_map(|root_absolute| {
-            directory
-                .strip_prefix(root_absolute)
-                .ok()
-                .map(|r| root.join(r))
-        })
+    let Ok(root_real) = root.canonicalize() else {
+        return directory.to_path_buf();
+    };
+    directory
+        .ancestors()
+        .find(|parent| parent.canonicalize().is_ok_and(|real| real == root_real))
+        .and_then(|parent| directory.strip_prefix(parent).ok())
+        .map(|relative| root.join(relative))
         .unwrap_or_else(|| directory.to_path_buf())
 }
 
@@ -634,6 +638,35 @@ mod tests {
         assert!(paths_with_exclude("alias/").is_empty());
         assert!(paths_with_exclude("actual/").is_empty());
         assert_eq!(paths_with_exclude("actual/nested/"), vec!["alias/lib.rs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundle_exclude_holds_when_the_root_is_reached_through_a_symlink() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("checkout");
+        fs::create_dir_all(root.join("actual/nested")).unwrap();
+        fs::write(root.join("actual/nested/mod.rs"), "nested").unwrap();
+        std::os::unix::fs::symlink(root.join("actual"), root.join("alias")).unwrap();
+        let entered = temp.path().join("entered");
+        std::os::unix::fs::symlink(&root, &entered).unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.clone(),
+                include: vec![entered.join("alias/nested").to_string_lossy().to_string()],
+                exclude: vec!["alias/".to_string()],
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        assert!(
+            bundle.files.is_empty(),
+            "{:?}",
+            bundle.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
     }
 
     #[test]
