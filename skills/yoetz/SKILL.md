@@ -95,6 +95,7 @@ yoetz review file --path src/main.rs --format json
 
 # bundle: package text files for a browser recipe or manual paste. Binary files
 # are left out (listed in .omitted_binary); send screenshots as a ZIP --bundle.
+# Markdown has a file manifest and language names on known code fences.
 # Existing -f paths are literal; unmatched globs warn and appear in
 # .bundle.unmatched_patterns. Limit omissions appear in .omitted_by_limit;
 # omission and --max-file-bytes truncation warnings name files on stderr.
