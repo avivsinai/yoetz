@@ -88,6 +88,13 @@ fn bundle_walker(root: &Path, options: &BundleOptions) -> WalkBuilder {
     walker
 }
 
+/// True when the path, as spelled or as its symlinks resolve, lies inside a
+/// `.git` folder.
+fn is_inside_git(path: &Path) -> bool {
+    let in_git = |path: &Path| path.components().any(|part| part.as_os_str() == ".git");
+    in_git(path) || path.canonicalize().is_ok_and(|real| in_git(&real))
+}
+
 fn is_generated_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -210,8 +217,7 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
             let directory = options.root.join(tidy(Path::new(&expanded)));
             // Test the supplied name and, for a symlink, the folder it
             // resolves to: the walk follows its own root.
-            let in_git = |path: &Path| path.components().any(|part| part.as_os_str() == ".git");
-            if in_git(&directory) || resolved_path.canonicalize().is_ok_and(|real| in_git(&real)) {
+            if is_inside_git(&directory) {
                 return Err(anyhow!(
                     "-f folder is inside .git: {}; name single files with -f instead",
                     Path::new(&expanded).display()
@@ -317,6 +323,14 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
     let mut skipped_generated = 0usize;
     let mut matched_globs = HashSet::new();
     if !glob_patterns.is_empty() || options.include_all {
+        // A walk skips `.git` entries below its root, but not a root that is
+        // itself inside one.
+        if is_inside_git(&options.root) {
+            return Err(anyhow!(
+                "bundle root is inside .git: {}; name single files with -f instead",
+                options.root.display()
+            ));
+        }
         let mut override_builder = OverrideBuilder::new(&options.root);
         let mut glob_matchers = Vec::with_capacity(glob_patterns.len());
         for pattern in &glob_patterns {
@@ -611,9 +625,14 @@ fn read_and_hash(path: &std::path::Path, max_bytes: usize) -> anyhow::Result<Fil
             prefix.extend_from_slice(&buf[..take]);
         }
         suffix.extend_from_slice(&buf[..read]);
-        if suffix.len() > suffix_len {
+        // Trim at twice the window: the copy cost stays linear in the file
+        // size, also with a large `max_bytes`.
+        if suffix.len() > suffix_len.saturating_mul(2) {
             suffix.drain(..suffix.len() - suffix_len);
         }
+    }
+    if suffix.len() > suffix_len {
+        suffix.drain(..suffix.len() - suffix_len);
     }
     Ok(FileRead {
         prefix,
@@ -1293,6 +1312,27 @@ mod tests {
         let paths: Vec<_> = bundle.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["Cargo.lock", "data.map", "worktree/lib.rs"]);
         assert_eq!(bundle.skipped_generated, 2);
+    }
+
+    #[test]
+    fn bundle_all_refuses_a_root_inside_git() {
+        let repo = tempfile::tempdir().unwrap();
+        let hooks = repo.path().join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
+
+        let error = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: hooks,
+                include_all: true,
+                include_hidden: true,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("inside .git"), "{error}");
     }
 
     #[test]

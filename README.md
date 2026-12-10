@@ -233,7 +233,8 @@ head fence and before the tail fence (a tail is not always kept). In JSON the
 head is `.bundle.files[].content` and the tail is `.bundle.files[].tail`.
 Omission and truncation warnings name the affected files on stderr.
 `--all` includes hidden
-files but never walks `.git`; it skips lock files, minified files and their
+files but never walks `.git` (a bundle root inside `.git` is refused); it
+skips lock files, minified files and their
 source maps unless a glob selects them, reports their
 count, and includes any one you name explicitly with `-f`.
 
