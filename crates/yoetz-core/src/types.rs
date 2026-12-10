@@ -12,6 +12,13 @@ pub struct Bundle {
     /// Include glob patterns that matched no files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmatched_patterns: Vec<String>,
+    /// Generated files skipped by `--all`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_generated: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

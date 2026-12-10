@@ -682,6 +682,43 @@ fn bundle_exclude_prunes_absolute_spelling_of_in_root_folders() {
 }
 
 #[test]
+fn bundle_all_skips_git_and_generated_with_note() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".git")).unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join(".git/config"), "[remote]\n").unwrap();
+    fs::write(dir.path().join("Cargo.lock"), "lock").unwrap();
+    fs::write(dir.path().join("app.min.js"), "minified").unwrap();
+    fs::write(dir.path().join("src/lib.rs"), "pub fn answer() {}\n").unwrap();
+
+    let output = yoetz()
+        .current_dir(dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .args(["bundle", "--prompt", "review", "--all", "--format", "json"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let paths: Vec<_> = json["bundle"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["src/lib.rs"]);
+    assert_eq!(json["bundle"]["skipped_generated"], 2);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(
+        "note: --all skipped 2 generated file(s) (lock and minified files); name one with -f to include it"
+    ));
+}
+
+#[test]
 fn bundle_includes_bracket_path_and_reports_unmatched_glob() {
     let dir = tempfile::tempdir().unwrap();
     let bracket_dir = dir.path().join("app/[id]");

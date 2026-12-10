@@ -8,6 +8,25 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+const ALL_GENERATED_LOCK_FILES: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "go.sum",
+    "uv.lock",
+    "poetry.lock",
+    "Gemfile.lock",
+    "composer.lock",
+    "flake.lock",
+    "bun.lock",
+    "npm-shrinkwrap.json",
+    "Pipfile.lock",
+    "Podfile.lock",
+    "pubspec.lock",
+    "mix.lock",
+];
+
 /// Options for building a file bundle for LLM context.
 #[derive(Debug, Clone)]
 pub struct BundleOptions {
@@ -53,6 +72,38 @@ fn expand_tilde(path: &str) -> String {
 /// Returns `true` if the string contains glob metacharacters.
 fn has_glob_chars(s: &str) -> bool {
     s.contains('*') || s.contains('?') || s.contains('[') || s.contains('{')
+}
+
+fn bundle_walker(root: &Path, options: &BundleOptions) -> WalkBuilder {
+    let mut walker = WalkBuilder::new(root);
+    walker
+        .hidden(!options.include_hidden)
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(true)
+        .ignore(true)
+        // A `.git` folder, and the `.git` file of a worktree or submodule.
+        .filter_entry(|entry| entry.file_name() != ".git");
+    walker
+}
+
+/// True when the path, as spelled or as its symlinks resolve, lies inside a
+/// `.git` folder.
+fn is_inside_git(path: &Path) -> bool {
+    let in_git = |path: &Path| path.components().any(|part| part.as_os_str() == ".git");
+    in_git(path) || path.canonicalize().is_ok_and(|real| in_git(&real))
+}
+
+fn is_generated_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            ALL_GENERATED_LOCK_FILES.contains(&name)
+                || [".min.js", ".min.css", ".js.map", ".css.map"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        })
 }
 
 /// Process a single file into a [`BundleFile`] entry.
@@ -141,8 +192,7 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
             let directory = options.root.join(tidy(Path::new(&expanded)));
             // Test the supplied name and, for a symlink, the folder it
             // resolves to: the walk follows its own root.
-            let in_git = |path: &Path| path.components().any(|part| part.as_os_str() == ".git");
-            if in_git(&directory) || resolved_path.canonicalize().is_ok_and(|real| in_git(&real)) {
+            if is_inside_git(&directory) {
                 return Err(anyhow!(
                     "-f folder is inside .git: {}; name single files with -f instead",
                     Path::new(&expanded).display()
@@ -241,8 +291,21 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
     }
 
     // 3. Walk the root tree for globs, or for --all.
+    // With a glob the walk yields only files the glob selects, and files or
+    // folders named with -f are already collected. So without a glob, every
+    // file this walk still adds was reached by --all alone.
+    let skip_generated = options.include_all && glob_patterns.is_empty();
+    let mut skipped_generated = 0usize;
     let mut matched_globs = HashSet::new();
     if !glob_patterns.is_empty() || options.include_all {
+        // A walk skips `.git` entries below its root, but not a root that is
+        // itself inside one.
+        if is_inside_git(&options.root) {
+            return Err(anyhow!(
+                "bundle root is inside .git: {}; name single files with -f instead",
+                options.root.display()
+            ));
+        }
         let mut override_builder = OverrideBuilder::new(&options.root);
         let mut glob_matchers = Vec::with_capacity(glob_patterns.len());
         for pattern in &glob_patterns {
@@ -256,15 +319,8 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         }
         let overrides = override_builder.build()?;
 
-        let mut walker = WalkBuilder::new(&options.root);
-        walker
-            .hidden(!options.include_hidden)
-            .sort_by_file_path(|a, b| a.cmp(b))
-            .git_ignore(true)
-            .git_exclude(true)
-            .git_global(true)
-            .ignore(true)
-            .overrides(overrides);
+        let mut walker = bundle_walker(&options.root, &options);
+        walker.overrides(overrides);
 
         for entry in walker.build() {
             let entry = entry?;
@@ -273,6 +329,10 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
             }
 
             let path = entry.path();
+            if skip_generated && is_generated_file(path) && !collected.holds(path) {
+                skipped_generated += 1;
+                continue;
+            }
             for (index, matcher) in glob_matchers.iter().enumerate() {
                 if matcher.matched(path, false).is_whitelist() {
                     matched_globs.insert(index);
@@ -319,6 +379,7 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         files,
         stats,
         unmatched_patterns,
+        skipped_generated,
     })
 }
 
@@ -332,6 +393,11 @@ struct Collected {
 }
 
 impl Collected {
+    /// True when this file (by canonical path) is already in.
+    fn holds(&self, path: &Path) -> bool {
+        file_identity(path).is_ok_and(|identity| self.seen.contains(&identity))
+    }
+
     /// Add one file unless the same file (by canonical path) is already in.
     fn add(&mut self, path: &Path, display_path: String, options: &BundleOptions) -> Result<()> {
         let identity =
@@ -957,6 +1023,116 @@ mod tests {
         assert_eq!(bundle.files.len(), 2);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bundle_all_skips_git_and_generated_but_literal_wins() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".git")).unwrap();
+        fs::create_dir_all(root.path().join("src")).unwrap();
+        fs::write(root.path().join(".git/config"), "[remote]\n").unwrap();
+        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
+        fs::write(root.path().join("app.min.js"), "minified").unwrap();
+        fs::write(root.path().join("src/lib.rs"), "pub fn answer() {}\n").unwrap();
+
+        let all = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include_all: true,
+                include_hidden: true,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+        let paths: Vec<_> = all.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/lib.rs"]);
+
+        let literal = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["Cargo.lock".to_string()],
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(literal.files.len(), 1);
+        assert_eq!(literal.files[0].path, "Cargo.lock");
+        assert_eq!(literal.files[0].content.as_deref(), Some("lock"));
+    }
+
+    #[test]
+    fn bundle_all_with_a_named_file_still_skips_the_other_generated_files() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("worktree")).unwrap();
+        fs::write(root.path().join("worktree/.git"), "gitdir: /elsewhere\n").unwrap();
+        fs::write(root.path().join("worktree/lib.rs"), "lib").unwrap();
+        fs::write(root.path().join("Cargo.lock"), "lock").unwrap();
+        fs::write(root.path().join("package-lock.json"), "{}").unwrap();
+        fs::write(root.path().join("app.min.js"), "minified").unwrap();
+        fs::write(root.path().join("data.map"), "not a source map").unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["Cargo.lock".to_string()],
+                include_all: true,
+                include_hidden: true,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        let paths: Vec<_> = bundle.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["Cargo.lock", "data.map", "worktree/lib.rs"]);
+        assert_eq!(bundle.skipped_generated, 2);
+    }
+
+    #[test]
+    fn bundle_all_refuses_a_root_inside_git() {
+        let repo = tempfile::tempdir().unwrap();
+        let hooks = repo.path().join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
+
+        let error = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: hooks,
+                include_all: true,
+                include_hidden: true,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("inside .git"), "{error}");
+    }
+
+    #[test]
+    fn bundle_named_directory_never_walks_git() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join("vendor");
+        fs::create_dir_all(named.join(".git")).unwrap();
+        fs::create_dir_all(named.join("src")).unwrap();
+        fs::write(named.join(".git/config"), "[remote]\n").unwrap();
+        fs::write(named.join("Cargo.lock"), "lock").unwrap();
+        fs::write(named.join("src/lib.rs"), "pub fn answer() {}\n").unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["vendor".to_string()],
+                include_hidden: true,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+        let paths: Vec<_> = bundle.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, vec!["vendor/Cargo.lock", "vendor/src/lib.rs"]);
     }
 
     #[test]

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
+- Keep bundle `--all` out of `.git` and skip lock and minified files unless named explicitly.
 - Make bundle size limits deterministic and report omitted or truncated files without placeholder content.
 
 ## [0.5.105] - 2026-12-10
