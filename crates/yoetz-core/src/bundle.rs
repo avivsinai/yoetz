@@ -167,14 +167,16 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
     }
     let excludes = exclude_builder.build()?;
     for (named_directory, display_directory) in &direct_directories {
-        let directory = &in_root_coordinates(&options.root, named_directory);
+        // A folder inside the bundle root can have two names there: the one
+        // the caller wrote and, through a symlink, its real one. Excludes
+        // are rooted at the bundle root and must hold for both.
+        let directory = &supplied_in_root(&options.root, named_directory);
+        let resolved = &in_root_coordinates(&options.root, named_directory);
         // A walk never tests its own root against the overrides, so test the
-        // named folder and its parents inside the bundle root here.
-        let excluded = directory
-            .ancestors()
-            .take_while(|path| *path != options.root && path.starts_with(&options.root))
-            .any(|path| excludes.matched(path, true).is_ignore());
-        if excluded {
+        // named folder and its parents here.
+        if is_excluded(&excludes, &options.root, directory, true)
+            || is_excluded(&excludes, &options.root, resolved, true)
+        {
             continue;
         }
         let mut walker = WalkBuilder::new(directory);
@@ -194,6 +196,17 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
 
             let path = entry.path();
             let relative_path = path.strip_prefix(directory).unwrap_or(path);
+            // The walker tested the supplied name. Test the real name too.
+            if resolved != directory
+                && is_excluded(
+                    &excludes,
+                    &options.root,
+                    &resolved.join(relative_path),
+                    false,
+                )
+            {
+                continue;
+            }
             let display_path = Path::new(display_directory)
                 .join(relative_path)
                 .to_string_lossy()
@@ -311,6 +324,40 @@ impl Collected {
         self.files.push(file);
         Ok(())
     }
+}
+
+/// True when `path`, or one of its parent folders inside `root`, matches an
+/// exclude. `excludes` holds only ignore globs and is rooted at `root`.
+fn is_excluded(
+    excludes: &ignore::overrides::Override,
+    root: &Path,
+    path: &Path,
+    is_dir: bool,
+) -> bool {
+    excludes.matched(path, is_dir).is_ignore()
+        || path
+            .ancestors()
+            .skip(1)
+            .take_while(|parent| *parent != root && parent.starts_with(root))
+            .any(|parent| excludes.matched(parent, true).is_ignore())
+}
+
+/// Spell a folder relative to the bundle root by its supplied name, without
+/// resolving symlinks, when that name lies inside the root.
+fn supplied_in_root(root: &Path, directory: &Path) -> PathBuf {
+    if directory.starts_with(root) {
+        return directory.to_path_buf();
+    }
+    [std::path::absolute(root).ok(), root.canonicalize().ok()]
+        .into_iter()
+        .flatten()
+        .find_map(|root_absolute| {
+            directory
+                .strip_prefix(root_absolute)
+                .ok()
+                .map(|r| root.join(r))
+        })
+        .unwrap_or_else(|| directory.to_path_buf())
 }
 
 /// Spell a folder that lies inside the bundle root relative to that root.
@@ -559,6 +606,34 @@ mod tests {
 
         let paths: Vec<_> = bundle.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["keep.rs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundle_exclude_holds_for_symlink_name_and_real_name_of_a_folder() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("actual/nested")).unwrap();
+        fs::write(root.path().join("actual/lib.rs"), "lib").unwrap();
+        fs::write(root.path().join("actual/nested/mod.rs"), "nested").unwrap();
+        std::os::unix::fs::symlink(root.path().join("actual"), root.path().join("alias")).unwrap();
+
+        let paths_with_exclude = |exclude: &str| -> Vec<String> {
+            let bundle = build_bundle(
+                "prompt",
+                BundleOptions {
+                    root: root.path().to_path_buf(),
+                    include: vec!["alias".to_string()],
+                    exclude: vec![exclude.to_string()],
+                    ..BundleOptions::default()
+                },
+            )
+            .unwrap();
+            bundle.files.into_iter().map(|file| file.path).collect()
+        };
+
+        assert!(paths_with_exclude("alias/").is_empty());
+        assert!(paths_with_exclude("actual/").is_empty());
+        assert_eq!(paths_with_exclude("actual/nested/"), vec!["alias/lib.rs"]);
     }
 
     #[test]
