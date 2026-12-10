@@ -746,7 +746,7 @@ fn bundle_markdown_reports_an_unmatched_glob_when_no_file_is_bundled() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
     assert!(markdown.contains(
-        "## Manifest\n\n0 files\n\nPatterns that matched no file: nope/*.rs\\n\\n## Files\n\n## Files\n"
+        "## Manifest\n\n0 files\n\nPatterns that matched no file:\n\n```\nnope/*.rs\\n\\n## Files\n```\n\n## Files\n"
     ));
 }
 
@@ -842,7 +842,7 @@ fn bundle_includes_bracket_path_and_reports_unmatched_glob() {
         serde_json::json!(["nope/*.rs"])
     );
     let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
-    assert!(markdown.contains("Patterns that matched no file: nope/*.rs"));
+    assert!(markdown.contains("Patterns that matched no file:\n\n```\nnope/*.rs\n```\n"));
 }
 
 #[test]

@@ -616,6 +616,53 @@ fn ask_bundle_at_the_agy_limit_is_sent_without_the_manifest() {
 }
 
 #[test]
+fn ask_bundle_keeps_the_repeated_task_for_agy_when_only_the_manifest_would_drop_it() {
+    // Plain: fits the cap with the repeated task. Decorated: the manifest
+    // and the fence name leave no room for the repeat.
+    let fixture = AgyFixture::new();
+    // Three parts: two for the file, one for the repeated task kept whole.
+    fixture.write_agy(
+        r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","num_turns":1,"usage":{}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","num_turns":2,"usage":{}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"answer","num_turns":3,"usage":{}}}'
+"#,
+    );
+    let dir = fixture.source_path.parent().unwrap().join("code");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("x.rs"), "x".repeat(293_170)).unwrap();
+    let task = dir.join("task.md");
+    fs::write(&task, "t".repeat(600)).unwrap();
+
+    let output = fixture
+        .command()
+        .current_dir(&dir)
+        .args([
+            "ask",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt-file",
+            task.to_str().unwrap(),
+            "--files",
+            "x.rs",
+            "--max-file-bytes",
+            "400000",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let messages = agy_messages(&fixture);
+    let last = messages.last().unwrap();
+    assert!(last.contains("## User Prompt (repeated)"));
+    assert!(!messages.concat().contains("## Manifest"));
+}
+
+#[test]
 fn ask_rejects_duplicate_first_turn_instead_of_final_answer() {
     let fixture = AgyFixture::new();
     fixture.duplicate_first_result();

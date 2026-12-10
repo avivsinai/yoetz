@@ -6155,20 +6155,25 @@ fn render_bundle_md(bundle: &yoetz_core::types::Bundle) -> String {
 /// The bundle markdown to send to `provider`.
 ///
 /// The manifest, the fence languages and the path escapes are decoration.
-/// The `agy` CLI refuses a prompt above its total cap, so when the decorated
-/// bundle is above the cap and the plain one fits, `agy` gets the plain one.
+/// The `agy` CLI refuses a prompt above its total cap. So `agy` gets the
+/// plain bundle when the decoration costs it something the plain bundle
+/// keeps: the whole prompt (the decorated one is over the cap), or the
+/// repeated task (dropped from the decorated one to stay under the cap).
 /// The saved `bundle.md` is always the decorated one.
 pub(crate) fn render_bundle_prompt(
     bundle: &yoetz_core::types::Bundle,
     provider: Option<&str>,
 ) -> String {
     let decorated = render_bundle_md(bundle);
+    if !is_agy_provider(provider) {
+        return decorated;
+    }
     let limit = providers::agy::MAX_TOTAL_PROMPT_BYTES;
-    if is_agy_provider(provider) && decorated.len() > limit {
-        let plain = render_bundle(bundle, false);
-        if plain.len() <= limit {
-            return plain;
-        }
+    let plain = render_bundle(bundle, false);
+    let lost_repeat =
+        repeated_prompt_start(&decorated).is_none() && repeated_prompt_start(&plain).is_some();
+    if plain.len() <= limit && (decorated.len() > limit || lost_repeat) {
+        return plain;
     }
     decorated
 }
@@ -6319,14 +6324,15 @@ fn push_manifest(out: &mut String, bundle: &yoetz_core::types::Bundle) {
         out.push_str(&format!("\n{fence}\n{listing}{fence}\n"));
     }
     if !bundle.unmatched_patterns.is_empty() {
+        // Fenced, like the file listing: a glob is full of `*` and `_`.
+        let patterns: String = bundle
+            .unmatched_patterns
+            .iter()
+            .map(|pattern| display_path(pattern) + "\n")
+            .collect();
+        let fence = markdown_fence(&patterns);
         out.push_str(&format!(
-            "\nPatterns that matched no file: {}\n",
-            bundle
-                .unmatched_patterns
-                .iter()
-                .map(|pattern| display_path(pattern))
-                .collect::<Vec<_>>()
-                .join(", ")
+            "\nPatterns that matched no file:\n\n{fence}\n{patterns}{fence}\n"
         ));
     }
     if bundle.skipped_generated > 0 {
@@ -6337,9 +6343,10 @@ fn push_manifest(out: &mut String, bundle: &yoetz_core::types::Bundle) {
     }
 }
 
-/// A path on one line, with a reversible escape: a backslash is doubled and
-/// a control character is written as `\t`, `\n`, `\r` or `\u{..}`. So two
-/// different paths never look the same. Every other character is literal.
+/// A path on one line, with a reversible escape: a backslash is doubled, and
+/// a control character or a Unicode line break is written as `\t`, `\n`,
+/// `\r` or `\u{..}`. So two paths that differ in such a character read
+/// differently in the raw markdown. Every other character is literal.
 fn display_path(path: &str) -> String {
     let mut displayed = String::with_capacity(path.len());
     for ch in path.chars() {
@@ -6348,7 +6355,9 @@ fn display_path(path: &str) -> String {
             '\t' => displayed.push_str("\\t"),
             '\n' => displayed.push_str("\\n"),
             '\r' => displayed.push_str("\\r"),
-            ch if ch.is_control() => displayed.push_str(&format!("\\u{{{:x}}}", ch as u32)),
+            ch if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') => {
+                displayed.push_str(&format!("\\u{{{:x}}}", ch as u32))
+            }
             ch => displayed.push(ch),
         }
     }
