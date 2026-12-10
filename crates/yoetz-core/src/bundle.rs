@@ -625,9 +625,14 @@ fn read_and_hash(path: &std::path::Path, max_bytes: usize) -> anyhow::Result<Fil
             prefix.extend_from_slice(&buf[..take]);
         }
         suffix.extend_from_slice(&buf[..read]);
-        if suffix.len() > suffix_len {
+        // Trim at twice the window: the copy cost stays linear in the file
+        // size, also with a large `max_bytes`.
+        if suffix.len() > suffix_len.saturating_mul(2) {
             suffix.drain(..suffix.len() - suffix_len);
         }
+    }
+    if suffix.len() > suffix_len {
+        suffix.drain(..suffix.len() - suffix_len);
     }
     Ok(FileRead {
         prefix,
