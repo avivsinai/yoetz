@@ -760,6 +760,7 @@ fn bundle_markdown_shows_paths_literally_with_a_reversible_escape() {
         "pipe|star*.txt",
         "back\\slash.txt",
         "tick`.txt",
+        " spaced ",
     ] {
         fs::write(dir.path().join(name), "x").unwrap();
     }
@@ -795,6 +796,8 @@ fn bundle_markdown_shows_paths_literally_with_a_reversible_escape() {
     // A backtick in the name: a longer code span delimiter.
     assert!(markdown.contains("### ``tick`.txt``\n"));
     assert!(markdown.contains("  tick`.txt\n"));
+    // Spaces on both sides: padded, so a renderer does not strip them.
+    assert!(markdown.contains("### `  spaced  `\n"));
 }
 
 #[test]

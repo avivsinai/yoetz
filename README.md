@@ -224,8 +224,9 @@ code fences. Paths are shown literally (file headings as code spans), with a bac
 doubled and control characters written as `\t`, `\n`, `\r` or `\u{..}`. The
 `agy` prompt cap is 288 KiB: when the manifest and fence names alone put a
 bundle over it, or leave no room for the repeated prompt, `yoetz bundle` saves
-the bundle without them, and `ask`/`council` send `agy` that form (their saved
-session `bundle.md` keeps the manifest). Existing `-f` files and
+the plain form (no manifest, no fence names, raw path headings) with a note on
+stderr, and `ask`/`council` send `agy` that form (their saved session
+`bundle.md` keeps the manifest). Existing `-f` files and
 folders are used literally, including bracketed, hidden, and outside-root paths.
 A named folder includes every file under it, also hidden and gitignored
 files, except `.git` (a folder inside `.git` is refused); `--exclude` still

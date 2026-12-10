@@ -6160,7 +6160,7 @@ pub(crate) fn render_bundle_prompt(
     provider: Option<&str>,
 ) -> String {
     if is_agy_provider(provider) {
-        render_bundle_within_agy_cap(bundle)
+        render_bundle_within_agy_cap(bundle).0
     } else {
         render_bundle_md(bundle)
     }
@@ -6175,16 +6175,17 @@ pub(crate) fn render_bundle_prompt(
 /// fits the cap and the decorated one is over it, or had to drop the
 /// repeated task to stay under it. `yoetz bundle` saves this form, because
 /// its file is what `ask --prompt-file --provider agy` sends.
-pub(crate) fn render_bundle_within_agy_cap(bundle: &yoetz_core::types::Bundle) -> String {
+/// The flag is true when the plain form was chosen.
+pub(crate) fn render_bundle_within_agy_cap(bundle: &yoetz_core::types::Bundle) -> (String, bool) {
     let decorated = render_bundle_md(bundle);
     let limit = providers::agy::MAX_TOTAL_PROMPT_BYTES;
     let plain = render_bundle(bundle, false);
     let lost_repeat =
         repeated_prompt_start(&decorated).is_none() && repeated_prompt_start(&plain).is_some();
     if plain.len() <= limit && (decorated.len() > limit || lost_repeat) {
-        return plain;
+        return (plain, true);
     }
-    decorated
+    (decorated, false)
 }
 
 fn render_bundle(bundle: &yoetz_core::types::Bundle, decorated: bool) -> String {
@@ -6380,7 +6381,10 @@ fn display_path(path: &str) -> String {
 /// than every backtick run in the text.
 fn inline_code(text: &str) -> String {
     let delimiter = "`".repeat(longest_backtick_run(text) + 1);
-    let pad = if text.starts_with('`') || text.ends_with('`') {
+    // A span that starts or ends with a backtick needs a space there. One
+    // that starts and ends with a space loses one on each side when rendered.
+    let spaced = text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty();
+    let pad = if text.starts_with('`') || text.ends_with('`') || spaced {
         " "
     } else {
         ""

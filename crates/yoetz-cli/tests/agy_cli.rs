@@ -697,6 +697,9 @@ fn bundle_saved_at_the_agy_limit_round_trips_through_ask_prompt_file() {
         .unwrap()
         .to_string();
     assert_eq!(fs::metadata(&bundle_md).unwrap().len(), 288 * 1024);
+    assert!(
+        String::from_utf8_lossy(&bundled.stderr).contains("saved the bundle without the manifest")
+    );
 
     let asked = fixture
         .command()

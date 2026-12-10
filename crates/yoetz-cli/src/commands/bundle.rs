@@ -35,7 +35,13 @@ pub(crate) fn handle_bundle(
         .join(bundle_file_name(args.name.as_deref(), &prompt)?);
 
     write_json_file(&bundle_json, &bundle)?;
-    write_text(&bundle_md, &render_bundle_within_agy_cap(&bundle))?;
+    let (markdown, plain) = render_bundle_within_agy_cap(&bundle);
+    if plain {
+        eprintln!(
+            "note: saved the bundle without the manifest, fence languages and path escapes, so it fits the 288 KiB agy prompt cap"
+        );
+    }
+    write_text(&bundle_md, &markdown)?;
 
     let omitted_binary = omitted_binary_paths(&bundle);
     if !omitted_binary.is_empty() {
