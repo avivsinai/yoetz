@@ -467,11 +467,17 @@ fn agy_messages(fixture: &AgyFixture) -> Vec<String> {
 }
 
 #[test]
-fn ask_bundle_ends_the_last_agy_part_with_the_repeated_task() {
+fn ask_bundle_keeps_the_repeated_task_whole_in_the_last_agy_part() {
     let fixture = AgyFixture::new();
     fixture.multipart_results();
+    // Sizes put the plain part boundary (about 180 KB) inside the repeated
+    // task, which starts near 160 KB.
+    // A file, not argv: Linux caps one argument at 128 KiB.
+    let task_text = "task line\n".repeat(7_000);
+    let task = fixture.source_path.with_file_name("task.md");
+    fs::write(&task, &task_text).unwrap();
     let notes = fixture.source_path.with_file_name("notes.txt");
-    fs::write(&notes, "note line\n".repeat(19_000)).unwrap();
+    fs::write(&notes, "note line\n".repeat(9_000)).unwrap();
 
     let output = fixture
         .command()
@@ -482,8 +488,8 @@ fn ask_bundle_ends_the_last_agy_part_with_the_repeated_task() {
             "agy",
             "--model",
             "gemini-4-neon-xhigh",
-            "--prompt",
-            "Summarize the notes in one line.",
+            "--prompt-file",
+            task.to_str().unwrap(),
             "--files",
             notes.to_str().unwrap(),
         ])
@@ -497,12 +503,13 @@ fn ask_bundle_ends_the_last_agy_part_with_the_repeated_task() {
 
     let messages = agy_messages(&fixture);
     assert_eq!(messages.len(), 2);
+    let (_, last_part) = messages[1].split_once("\n\n").unwrap();
     assert!(
-        messages[1].ends_with("```text\nSummarize the notes in one line.\n```\n"),
-        "last part ends with: {:?}",
-        &messages[1][messages[1].len().saturating_sub(200)..]
+        last_part.starts_with("## User Prompt (repeated)\n\n"),
+        "last part starts with: {:?}",
+        &last_part[..last_part.len().min(80)]
     );
-    assert!(messages[1].contains("## User Prompt (repeated)"));
+    assert!(last_part.ends_with(&format!("```text\n{task_text}```\n")));
 }
 
 #[test]

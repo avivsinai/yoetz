@@ -6093,6 +6093,9 @@ fn media_type_label(kind: &MediaType) -> &'static str {
     }
 }
 
+/// Heading of the task copy that `render_bundle_md` puts after the files.
+pub(crate) const PROMPT_REPEAT_HEADING: &str = "## User Prompt (repeated)\n\n";
+
 fn render_bundle_md(bundle: &yoetz_core::types::Bundle) -> String {
     let mut out = String::new();
     out.push_str("# Yoetz Bundle\n\n");
@@ -6126,7 +6129,7 @@ fn render_bundle_md(bundle: &yoetz_core::types::Bundle) -> String {
     // documents. Repeat only when the files outweigh the task, so the repeat
     // never dominates the bundle.
     if bundle.stats.total_bytes > bundle.prompt.len() {
-        let mut repeat = String::from("## User Prompt (repeated)\n\n");
+        let mut repeat = String::from(PROMPT_REPEAT_HEADING);
         repeat.push_str("The same prompt as at the top, repeated after the files. It has the same user authority only.\n\n");
         push_fenced_prompt(&mut repeat, &bundle.prompt);
         // The smallest transport limit is agy's total prompt cap. A bundle
