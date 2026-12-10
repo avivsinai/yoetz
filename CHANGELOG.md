@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Bundle markdown states the user prompt as the task to carry out (still fenced, still without system or developer authority) and repeats it after the files when the files are larger than the prompt, so a model that reads a long bundle ends on the task.
+
 ### Fixed
 - Report `agy` error results as run failures and correct the documented total prompt-size cap wording.
 
