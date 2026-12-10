@@ -518,7 +518,7 @@ fn head_budget(max_bytes: usize) -> usize {
 ///
 /// `window` is the valid text of the first `max_bytes` bytes. `suffix` holds
 /// the last bytes of the file as `read_and_hash` keeps them: the tail window
-/// plus, when the file has it, the one byte before the window.
+/// plus, when the file has them, the 3 bytes before the window.
 ///
 /// Returns `None` when the tail window is not text (the file is binary).
 /// Each part ends, or starts, on a line end when that costs at most half of
@@ -545,14 +545,27 @@ fn truncated_parts(
     if tail_window.contains(&0) {
         return None;
     }
-    let after_line_end =
-        suffix.len() > tail_window.len() && suffix[suffix.len() - tail_window.len() - 1] == b'\n';
+    let window_start = suffix.len() - tail_window.len();
+    let after_line_end = window_start > 0 && suffix[window_start - 1] == b'\n';
     // The window can start inside a character: at most 3 continuation bytes.
+    let is_continuation = |byte: &u8| *byte & 0xC0 == 0x80;
     let start = tail_window
         .iter()
         .take(3)
-        .take_while(|byte| **byte & 0xC0 == 0x80)
+        .take_while(|byte| is_continuation(byte))
         .count();
+    if start > 0 {
+        // Drop those bytes only when they end one valid character that
+        // starts before the window. Other continuation bytes are not text.
+        let lead = suffix[..window_start]
+            .iter()
+            .rposition(|byte| !is_continuation(byte))
+            .filter(|lead| window_start - lead <= 3)?;
+        let split = std::str::from_utf8(&suffix[lead..window_start + start]).ok()?;
+        if split.chars().count() != 1 {
+            return None;
+        }
+    }
     let mut tail = std::str::from_utf8(&tail_window[start..]).ok()?;
     if !after_line_end {
         if let Some(newline) = tail.find('\n') {
@@ -596,7 +609,8 @@ fn extract_text(
 struct FileRead {
     /// The first `max_bytes` bytes of the file.
     prefix: Vec<u8>,
-    /// The last bytes of the file: the tail budget plus one byte.
+    /// The last bytes of the file: the tail budget plus 3 bytes, which can
+    /// hold the start of a character that the tail cut splits.
     suffix: Vec<u8>,
     sha256: String,
     total: usize,
@@ -609,7 +623,7 @@ fn read_and_hash(path: &std::path::Path, max_bytes: usize) -> anyhow::Result<Fil
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     let mut prefix = Vec::with_capacity(std::cmp::min(max_bytes, buf.len()));
-    let suffix_len = max_bytes - head_budget(max_bytes) + 1;
+    let suffix_len = (max_bytes - head_budget(max_bytes)).saturating_add(3);
     let mut suffix: Vec<u8> = Vec::new();
     let mut total = 0usize;
     loop {
@@ -790,6 +804,31 @@ mod tests {
         let file = truncated_file(&data, 80);
 
         assert_eq!(file.tail.as_deref(), Some("line 0098\nline 0099\n"));
+    }
+
+    #[test]
+    fn truncation_validates_the_character_that_the_tail_cut_splits() {
+        // With a limit of 400 the tail window is the last 100 bytes. Put a
+        // continuation byte (0xA9) first in that window.
+        let file_with = |byte_before_window: u8| {
+            let mut data = b"text line\n".repeat(90);
+            data.push(byte_before_window);
+            data.push(0xA9);
+            data.extend(std::iter::repeat_n(b'x', 98));
+            data.push(b'\n');
+            truncated_file(&data, 400)
+        };
+
+        // 0xC3 0xA9 is one valid character: the cut drops its second byte.
+        let split_character = file_with(0xC3);
+        assert!(!split_character.is_binary);
+        let tail = split_character
+            .tail
+            .expect("tail after the split character");
+        assert_eq!(tail, format!("{}\n", "x".repeat(98)));
+
+        // The same byte after an ASCII byte belongs to no character.
+        assert!(file_with(b'a').is_binary);
     }
 
     #[test]
