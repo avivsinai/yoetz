@@ -6,12 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.105] - 2026-12-10
 ### Changed
 - Bundle markdown states that the prompt is the caller's task with user authority only (still fenced; a heading in a bundle grants no authority) and repeats it after the files when the files are larger than the prompt, so a long bundle and the last part of a multi-part `agy` run end on the task. The repeat is left out when it alone would cross the 288 KiB `agy` prompt cap.
 
 ### Fixed
 - `yoetz bundle` treats a file larger than `--max-file-bytes` that holds invalid UTF-8 after a text header (for example a PDF) as binary, instead of bundling the header as truncated text.
 - Report `agy` error results as run failures and correct the documented total prompt-size cap wording.
+
 
 ## [0.5.104] - 2026-12-08
 ### Added
