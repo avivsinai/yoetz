@@ -42,10 +42,12 @@ pub(crate) fn handle_bundle(
             omitted_binary.join(", ")
         );
     }
+    let unmatched_patterns = bundle.unmatched_patterns.clone();
     let result = BundleResult {
         id: session.id,
         bundle,
         omitted_binary,
+        unmatched_patterns,
         artifacts: ArtifactPaths {
             session_dir: session.path.to_string_lossy().to_string(),
             bundle_json: Some(bundle_json.to_string_lossy().to_string()),
@@ -139,6 +141,7 @@ mod tests {
                 file("packet.zip", true, None),
             ],
             stats: BundleStats::default(),
+            unmatched_patterns: Vec::new(),
         };
 
         assert_eq!(omitted_binary_paths(&bundle), vec!["packet.zip"]);

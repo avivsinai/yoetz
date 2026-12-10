@@ -602,6 +602,53 @@ fn bundle_all_includes_hidden_paths() {
 }
 
 #[test]
+fn bundle_includes_bracket_path_and_reports_unmatched_glob() {
+    let dir = tempfile::tempdir().unwrap();
+    let bracket_dir = dir.path().join("app/[id]");
+    fs::create_dir_all(&bracket_dir).unwrap();
+    fs::write(
+        bracket_dir.join("page.tsx"),
+        "export default function Page() {}",
+    )
+    .unwrap();
+
+    let output = yoetz()
+        .current_dir(dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .args([
+            "bundle",
+            "--prompt",
+            "review",
+            "--files",
+            "app/[id]/page.tsx",
+            "--files",
+            "nope/*.rs",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("warning"), "stderr: {stderr}");
+    assert!(stderr.contains("nope/*.rs"), "stderr: {stderr}");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let paths: Vec<_> = json["bundle"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["app/[id]/page.tsx"]);
+    assert_eq!(json["unmatched_patterns"], serde_json::json!(["nope/*.rs"]));
+}
+
+#[test]
 fn generate_video_openai_rejects_multiple_images() {
     let dir = tempfile::tempdir().unwrap();
     let image_a = dir.path().join("a.png");

@@ -9,6 +9,8 @@ pub struct Bundle {
     pub prompt: String,
     pub files: Vec<BundleFile>,
     pub stats: BundleStats,
+    #[serde(default)]
+    pub unmatched_patterns: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +122,9 @@ pub struct BundleResult {
     /// browser recipe `--bundle` attachment (a ZIP for several files).
     #[serde(default)]
     pub omitted_binary: Vec<String>,
+    /// Include glob patterns that matched no files.
+    #[serde(default)]
+    pub unmatched_patterns: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

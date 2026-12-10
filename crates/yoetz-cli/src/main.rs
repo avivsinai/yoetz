@@ -3416,6 +3416,7 @@ fn adopt_thread_attachment_in(
             ..Default::default()
         },
         files,
+        unmatched_patterns: Vec::new(),
     };
     yoetz_core::session::write_json(&session.path.join("bundle.json"), &bundle)?;
     eprintln!(

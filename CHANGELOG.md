@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
+- Make bundle `-f` handle existing bracketed, hidden, and external paths and report unmatched glob patterns.
 - Report `agy` error results as run failures and correct the documented total prompt-size cap wording.
 
 ## [0.5.104] - 2026-12-08
