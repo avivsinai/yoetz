@@ -179,6 +179,7 @@ mod tests {
             truncated: false,
             is_binary,
             content: content.map(str::to_string),
+            tail: None,
         };
         let bundle = Bundle {
             prompt: String::new(),

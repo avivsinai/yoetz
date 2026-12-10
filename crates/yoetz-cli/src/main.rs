@@ -3405,6 +3405,7 @@ fn adopt_thread_attachment_in(
             truncated: false,
             is_binary: bytes.contains(&0) || std::str::from_utf8(&bytes).is_err(),
             content: None,
+            tail: None,
         });
         adopted.push(target);
     }
@@ -6112,18 +6113,40 @@ fn render_bundle_md(bundle: &yoetz_core::types::Bundle) -> String {
     for file in &bundle.files {
         out.push_str(&format!("### {}\n\n", file.path));
         if let Some(content) = &file.content {
-            let fence = markdown_fence(content);
+            let tail = file.tail.as_deref();
+            let mut fence = markdown_fence(content);
+            if let Some(tail_text) = tail {
+                let tail_fence = markdown_fence(tail_text);
+                if tail_fence.len() > fence.len() {
+                    fence = tail_fence;
+                }
+            }
             out.push_str(&fence);
             out.push('\n');
             out.push_str(content);
             if !content.ends_with('\n') {
                 out.push('\n');
             }
-            if file.truncated {
-                out.push_str("\n... [truncated]\n");
-            }
             out.push_str(&fence);
             out.push_str("\n\n");
+            if file.truncated {
+                let tail_len = tail.map(str::len).unwrap_or(0);
+                let omitted = file
+                    .bytes
+                    .saturating_sub(content.len())
+                    .saturating_sub(tail_len);
+                out.push_str(&format!("[truncated: {omitted} bytes omitted]\n\n"));
+            }
+            if let Some(tail_text) = tail {
+                out.push_str(&fence);
+                out.push('\n');
+                out.push_str(tail_text);
+                if !tail_text.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&fence);
+                out.push_str("\n\n");
+            }
         } else if file.is_binary {
             out.push_str("(binary file omitted)\n\n");
         } else if file.truncated {

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
+- Keep complete head and tail lines in truncated bundle files with the omission count outside the fences.
 - Keep bundle `--all` out of `.git` and skip lock and minified files unless named explicitly.
 - Make bundle size limits deterministic and report omitted or truncated files without placeholder content.
 - Make bundle `-f` handle existing bracketed, hidden, and external paths and report unmatched glob patterns.

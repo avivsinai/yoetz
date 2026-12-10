@@ -222,8 +222,10 @@ folders are used literally, including bracketed, hidden, and outside-root paths.
 Folders keep the normal ignore and hidden-file rules. An unmatched glob warns
 on stderr and is listed in `.bundle.unmatched_patterns`. Files omitted at
 `--max-total-bytes` are listed in `.omitted_by_limit` and shown in markdown as
-`(omitted: bundle size limit reached)`. Omission and `--max-file-bytes`
-truncation warnings name the affected files on stderr. `--all` includes hidden
+`(omitted: bundle size limit reached)`. `--max-file-bytes` keeps complete head
+and tail lines when possible, with `[truncated: N bytes omitted]` between their
+fences. Omission and truncation warnings name the affected files on stderr.
+`--all` includes hidden
 files but never walks `.git`; it skips lock and minified files, reports their
 count, and includes any one you name explicitly with `-f`.
 

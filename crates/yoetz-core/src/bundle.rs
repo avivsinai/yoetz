@@ -5,7 +5,7 @@ use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const ALL_GENERATED_LOCK_FILES: &[&str] = &[
@@ -105,11 +105,15 @@ fn process_file(
     current_total: usize,
     include_binary: bool,
 ) -> Result<(BundleFile, usize, usize)> {
-    let (data, sha256, file_size) = read_prefix_and_hash(path, max_file_bytes)
-        .with_context(|| format!("read file {display_path}"))?;
+    let (head_data, tail_data, sha256, file_size) =
+        read_head_tail_and_hash(path, max_file_bytes)
+            .with_context(|| format!("read file {display_path}"))?;
     let truncated_by_size = file_size > max_file_bytes;
-    let (mut content, mut truncated, is_binary) =
-        extract_text(&data, max_file_bytes, truncated_by_size);
+    let head_data = head_text_bytes(&head_data, truncated_by_size);
+    let (mut content, mut truncated, is_head_binary) =
+        extract_text(head_data, head_data.len(), truncated_by_size);
+    let (mut tail, is_tail_binary) = extract_tail(&tail_data);
+    let is_binary = is_head_binary || is_tail_binary;
 
     if is_binary && !include_binary {
         return Ok((
@@ -120,20 +124,27 @@ fn process_file(
                 truncated,
                 is_binary,
                 content: None,
+                tail: None,
             },
             0,
             0,
         ));
     }
 
-    let mut content_len = content.as_ref().map(|c| c.len()).unwrap_or(0);
+    let mut content_len = content
+        .as_ref()
+        .map(|c| c.len())
+        .unwrap_or(0)
+        .saturating_add(tail.as_ref().map(|c| c.len()).unwrap_or(0));
     if content_len > 0 && current_total.saturating_add(content_len) > max_total_bytes {
         content = None;
+        tail = None;
         truncated = true;
         content_len = 0;
     }
 
-    let content_chars = content.as_ref().map(|c| c.chars().count()).unwrap_or(0);
+    let content_chars = content.as_ref().map(|c| c.chars().count()).unwrap_or(0)
+        + tail.as_ref().map(|c| c.chars().count()).unwrap_or(0);
 
     Ok((
         BundleFile {
@@ -143,6 +154,7 @@ fn process_file(
             truncated,
             is_binary,
             content,
+            tail,
         },
         content_len,
         content_chars,
@@ -368,6 +380,41 @@ fn file_identity(path: &Path) -> Result<PathBuf> {
         .with_context(|| format!("canonicalize {}", path.display()))
 }
 
+fn head_text_bytes(data: &[u8], truncated: bool) -> &[u8] {
+    if !truncated {
+        return data;
+    }
+    data.iter()
+        .rposition(|byte| *byte == b'\n')
+        .map(|index| &data[..=index])
+        .unwrap_or(data)
+}
+
+fn tail_text_bytes(data: &[u8]) -> &[u8] {
+    if let Some(index) = data.iter().position(|byte| *byte == b'\n') {
+        return &data[index + 1..];
+    }
+    let start = data
+        .iter()
+        .position(|byte| byte & 0xC0 != 0x80)
+        .unwrap_or(data.len());
+    &data[start..]
+}
+
+fn extract_tail(data: &[u8]) -> (Option<String>, bool) {
+    let slice = tail_text_bytes(data);
+    if slice.is_empty() {
+        return (None, false);
+    }
+    if slice.contains(&0) {
+        return (None, true);
+    }
+    match std::str::from_utf8(slice) {
+        Ok(text) => (Some(text.to_string()), false),
+        Err(_) => (None, true),
+    }
+}
+
 fn extract_text(
     data: &[u8],
     max_bytes: usize,
@@ -397,10 +444,10 @@ fn extract_text(
     }
 }
 
-fn read_prefix_and_hash(
+fn read_head_tail_and_hash(
     path: &std::path::Path,
     max_bytes: usize,
-) -> anyhow::Result<(Vec<u8>, String, usize)> {
+) -> anyhow::Result<(Vec<u8>, Vec<u8>, String, usize)> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
@@ -419,8 +466,24 @@ fn read_prefix_and_hash(
             prefix.extend_from_slice(&buf[..take]);
         }
     }
+
+    let mut tail = Vec::new();
+    if total > max_bytes {
+        let head_budget = if max_bytes == 0 {
+            0
+        } else {
+            (max_bytes.saturating_mul(3) / 4).max(1)
+        };
+        let tail_budget = max_bytes - head_budget;
+        prefix.truncate(head_budget);
+        if tail_budget > 0 {
+            file.seek(SeekFrom::Start((total - tail_budget) as u64))?;
+            tail = vec![0; tail_budget];
+            file.read_exact(&mut tail)?;
+        }
+    }
     let digest = hasher.finalize();
-    Ok((prefix, hex::encode(digest), total))
+    Ok((prefix, tail, hex::encode(digest), total))
 }
 
 /// Rough token count estimate (~4 chars per token).
@@ -470,6 +533,64 @@ mod tests {
 
         assert!(bundle.files[0].is_binary);
         assert_eq!(bundle.files[0].content, None);
+    }
+
+    #[test]
+    fn bundle_truncation_keeps_complete_head_and_tail_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let text: String = (0..100).map(|index| format!("line {index:04}\n")).collect();
+        fs::write(root.path().join("long.txt"), &text).unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["long.txt".to_string()],
+                max_file_bytes: 101,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        let file = &bundle.files[0];
+        let json = serde_json::to_value(file).unwrap();
+        let expected_head: String = (0..7).map(|index| format!("line {index:04}\n")).collect();
+        let expected_tail: String = (98..100)
+            .map(|index| format!("line {index:04}\n"))
+            .collect();
+        assert_eq!(file.content.as_deref(), Some(expected_head.as_str()));
+        assert_eq!(json["tail"].as_str(), Some(expected_tail.as_str()));
+        assert_eq!(file.bytes, text.len());
+        assert!(file.truncated);
+        assert!(bundle.stats.total_bytes <= 101);
+        assert_eq!(bundle.stats.total_bytes, 90);
+    }
+
+    #[test]
+    fn bundle_truncation_long_line_keeps_utf8_boundaries() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("long.txt"), "🙂ab".repeat(100)).unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["long.txt".to_string()],
+                max_file_bytes: 10,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        let file = &bundle.files[0];
+        let json = serde_json::to_value(file).unwrap();
+        let head = file.content.as_deref().unwrap();
+        let tail = json["tail"].as_str().unwrap();
+        assert!(!head.is_empty());
+        assert_eq!(head, "🙂ab");
+        assert_eq!(tail, "ab");
+        assert!(head.len() + tail.len() <= 10);
+        assert!(!file.is_binary);
     }
 
     #[test]
