@@ -161,10 +161,20 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
 
     // 2. Walk each literal directory from its own root. This permits hidden
     // and external roots while keeping hidden files inside them filtered.
+    let mut exclude_builder = OverrideBuilder::new(&options.root);
+    for pattern in &exclude_expanded {
+        exclude_builder.add(&format!("!{}", pattern))?;
+    }
+    let excludes = exclude_builder.build()?;
     for (directory, display_directory) in &direct_directories {
-        let mut override_builder = OverrideBuilder::new(&options.root);
-        for pattern in &exclude_expanded {
-            override_builder.add(&format!("!{}", pattern))?;
+        // A walk never tests its own root against the overrides, so test the
+        // named folder and its parents inside the bundle root here.
+        let excluded = directory
+            .ancestors()
+            .take_while(|path| *path != options.root && path.starts_with(&options.root))
+            .any(|path| excludes.matched(path, true).is_ignore());
+        if excluded {
+            continue;
         }
         let mut walker = WalkBuilder::new(directory);
         walker
@@ -173,7 +183,7 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
             .git_exclude(true)
             .git_global(true)
             .ignore(true)
-            .overrides(override_builder.build()?);
+            .overrides(excludes.clone());
 
         for entry in walker.build() {
             let entry = entry?;
@@ -480,6 +490,33 @@ mod tests {
         assert_eq!(bundle.files.len(), 1);
         assert_eq!(bundle.files[0].path, ".github/workflows/ci.yml");
         assert_eq!(bundle.files[0].content.as_deref(), Some("name: CI\n"));
+    }
+
+    #[test]
+    fn bundle_exclude_prunes_explicit_directory_and_child_of_excluded_parent() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("src/nested")).unwrap();
+        fs::write(root.path().join("src/lib.rs"), "lib").unwrap();
+        fs::write(root.path().join("src/nested/mod.rs"), "nested").unwrap();
+        fs::write(root.path().join("keep.rs"), "keep").unwrap();
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec![
+                    "src".to_string(),
+                    "src/nested".to_string(),
+                    "keep.rs".to_string(),
+                ],
+                exclude: vec!["src/".to_string()],
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        let paths: Vec<_> = bundle.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["keep.rs"]);
     }
 
     #[test]
