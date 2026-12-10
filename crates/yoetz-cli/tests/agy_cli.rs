@@ -473,7 +473,13 @@ fn ask_bundle_keeps_the_repeated_task_whole_in_the_last_agy_part() {
     // Sizes put the plain part boundary (about 180 KB) inside the repeated
     // task, which starts near 160 KB.
     // A file, not argv: Linux caps one argument at 128 KiB.
-    let task_text = "task line\n".repeat(7_000);
+    // The task also quotes the repeat heading: the split must still be at the
+    // real block, which is found by structure.
+    let task_text = format!(
+        "{}Keep this heading in your answer:\n\n## User Prompt (repeated)\n\n{}",
+        "task line\n".repeat(3_500),
+        "task line\n".repeat(3_500)
+    );
     let task = fixture.source_path.with_file_name("task.md");
     fs::write(&task, &task_text).unwrap();
     let notes = fixture.source_path.with_file_name("notes.txt");
@@ -505,7 +511,7 @@ fn ask_bundle_keeps_the_repeated_task_whole_in_the_last_agy_part() {
     assert_eq!(messages.len(), 2);
     let (_, last_part) = messages[1].split_once("\n\n").unwrap();
     assert!(
-        last_part.starts_with("## User Prompt (repeated)\n\n"),
+        last_part.starts_with("## User Prompt (repeated)\n\nThe same prompt as at the top"),
         "last part starts with: {:?}",
         &last_part[..last_part.len().min(80)]
     );

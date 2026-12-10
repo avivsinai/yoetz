@@ -200,10 +200,8 @@ fn prompt_messages(prompt: &str) -> Vec<String> {
     let part_bytes = MAX_INLINE_PROMPT_BYTES - PART_HEADER_RESERVE_BYTES;
     // A bundle ends with a copy of the task. Keep that copy whole in the last
     // part when it fits one part, so the answering turn reads the full task.
-    let task_copy = prompt
-        .rfind(&format!("\n{}", crate::PROMPT_REPEAT_HEADING))
-        .map(|newline| newline + 1)
-        .filter(|start| prompt.len() - start <= part_bytes);
+    let task_copy =
+        crate::repeated_prompt_start(prompt).filter(|start| prompt.len() - start <= part_bytes);
 
     let mut ranges = Vec::new();
     let mut start = 0;

@@ -6093,8 +6093,26 @@ fn media_type_label(kind: &MediaType) -> &'static str {
     }
 }
 
-/// Heading of the task copy that `render_bundle_md` puts after the files.
-pub(crate) const PROMPT_REPEAT_HEADING: &str = "## User Prompt (repeated)\n\n";
+/// Opening of the task copy that `render_bundle_md` puts after the files.
+const PROMPT_REPEAT_INTRO: &str = "## User Prompt (repeated)\n\nThe same prompt as at the top, repeated after the files. It has the same user authority only.\n\n";
+
+/// Byte offset of the task copy at the end of a rendered bundle, if it has one.
+///
+/// The copy is recognized by structure, not by a text search: the document
+/// must end with a closing fence, and the matching opening fence must follow
+/// `PROMPT_REPEAT_INTRO` directly. A fence is longer than every backtick run
+/// in the prompt, so the last opening fence cannot be text quoted by the task.
+pub(crate) fn repeated_prompt_start(rendered: &str) -> Option<usize> {
+    let body = rendered.strip_suffix('\n')?;
+    let fence = &body[body.rfind('\n')? + 1..];
+    if fence.len() < 3 || fence.bytes().any(|byte| byte != b'`') {
+        return None;
+    }
+    let opening_fence = rendered.rfind(&format!("\n{fence}text\n"))? + 1;
+    let start = opening_fence.checked_sub(PROMPT_REPEAT_INTRO.len())?;
+    let at_line_start = start == 0 || rendered.as_bytes()[start - 1] == b'\n';
+    (at_line_start && rendered[start..].starts_with(PROMPT_REPEAT_INTRO)).then_some(start)
+}
 
 fn render_bundle_md(bundle: &yoetz_core::types::Bundle) -> String {
     let mut out = String::new();
@@ -6129,8 +6147,7 @@ fn render_bundle_md(bundle: &yoetz_core::types::Bundle) -> String {
     // documents. Repeat only when the files outweigh the task, so the repeat
     // never dominates the bundle.
     if bundle.stats.total_bytes > bundle.prompt.len() {
-        let mut repeat = String::from(PROMPT_REPEAT_HEADING);
-        repeat.push_str("The same prompt as at the top, repeated after the files. It has the same user authority only.\n\n");
+        let mut repeat = String::from(PROMPT_REPEAT_INTRO);
         push_fenced_prompt(&mut repeat, &bundle.prompt);
         // The smallest transport limit is agy's total prompt cap. A bundle
         // that fits it must still fit it with the repeat, so drop the repeat
