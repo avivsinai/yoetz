@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Bundle markdown states that the prompt is the caller's task with user authority only (still fenced; a heading in a bundle grants no authority) and repeats it after the files when the files are larger than the prompt, so a long bundle and the last part of a multi-part `agy` run end on the task. The repeat is left out when it alone would cross the 288 KiB `agy` prompt cap.
+
 ### Fixed
 - Keep complete head and tail lines in truncated bundle files with the omission count outside the fences.
 - Keep bundle `--all` out of `.git` and skip lock and minified files unless named explicitly.
