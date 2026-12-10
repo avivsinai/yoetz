@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Bundle markdown states that the prompt is the caller's task with user authority only (still fenced; a heading in a bundle grants no authority) and repeats it after the files when the files are larger than the prompt, so a long bundle and the last part of a multi-part `agy` run end on the task. The repeat is left out when it alone would cross the 288 KiB `agy` prompt cap.
+
 ### Fixed
 - Make bundle size limits deterministic and report omitted or truncated files without placeholder content.
 - Make bundle `-f` handle existing bracketed, hidden, and external paths and report unmatched glob patterns.
