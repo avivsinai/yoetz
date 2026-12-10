@@ -23,7 +23,7 @@ const MAX_INLINE_PROMPT_BYTES: usize = 180_000;
 const PART_HEADER_RESERVE_BYTES: usize = 160;
 // The largest verified real run is 289,046 bytes. Larger sizes up to this
 // 288 KiB cap are accepted but not verified.
-const MAX_TOTAL_PROMPT_BYTES: usize = 288 * 1024;
+pub(crate) const MAX_TOTAL_PROMPT_BYTES: usize = 288 * 1024;
 
 #[derive(Debug, Error)]
 pub(crate) enum AgyError {

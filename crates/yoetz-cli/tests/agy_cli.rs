@@ -453,6 +453,100 @@ fn ask_delivers_large_prompt_as_byte_identical_inline_parts() {
             && pair.1.contains("read_file(*)")));
 }
 
+fn agy_messages(fixture: &AgyFixture) -> Vec<String> {
+    let stdin = fs::read(&fixture.stdin_path).unwrap();
+    serde_json::Deserializer::from_slice(&stdin)
+        .into_iter::<Value>()
+        .map(|message| {
+            message.unwrap()["message"]["content"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn ask_bundle_ends_the_last_agy_part_with_the_repeated_task() {
+    let fixture = AgyFixture::new();
+    fixture.multipart_results();
+    let notes = fixture.source_path.with_file_name("notes.txt");
+    fs::write(&notes, "note line\n".repeat(19_000)).unwrap();
+
+    let output = fixture
+        .command()
+        .args([
+            "ask",
+            "--no-session",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt",
+            "Summarize the notes in one line.",
+            "--files",
+            notes.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let messages = agy_messages(&fixture);
+    assert_eq!(messages.len(), 2);
+    assert!(
+        messages[1].ends_with("```text\nSummarize the notes in one line.\n```\n"),
+        "last part ends with: {:?}",
+        &messages[1][messages[1].len().saturating_sub(200)..]
+    );
+    assert!(messages[1].contains("## User Prompt (repeated)"));
+}
+
+#[test]
+fn ask_bundle_near_the_agy_limit_is_sent_without_the_repeat() {
+    let fixture = AgyFixture::new();
+    fixture.multipart_results();
+    // A file, not argv: Linux caps one argument at 128 KiB.
+    let task = fixture.source_path.with_file_name("task.md");
+    fs::write(&task, "task line\n".repeat(10_000)).unwrap();
+    let notes = fixture.source_path.with_file_name("notes.txt");
+    fs::write(&notes, "note line\n".repeat(15_000)).unwrap();
+
+    let output = fixture
+        .command()
+        .args([
+            "ask",
+            "--no-session",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt-file",
+            task.to_str().unwrap(),
+            "--files",
+            notes.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let sent: usize = agy_messages(&fixture).iter().map(String::len).sum();
+    assert!(
+        sent > 250_000 && sent <= 288 * 1024 + 2 * 160,
+        "sent {sent}"
+    );
+    assert!(!agy_messages(&fixture)
+        .iter()
+        .any(|part| part.contains("## User Prompt (repeated)")));
+}
+
 #[test]
 fn ask_rejects_duplicate_first_turn_instead_of_final_answer() {
     let fixture = AgyFixture::new();
