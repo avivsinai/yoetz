@@ -139,6 +139,7 @@ mod tests {
                 file("packet.zip", true, None),
             ],
             stats: BundleStats::default(),
+            unmatched_patterns: Vec::new(),
         };
 
         assert_eq!(omitted_binary_paths(&bundle), vec!["packet.zip"]);

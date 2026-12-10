@@ -9,6 +9,9 @@ pub struct Bundle {
     pub prompt: String,
     pub files: Vec<BundleFile>,
     pub stats: BundleStats,
+    /// Include glob patterns that matched no files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_patterns: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
