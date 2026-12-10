@@ -152,29 +152,11 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
 
     let exclude_expanded: Vec<String> = options.exclude.iter().map(|p| expand_tilde(p)).collect();
 
-    let mut files = Vec::new();
-    let mut seen_files = HashSet::new();
-    let mut total_bytes = 0usize;
-    let mut total_chars = 0usize;
+    let mut collected = Collected::default();
 
     // 1. Read literal files in caller order.
     for (file_path, display_path) in &direct_files {
-        let identity = file_identity(file_path)
-            .with_context(|| format!("resolve file {}", file_path.display()))?;
-        if !seen_files.insert(identity) {
-            continue;
-        }
-        let (bf, consumed_bytes, consumed_chars) = process_file(
-            file_path,
-            display_path.clone(),
-            options.max_file_bytes,
-            options.max_total_bytes,
-            total_bytes,
-            options.include_binary,
-        )?;
-        total_bytes += consumed_bytes;
-        total_chars += consumed_chars;
-        files.push(bf);
+        collected.add(file_path, display_path.clone(), &options)?;
     }
 
     // 2. Walk each literal directory from its own root. This permits hidden
@@ -200,26 +182,12 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
             }
 
             let path = entry.path();
-            let identity = file_identity(path)?;
-            if !seen_files.insert(identity) {
-                continue;
-            }
             let relative_path = path.strip_prefix(directory).unwrap_or(path);
             let display_path = Path::new(display_directory)
                 .join(relative_path)
                 .to_string_lossy()
                 .to_string();
-            let (bf, consumed_bytes, consumed_chars) = process_file(
-                path,
-                display_path,
-                options.max_file_bytes,
-                options.max_total_bytes,
-                total_bytes,
-                options.include_binary,
-            )?;
-            total_bytes += consumed_bytes;
-            total_chars += consumed_chars;
-            files.push(bf);
+            collected.add(path, display_path, &options)?;
         }
     }
 
@@ -260,31 +228,21 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
                     matched_globs.insert(index);
                 }
             }
-            let identity =
-                file_identity(path).with_context(|| format!("resolve file {}", path.display()))?;
-            if !seen_files.insert(identity) {
-                continue;
-            }
             let rel_path = path
                 .strip_prefix(&options.root)
                 .unwrap_or(path)
                 .to_string_lossy()
                 .to_string();
-
-            let (bf, consumed_bytes, consumed_chars) = process_file(
-                path,
-                rel_path,
-                options.max_file_bytes,
-                options.max_total_bytes,
-                total_bytes,
-                options.include_binary,
-            )?;
-            total_bytes += consumed_bytes;
-            total_chars += consumed_chars;
-            files.push(bf);
+            collected.add(path, rel_path, &options)?;
         }
     }
 
+    let Collected {
+        mut files,
+        total_bytes,
+        total_chars,
+        ..
+    } = collected;
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
     let unmatched_patterns: Vec<String> = glob_patterns
@@ -310,6 +268,38 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         stats,
         unmatched_patterns,
     })
+}
+
+/// Files gathered so far, with the running totals the size budget needs.
+#[derive(Default)]
+struct Collected {
+    files: Vec<BundleFile>,
+    seen: HashSet<PathBuf>,
+    total_bytes: usize,
+    total_chars: usize,
+}
+
+impl Collected {
+    /// Add one file unless the same file (by canonical path) is already in.
+    fn add(&mut self, path: &Path, display_path: String, options: &BundleOptions) -> Result<()> {
+        let identity =
+            file_identity(path).with_context(|| format!("resolve file {}", path.display()))?;
+        if !self.seen.insert(identity) {
+            return Ok(());
+        }
+        let (file, consumed_bytes, consumed_chars) = process_file(
+            path,
+            display_path,
+            options.max_file_bytes,
+            options.max_total_bytes,
+            self.total_bytes,
+            options.include_binary,
+        )?;
+        self.total_bytes += consumed_bytes;
+        self.total_chars += consumed_chars;
+        self.files.push(file);
+        Ok(())
+    }
 }
 
 fn file_identity(path: &Path) -> Result<PathBuf> {

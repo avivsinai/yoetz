@@ -645,7 +645,10 @@ fn bundle_includes_bracket_path_and_reports_unmatched_glob() {
         .map(|file| file["path"].as_str().unwrap())
         .collect();
     assert_eq!(paths, vec!["app/[id]/page.tsx"]);
-    assert_eq!(json["unmatched_patterns"], serde_json::json!(["nope/*.rs"]));
+    assert_eq!(
+        json["bundle"]["unmatched_patterns"],
+        serde_json::json!(["nope/*.rs"])
+    );
 }
 
 #[test]

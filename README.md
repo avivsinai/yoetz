@@ -220,7 +220,7 @@ The JSON points to `$YOETZ_DIR/sessions/<id>/<name>_<timestamp>.md`. Without
 `--name`, Yoetz derives the name from the prompt. Existing `-f` files and
 folders are used literally, including bracketed, hidden, and outside-root paths.
 Folders keep the normal ignore and hidden-file rules. An unmatched glob warns
-on stderr and is listed in `.unmatched_patterns`.
+on stderr and is listed in `.bundle.unmatched_patterns`.
 
 ### Generate media
 
