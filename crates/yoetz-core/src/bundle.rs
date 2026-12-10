@@ -139,10 +139,10 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
                     .collect()
             };
             let directory = options.root.join(tidy(Path::new(&expanded)));
-            if directory
-                .components()
-                .any(|part| part.as_os_str() == ".git")
-            {
+            // Test the supplied name and, for a symlink, the folder it
+            // resolves to: the walk follows its own root.
+            let in_git = |path: &Path| path.components().any(|part| part.as_os_str() == ".git");
+            if in_git(&directory) || resolved_path.canonicalize().is_ok_and(|real| in_git(&real)) {
                 return Err(anyhow!(
                     "-f folder is inside .git: {}; name single files with -f instead",
                     Path::new(&expanded).display()
@@ -777,7 +777,18 @@ mod tests {
         fs::create_dir_all(root.path().join(".git/hooks")).unwrap();
         fs::write(root.path().join(".git/config"), "[remote]").unwrap();
 
-        for include in [".git", ".git/hooks"] {
+        // A folder alias whose target is inside `.git`, here and outside the root.
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(outside.path().join(".git/hooks")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.path().join(".git/hooks"), root.path().join("alias")).unwrap();
+            symlink(outside.path().join(".git/hooks"), root.path().join("far")).unwrap();
+        }
+        let aliases: &[&str] = if cfg!(unix) { &["alias", "far"] } else { &[] };
+
+        for include in [".git", ".git/hooks"].iter().chain(aliases) {
             let error = build_bundle(
                 "prompt",
                 BundleOptions {
