@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Add a bundle manifest with file status and shown bytes, plus language names on known code fences; paths use a reversible escape, and a bundle that fits the `agy` prompt cap (with its repeated prompt) only without this decoration is saved and sent in the plain form.
 
 ## [0.5.106] - 2026-12-10
 ### Fixed

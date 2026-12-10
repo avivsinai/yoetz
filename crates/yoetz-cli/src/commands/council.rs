@@ -195,6 +195,17 @@ pub(crate) async fn handle_council(
     } else {
         prompt.clone()
     });
+    // An agy member can need the plain bundle to stay under its prompt cap.
+    let agy_prompt = bundle
+        .as_ref()
+        .filter(|_| {
+            resolved_models
+                .iter()
+                .any(|(_, provider)| crate::is_agy_provider(Some(provider.as_str())))
+        })
+        .map(|bundle_ref| {
+            std::sync::Arc::new(crate::render_bundle_prompt(bundle_ref, Some("agy")))
+        });
 
     if args.dry_run {
         for (idx, (model, provider)) in resolved_models.iter().enumerate() {
@@ -224,7 +235,12 @@ pub(crate) async fn handle_council(
         let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(max_parallel));
         let mut join_set = tokio::task::JoinSet::new();
         for (idx, (model, provider)) in resolved_models.iter().cloned().enumerate() {
-            let prompt = std::sync::Arc::clone(&model_prompt);
+            let prompt = match &agy_prompt {
+                Some(agy) if crate::is_agy_provider(Some(provider.as_str())) => {
+                    std::sync::Arc::clone(agy)
+                }
+                _ => std::sync::Arc::clone(&model_prompt),
+            };
             let provider = provider.clone();
             let litellm = ctx.litellm.clone();
             let cursor_discovery = std::sync::Arc::clone(&ctx.cursor_discovery);

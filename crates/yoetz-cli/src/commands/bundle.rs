@@ -1,7 +1,9 @@
 use anyhow::{bail, Result};
 use time::{format_description::FormatItem, macros::format_description, OffsetDateTime};
 
-use crate::{maybe_write_output, render_bundle_md, resolve_prompt, AppContext, BundleArgs};
+use crate::{
+    maybe_write_output, render_bundle_within_agy_cap, resolve_prompt, AppContext, BundleArgs,
+};
 use yoetz_core::bundle::{build_bundle, BundleOptions};
 use yoetz_core::output::{write_json, write_jsonl, OutputFormat};
 use yoetz_core::session::{create_session_dir, write_json as write_json_file, write_text};
@@ -33,7 +35,13 @@ pub(crate) fn handle_bundle(
         .join(bundle_file_name(args.name.as_deref(), &prompt)?);
 
     write_json_file(&bundle_json, &bundle)?;
-    write_text(&bundle_md, &render_bundle_md(&bundle))?;
+    let (markdown, plain) = render_bundle_within_agy_cap(&bundle);
+    if plain {
+        eprintln!(
+            "note: saved the bundle without the manifest, fence languages and path escapes, so it fits the 288 KiB agy prompt cap"
+        );
+    }
+    write_text(&bundle_md, &markdown)?;
 
     let omitted_binary = omitted_binary_paths(&bundle);
     if !omitted_binary.is_empty() {

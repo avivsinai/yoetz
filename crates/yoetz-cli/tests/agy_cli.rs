@@ -561,6 +561,169 @@ fn ask_bundle_near_the_agy_limit_is_sent_without_the_repeat() {
 }
 
 #[test]
+fn ask_bundle_at_the_agy_limit_is_sent_without_the_manifest() {
+    // Plain rendering of these two files with the prompt `review` is exactly
+    // the agy cap (294,912 bytes). The manifest alone would cross it.
+    let ask = |second_file_bytes: usize| {
+        let fixture = AgyFixture::new();
+        fixture.multipart_results();
+        let dir = fixture.source_path.parent().unwrap().join("notes");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("notes-a.txt"), "a".repeat(147_000)).unwrap();
+        fs::write(dir.join("notes-b.txt"), "b".repeat(second_file_bytes)).unwrap();
+        let output = fixture
+            .command()
+            .current_dir(&dir)
+            .args([
+                "ask",
+                "--provider",
+                "agy",
+                "--model",
+                "gemini-4-neon-xhigh",
+                "--prompt",
+                "review",
+                "--files",
+                "notes-a.txt",
+                "--files",
+                "notes-b.txt",
+            ])
+            .output()
+            .unwrap();
+        (fixture, output)
+    };
+
+    let (fixture, output) = ask(147_470);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sent: String = agy_messages(&fixture)
+        .iter()
+        .map(|message| message.split_once("\n\n").unwrap().1)
+        .collect();
+    assert_eq!(sent.len(), 288 * 1024);
+    assert!(!sent.contains("## Manifest"));
+    // The saved artifact keeps the manifest.
+    let payload = json_stdout(&output);
+    let saved = fs::read_to_string(payload["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    assert!(saved.contains("## Manifest"));
+
+    let (_fixture, output) = ask(147_471);
+    assert!(!output.status.success());
+    // One byte more: the plain form is over the cap too, so nothing is sent.
+    assert!(String::from_utf8_lossy(&output.stderr).contains("total cap is 294912 bytes"));
+}
+
+#[test]
+fn ask_bundle_keeps_the_repeated_task_for_agy_when_only_the_manifest_would_drop_it() {
+    // Plain: fits the cap with the repeated task. Decorated: the manifest
+    // and the fence name leave no room for the repeat.
+    let fixture = AgyFixture::new();
+    // Three parts: two for the file, one for the repeated task kept whole.
+    fixture.write_agy(
+        r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","num_turns":1,"usage":{}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"ACK","num_turns":2,"usage":{}}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"answer","num_turns":3,"usage":{}}}'
+"#,
+    );
+    let dir = fixture.source_path.parent().unwrap().join("code");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("x.rs"), "x".repeat(293_170)).unwrap();
+    let task = dir.join("task.md");
+    fs::write(&task, "t".repeat(600)).unwrap();
+
+    let output = fixture
+        .command()
+        .current_dir(&dir)
+        .args([
+            "ask",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt-file",
+            task.to_str().unwrap(),
+            "--files",
+            "x.rs",
+            "--max-file-bytes",
+            "400000",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let messages = agy_messages(&fixture);
+    let last = messages.last().unwrap();
+    assert!(last.contains("## User Prompt (repeated)"));
+    assert!(!messages.concat().contains("## Manifest"));
+}
+
+#[test]
+fn bundle_saved_at_the_agy_limit_round_trips_through_ask_prompt_file() {
+    // The documented flow: `yoetz bundle`, then `ask --prompt-file`. The plain
+    // form of this bundle is exactly the agy cap, the manifest would cross it.
+    let fixture = AgyFixture::new();
+    fixture.multipart_results();
+    let dir = fixture.source_path.parent().unwrap().join("notes");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("notes-a.txt"), "a".repeat(147_000)).unwrap();
+    fs::write(dir.join("notes-b.txt"), "b".repeat(147_470)).unwrap();
+
+    let bundled = fixture
+        .command()
+        .current_dir(&dir)
+        .args([
+            "bundle",
+            "--prompt",
+            "review",
+            "--files",
+            "notes-a.txt",
+            "--files",
+            "notes-b.txt",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bundled.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&bundled.stderr)
+    );
+    let bundle_md = json_stdout(&bundled)["artifacts"]["bundle_md"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(fs::metadata(&bundle_md).unwrap().len(), 288 * 1024);
+    assert!(
+        String::from_utf8_lossy(&bundled.stderr).contains("saved the bundle without the manifest")
+    );
+
+    let asked = fixture
+        .command()
+        .args([
+            "ask",
+            "--no-session",
+            "--provider",
+            "agy",
+            "--model",
+            "gemini-4-neon-xhigh",
+            "--prompt-file",
+            &bundle_md,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        asked.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&asked.stderr)
+    );
+    assert_eq!(json_stdout(&asked)["content"], "multipart answer");
+}
+
+#[test]
 fn ask_rejects_duplicate_first_turn_instead_of_final_answer() {
     let fixture = AgyFixture::new();
     fixture.duplicate_first_result();

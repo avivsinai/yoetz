@@ -217,7 +217,16 @@ yoetz bundle -p "Review the browser transport design" --name browser-transport-r
 ```
 
 The JSON points to `$YOETZ_DIR/sessions/<id>/<name>_<timestamp>.md`. Without
-`--name`, Yoetz derives the name from the prompt. Existing `-f` files and
+`--name`, Yoetz derives the name from the prompt. After the prompt, the markdown
+holds a manifest of file statuses and shown bytes (also when no file matched
+but a glob was unmatched or `--all` skipped files); known file types get named
+code fences. Paths are shown literally (file headings as code spans), with a backslash
+doubled and control characters written as `\t`, `\n`, `\r` or `\u{..}`. The
+`agy` prompt cap is 288 KiB: when the manifest and fence names alone put a
+bundle over it, or leave no room for the repeated prompt, `yoetz bundle` saves
+the plain form (no manifest, no fence names, raw path headings) with a note on
+stderr, and `ask`/`council` send `agy` that form (their saved session
+`bundle.md` keeps the manifest). Existing `-f` files and
 folders are used literally, including bracketed, hidden, and outside-root paths.
 A named folder includes every file under it, also hidden and gitignored
 files, except `.git` (a folder inside `.git` is refused); `--exclude` still

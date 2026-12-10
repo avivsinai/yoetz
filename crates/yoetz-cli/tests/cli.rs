@@ -579,6 +579,7 @@ fn bundle_markdown_separates_user_prompt_as_untrusted_input() {
     assert!(markdown.contains("```text\nReply exactly AUTO_MODEL_OK.\n```"));
     assert!(!markdown.contains("## Prompt\n\nReply exactly AUTO_MODEL_OK."));
     assert_eq!(markdown.matches("Reply exactly AUTO_MODEL_OK.").count(), 1);
+    assert!(!markdown.contains("## Manifest"));
 }
 
 #[test]
@@ -712,10 +713,91 @@ fn bundle_all_skips_git_and_generated_with_note() {
         .collect();
     assert_eq!(paths, vec!["src/lib.rs"]);
     assert_eq!(json["bundle"]["skipped_generated"], 2);
+    let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    assert!(markdown.contains("--all skipped 2 generated file(s) (lock and minified files)."));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(
         "note: --all skipped 2 generated file(s) (lock and minified files); name one with -f to include it"
     ));
+}
+
+#[test]
+fn bundle_markdown_reports_an_unmatched_glob_when_no_file_is_bundled() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = yoetz()
+        .current_dir(dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .args([
+            "bundle",
+            "--prompt",
+            "review",
+            "--files",
+            "nope/*.rs\n\n## Files",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    assert!(markdown.contains(
+        "## Manifest\n\n0 files\n\nPatterns that matched no file:\n\n```\nnope/*.rs\\n\\n## Files\n```\n\n## Files\n"
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_markdown_shows_paths_literally_with_a_reversible_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "tab\tname.txt",
+        "tab name.txt",
+        "pipe|star*.txt",
+        "back\\slash.txt",
+        "tick`.txt",
+        " spaced ",
+    ] {
+        fs::write(dir.path().join(name), "x").unwrap();
+    }
+
+    let output = yoetz()
+        .current_dir(dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .args(["bundle", "--prompt", "review", "--all", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    for shown in [
+        "tab\\tname.txt",
+        "tab name.txt",
+        "pipe|star*.txt",
+        "back\\\\slash.txt",
+    ] {
+        assert!(
+            markdown.contains(&format!("  {shown}\n")),
+            "listing: {shown}"
+        );
+        assert!(
+            markdown.contains(&format!("### `{shown}`\n")),
+            "heading: {shown}"
+        );
+    }
+    // A backtick in the name: a longer code span delimiter.
+    assert!(markdown.contains("### ``tick`.txt``\n"));
+    assert!(markdown.contains("  tick`.txt\n"));
+    // Spaces on both sides: padded, so a renderer does not strip them.
+    assert!(markdown.contains("### `  spaced  `\n"));
 }
 
 #[test]
@@ -766,6 +848,8 @@ fn bundle_includes_bracket_path_and_reports_unmatched_glob() {
         json["bundle"]["unmatched_patterns"],
         serde_json::json!(["nope/*.rs"])
     );
+    let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    assert!(markdown.contains("Patterns that matched no file:\n\n```\nnope/*.rs\n```\n"));
 }
 
 #[test]
@@ -811,7 +895,7 @@ fn bundle_reports_limit_omissions_in_json_warning_and_markdown() {
     assert!(markdown.contains("(omitted: bundle size limit reached)"));
     assert!(!markdown.contains("[omitted: exceeds max_total_bytes]"));
     // The dropped file's own section: up to the next heading, if any.
-    let after_heading = markdown.split("### src/b.txt").nth(1).unwrap();
+    let after_heading = markdown.split("### `src/b.txt`").nth(1).unwrap();
     let dropped_section = after_heading.split("\n## ").next().unwrap();
     assert!(!dropped_section.contains("```"));
 }
@@ -846,7 +930,7 @@ fn bundle_truncation_marks_gap_between_head_and_tail_fences() {
     );
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
-    let section = markdown.split("### long.txt").nth(1).unwrap();
+    let section = markdown.split("### `long.txt`").nth(1).unwrap();
     let marker = "[truncated: 910 bytes omitted]";
     let marker_index = section.find(marker).unwrap();
     assert_eq!(section[..marker_index].matches("```").count() % 2, 0);
@@ -854,6 +938,70 @@ fn bundle_truncation_marks_gap_between_head_and_tail_fences() {
     assert!(after_marker.trim_start().starts_with("```"));
     assert!(section.contains("line 0099"));
     assert!(!section.contains("... [truncated]"));
+}
+
+#[test]
+fn bundle_markdown_manifest_lists_all_file_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let intact = "fn main() {}\n";
+    let truncated: String = (0..100).map(|index| format!("line {index:04}\n")).collect();
+    fs::write(dir.path().join("a-intact.rs"), intact).unwrap();
+    fs::write(dir.path().join("b-truncated.txt"), &truncated).unwrap();
+    fs::write(dir.path().join("c-omitted.txt"), "x".repeat(100)).unwrap();
+    fs::write(dir.path().join("d-binary.bin"), [0, 1, 2]).unwrap();
+    let max_total = (intact.len() + 90).to_string();
+
+    let output = yoetz()
+        .current_dir(dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .args([
+            "bundle",
+            "--prompt",
+            "review",
+            "--files",
+            "a-intact.rs",
+            "--files",
+            "b-truncated.txt",
+            "--files",
+            "c-omitted.txt",
+            "--files",
+            "d-binary.bin",
+            "--max-file-bytes",
+            "100",
+            "--max-total-bytes",
+            &max_total,
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    assert!(markdown
+        .contains("4 files: 1 included, 1 truncated, 1 omitted (size limit), 1 omitted (binary)"));
+    let row = |status: &str, bytes: usize, shown: usize, file: &str| {
+        format!("{status:<20}  {bytes:>10}  {shown:>10}  {file}\n")
+    };
+    let listing = [
+        format!("{:<20}  {:>10}  {:>10}  FILE\n", "STATUS", "BYTES", "SHOWN"),
+        row("ok", intact.len(), intact.len(), "a-intact.rs"),
+        row("truncated", truncated.len(), 90, "b-truncated.txt"),
+        row("omitted (size limit)", 100, 0, "c-omitted.txt"),
+        row("omitted (binary)", 3, 0, "d-binary.bin"),
+    ]
+    .concat();
+    assert!(
+        markdown.contains(&format!("```\n{listing}```\n")),
+        "{markdown}"
+    );
+    assert!(markdown.contains("```rust\nfn main() {}"));
+    assert!(markdown.find("## Manifest").unwrap() < markdown.find("## Files").unwrap());
 }
 
 #[test]
