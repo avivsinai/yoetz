@@ -732,6 +732,54 @@ fn bundle_includes_bracket_path_and_reports_unmatched_glob() {
 }
 
 #[test]
+fn bundle_reports_limit_omissions_in_json_warning_and_markdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("b.txt"), "b".repeat(600)).unwrap();
+    fs::write(source.join("a.txt"), "a".repeat(600)).unwrap();
+
+    let output = yoetz()
+        .current_dir(dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .args([
+            "bundle",
+            "--prompt",
+            "review",
+            "--files",
+            "src/*.txt",
+            "--max-file-bytes",
+            "300",
+            "--max-total-bytes",
+            "400",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("omitted 1 file"), "stderr: {stderr}");
+    assert!(stderr.contains("src/b.txt"), "stderr: {stderr}");
+    assert!(stderr.contains("truncated 1 file"), "stderr: {stderr}");
+    assert!(stderr.contains("src/a.txt"), "stderr: {stderr}");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["omitted_by_limit"], serde_json::json!(["src/b.txt"]));
+    let markdown = fs::read_to_string(json["artifacts"]["bundle_md"].as_str().unwrap()).unwrap();
+    assert!(markdown.contains("(omitted: bundle size limit reached)"));
+    assert!(!markdown.contains("[omitted: exceeds max_total_bytes]"));
+    // The dropped file's own section: up to the next heading, if any.
+    let after_heading = markdown.split("### src/b.txt").nth(1).unwrap();
+    let dropped_section = after_heading.split("\n## ").next().unwrap();
+    assert!(!dropped_section.contains("```"));
+}
+
+#[test]
 fn generate_video_openai_rejects_multiple_images() {
     let dir = tempfile::tempdir().unwrap();
     let image_a = dir.path().join("a.png");

@@ -88,10 +88,10 @@ fn process_file(
     }
 
     let mut content_len = content.as_ref().map(|c| c.len()).unwrap_or(0);
-    if content_len > 0 && current_total + content_len > max_total_bytes {
-        content = Some("[omitted: exceeds max_total_bytes]".to_string());
+    if content_len > 0 && current_total.saturating_add(content_len) > max_total_bytes {
+        content = None;
         truncated = true;
-        content_len = content.as_ref().map(|c| c.len()).unwrap_or(0);
+        content_len = 0;
     }
 
     let content_chars = content.as_ref().map(|c| c.chars().count()).unwrap_or(0);
@@ -209,6 +209,7 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         let mut walker = WalkBuilder::new(directory);
         walker
             .standard_filters(false)
+            .sort_by_file_path(|a, b| a.cmp(b))
             .overrides(excludes.clone())
             .filter_entry(|entry| entry.file_name() != ".git");
 
@@ -258,6 +259,7 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
         let mut walker = WalkBuilder::new(&options.root);
         walker
             .hidden(!options.include_hidden)
+            .sort_by_file_path(|a, b| a.cmp(b))
             .git_ignore(true)
             .git_exclude(true)
             .git_global(true)
@@ -345,7 +347,7 @@ impl Collected {
             self.total_bytes,
             options.include_binary,
         )?;
-        self.total_bytes += consumed_bytes;
+        self.total_bytes = self.total_bytes.saturating_add(consumed_bytes);
         self.total_chars += consumed_chars;
         self.files.push(file);
         Ok(())
@@ -547,6 +549,42 @@ mod tests {
         assert_eq!(file_a.sha256, a_hash);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bundle_limit_keeps_path_order_and_omits_without_placeholder() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("src");
+        fs::create_dir_all(&source).unwrap();
+        for name in ["d.txt", "c.txt", "b.txt", "a.txt"] {
+            fs::write(source.join(name), "x".repeat(600)).unwrap();
+        }
+
+        let bundle = build_bundle(
+            "prompt",
+            BundleOptions {
+                root: root.path().to_path_buf(),
+                include: vec!["src/*.txt".to_string()],
+                max_total_bytes: 1000,
+                ..BundleOptions::default()
+            },
+        )
+        .unwrap();
+
+        let included: Vec<_> = bundle
+            .files
+            .iter()
+            .filter(|file| file.content.is_some())
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(included, vec!["src/a.txt"]);
+        for file in bundle.files.iter().skip(1) {
+            assert!(file.content.is_none(), "{}", file.path);
+            assert!(file.truncated, "{}", file.path);
+            assert!(!file.is_binary, "{}", file.path);
+        }
+        assert!(bundle.stats.total_bytes <= 1000);
+        assert_eq!(bundle.stats.total_bytes, 600);
     }
 
     #[test]

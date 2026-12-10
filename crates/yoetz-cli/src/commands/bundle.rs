@@ -5,7 +5,7 @@ use crate::{maybe_write_output, render_bundle_md, resolve_prompt, AppContext, Bu
 use yoetz_core::bundle::{build_bundle, BundleOptions};
 use yoetz_core::output::{write_json, write_jsonl, OutputFormat};
 use yoetz_core::session::{create_session_dir, write_json as write_json_file, write_text};
-use yoetz_core::types::{ArtifactPaths, Bundle, BundleResult};
+use yoetz_core::types::{ArtifactPaths, Bundle, BundleFile, BundleResult};
 
 pub(crate) fn handle_bundle(
     ctx: &AppContext,
@@ -24,6 +24,7 @@ pub(crate) fn handle_bundle(
     };
 
     let bundle = build_bundle(&prompt, options)?;
+    warn_bundle_file_loss(&bundle);
     let session = create_session_dir()?;
 
     let bundle_json = session.path.join("bundle.json");
@@ -42,10 +43,12 @@ pub(crate) fn handle_bundle(
             omitted_binary.join(", ")
         );
     }
+    let omitted_by_limit = omitted_by_limit_paths(&bundle);
     let result = BundleResult {
         id: session.id,
         bundle,
         omitted_binary,
+        omitted_by_limit,
         artifacts: ArtifactPaths {
             session_dir: session.path.to_string_lossy().to_string(),
             bundle_json: Some(bundle_json.to_string_lossy().to_string()),
@@ -78,6 +81,44 @@ fn omitted_binary_paths(bundle: &Bundle) -> Vec<String> {
         .filter(|file| file.is_binary && file.content.is_none())
         .map(|file| file.path.clone())
         .collect()
+}
+
+fn is_omitted_by_limit(file: &BundleFile) -> bool {
+    file.truncated && !file.is_binary && file.content.is_none()
+}
+
+fn omitted_by_limit_paths(bundle: &Bundle) -> Vec<String> {
+    bundle
+        .files
+        .iter()
+        .filter(|file| is_omitted_by_limit(file))
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+pub(crate) fn warn_bundle_file_loss(bundle: &Bundle) {
+    let omitted_by_limit = omitted_by_limit_paths(bundle);
+    if !omitted_by_limit.is_empty() {
+        eprintln!(
+            "warning: omitted {} file(s) at --max-total-bytes: {}",
+            omitted_by_limit.len(),
+            omitted_by_limit.join(", ")
+        );
+    }
+
+    let truncated: Vec<&str> = bundle
+        .files
+        .iter()
+        .filter(|file| file.truncated && file.content.is_some())
+        .map(|file| file.path.as_str())
+        .collect();
+    if !truncated.is_empty() {
+        eprintln!(
+            "warning: truncated {} file(s) at --max-file-bytes: {}",
+            truncated.len(),
+            truncated.join(", ")
+        );
+    }
 }
 
 const BUNDLE_TIMESTAMP_FORMAT: &[FormatItem<'static>] =

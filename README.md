@@ -222,7 +222,10 @@ folders are used literally, including bracketed, hidden, and outside-root paths.
 A named folder includes every file under it, also hidden and gitignored
 files, except `.git` (a folder inside `.git` is refused); `--exclude` still
 applies. A glob that adds no files warns
-on stderr and is listed in `.bundle.unmatched_patterns`.
+on stderr and is listed in `.bundle.unmatched_patterns`. Files omitted at
+`--max-total-bytes` are listed in `.omitted_by_limit` and shown in markdown as
+`(omitted: bundle size limit reached)`. Omission and `--max-file-bytes`
+truncation warnings name the affected files on stderr.
 
 ### Generate media
 

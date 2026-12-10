@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 
+use crate::commands::bundle::warn_bundle_file_loss;
 use crate::notifications;
 use crate::providers::{gemini, openai};
 use crate::{
@@ -93,6 +94,9 @@ pub(crate) async fn handle_ask(
         };
         Some(build_bundle(&prompt, options)?)
     };
+    if let Some(bundle) = &bundle {
+        warn_bundle_file_loss(bundle);
+    }
 
     // --no-session (or `[sessions] no_session = true` from trusted config)
     // skips the session directory and every artifact write; stdout output is

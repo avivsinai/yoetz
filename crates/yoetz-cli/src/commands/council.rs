@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 
+use crate::commands::bundle::warn_bundle_file_loss;
 use crate::notifications;
 use crate::{
     add_usage, call_model, maybe_write_output, normalize_model_name_with_aliases, render_bundle_md,
@@ -84,6 +85,9 @@ pub(crate) async fn handle_council(
         };
         Some(build_bundle(&prompt, options)?)
     };
+    if let Some(bundle) = &bundle {
+        warn_bundle_file_loss(bundle);
+    }
 
     let input_tokens = bundle
         .as_ref()

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- Make bundle size limits deterministic and report omitted or truncated files without placeholder content.
 
 ## [0.5.105] - 2026-12-10
 ### Changed

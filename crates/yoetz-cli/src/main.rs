@@ -6141,7 +6141,7 @@ fn render_bundle_md(bundle: &yoetz_core::types::Bundle) -> String {
         } else if file.is_binary {
             out.push_str("(binary file omitted)\n\n");
         } else if file.truncated {
-            out.push_str("(content omitted)\n\n");
+            out.push_str("(omitted: bundle size limit reached)\n\n");
         }
     }
     // Vendor guidance for long inputs: state the task again after the
