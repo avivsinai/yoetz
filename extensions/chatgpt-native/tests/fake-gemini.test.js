@@ -241,3 +241,29 @@ test("confirmGenerationStopped reports idle once Stop is gone", async () => {
   assert.equal(result.stopped, true);
   assert.equal(result.confirmed_idle, true);
 });
+
+
+test("waitForSendAccepted fails typed when the user turn shows fewer uploaded files than sent", async () => {
+  const dom = new JSDOM(`<!DOCTYPE html><html><body>
+    <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" role="textbox"></div></rich-textarea>
+    <div id="turns"></div>
+  </body></html>`, { url: "https://gemini.google.com/app" });
+  const doc = dom.window.document;
+  // Two files were uploaded: baseline composer holds two chips.
+  const chipHost = doc.createElement("div");
+  chipHost.innerHTML = "<uploader-file-preview>a.md</uploader-file-preview><uploader-file-preview>b.md</uploader-file-preview>";
+  doc.body.appendChild(chipHost);
+  const baseline = sendAcceptanceBaseline(doc);
+  assert.equal(baseline.attachment_count, 2);
+  // After send: composer chips gone, the user turn holds only ONE uploaded-file.
+  chipHost.remove();
+  doc.getElementById("turns").innerHTML = `
+    <user-query>prompt<span data-test-id="uploaded-file">a.md</span></user-query>
+    <model-response><message-content><div class="markdown" aria-busy="true"><p>partial</p></div></message-content></model-response>`;
+  await assert.rejects(
+    waitForSendAccepted(doc, baseline, { timeoutMs: 5000, uploadedChipWaitMs: 200 }),
+    (error) => error?.code === "attachment_missing_after_send"
+      && error?.side_effect_started === true
+      && error?.send_committed === true
+  );
+});

@@ -55,6 +55,10 @@ const MESSAGE_ACTIONS_SELECTOR = "message-actions";
 // Measured on s7: a stuck error turn keeps aria-busy="true" and never reaches
 // finality, so without this bound the run would wait the whole recipe timeout.
 const ERROR_TURN_WAIT_MS = 45000;
+// Bounded wait after the user turn appears for its per-file uploaded-file
+// chips. g2-generating shows the uploaded-file node arrives with the user turn
+// (composer chips already gone), so this only covers render lag.
+const UPLOADED_CHIP_WAIT_MS = 10000;
 // Whole-answer equality error sentences (claude's one allowed text match:
 // structure cannot tell a structurally-final error turn from a good answer —
 // see fixture s8-three-failed-turns turn 0). Matched on the WHOLE trimmed
@@ -802,13 +806,17 @@ export function sendAcceptanceBaseline(root = document) {
     // Gemini's DOM concept is model-response turns. Expose both.
     assistant_count: responseRoots(root).length,
     response_count: responseRoots(root).length,
-    uploaded_count: uploadedFilesInLastUserTurn(root)
+    // The number of uploader-file-preview chips in the composer at baseline
+    // (the upload proof already passed, so this is the number of files sent).
+    attachment_count: root.querySelectorAll(ATTACHMENT_CHIP_SELECTOR).length
   };
 }
 
 export async function waitForSendAccepted(root, baseline = {}, options = {}) {
   const timeoutMs = options.timeoutMs ?? 120000;
-  const expectedUploads = Number(options.expected_uploads ?? baseline.expected_uploads ?? 0);
+  const expectedUploads = Number(baseline.attachment_count ?? 0);
+  const chipWaitMs = Number(options.uploadedChipWaitMs ?? UPLOADED_CHIP_WAIT_MS);
+  let turnSeenAtMs = 0;
   return waitFor(() => {
     const userCount = userTurnCount(root);
     const responseCount = responseRoots(root).length;
@@ -817,17 +825,25 @@ export async function waitForSendAccepted(root, baseline = {}, options = {}) {
       || responseCount > Number(baseline.response_count ?? 0)
       || generating;
     if (!newTurn) return null;
-    // Post-send upload proof (design pt5): when files were uploaded, the latest
-    // user-query must hold one [data-test-id="uploaded-file"] per uploaded file.
+    // Post-send upload proof (design pt5 / finding 13): when files were
+    // uploaded, the latest user-query must hold exactly that many
+    // [data-test-id="uploaded-file"]. The chip arrives with the user turn
+    // (g2-generating); allow a short bounded wait for render lag, then fail
+    // typed with a committed send.
     if (expectedUploads > 0) {
       const inTurn = uploadedFilesInLastUserTurn(root);
-      if (inTurn < expectedUploads) {
+      if (inTurn === expectedUploads) {
+        return { accepted: true, user_count: userCount, assistant_count: responseCount, response_count: responseCount };
+      }
+      if (!turnSeenAtMs) turnSeenAtMs = Date.now();
+      if (Date.now() - turnSeenAtMs >= chipWaitMs) {
         throw commandError(
-          "send_upload_unproven",
+          "attachment_missing_after_send",
           `Gemini user turn shows ${inTurn} uploaded-file chip(s), expected ${expectedUploads}; send not proven`,
           { phase: "send", side_effect_started: true, send_committed: true }
         );
       }
+      return null;
     }
     return { accepted: true, user_count: userCount, assistant_count: responseCount, response_count: responseCount };
   }, timeoutMs);
