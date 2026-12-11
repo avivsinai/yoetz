@@ -5300,7 +5300,14 @@ function makeSplitViewPickerFixture({
   pillByFamily = null,
   // Live 2026-12-11 Power row: no aria-valuetext, the status node sits in the
   // 9th ancestor scope of the slider and the row names it by aria-describedby.
-  describedByPowerRow = false
+  describedByPowerRow = false,
+  // yz-3wi state A (ChatGPT Enterprise fresh chat): the effort view shows only
+  // the header (data-effort-header="false", data-inline-model="true", model
+  // label "GPT-6.2") with NO Power row and NO [role=slider]; the advanced view
+  // container carries data-max-power-selection="false". The "Select model"
+  // toggle is present and the family list mounts inert, exactly like the real
+  // capture. Closed pill reads "GPT-6.2".
+  noEffortControl = false
 } = {}) {
   const levels = ["Instant", "Medium", "High", "Extra High", "Pro"];
   const sliderMin = 0;
@@ -5330,6 +5337,7 @@ function makeSplitViewPickerFixture({
 
   const pillFor = () => pillByFamily?.[currentFamily] ?? {};
   const pillLabel = () => {
+    if (noEffortControl) return "GPT-6.2";
     const generation = pillFor().generation ?? pillGeneration;
     const effort = pillFor().effort ?? labelFor(currentNow);
     return generation ? `${generation} ${effort}` : effort;
@@ -5430,10 +5438,25 @@ function makeSplitViewPickerFixture({
         }
         setFamilyViewActive(!familyViewActive);
       }
-    }, "6 Pro");
-    effortView = new FakeElement("div", splitViewPower
-      ? { "data-model-picker-view": "advanced", "data-effort-header": "true" }
-      : {}, "Select model Power").append(viewToggle, powerRow);
+    }, noEffortControl ? "GPT-6.2" : "6 Pro");
+    if (noEffortControl) {
+      // yz-3wi state A: the advanced effort view shows only the header
+      // (data-effort-header="false", data-inline-model="true", model label
+      // "GPT-6.2"). No Power row, no [role=slider]; the container carries
+      // data-max-power-selection="false".
+      const header = new FakeElement("div", {
+        "data-inline-model": "true",
+        "data-effort-header": "false"
+      }).append(new FakeElement("span", { "data-model-selection-label": "gpt-6-2" }, "GPT-6.2"));
+      effortView = new FakeElement("div", {
+        "data-model-picker-view": "advanced",
+        "data-max-power-selection": "false"
+      }, "Select model").append(viewToggle, header);
+    } else {
+      effortView = new FakeElement("div", splitViewPower
+        ? { "data-model-picker-view": "advanced", "data-effort-header": "true" }
+        : {}, "Select model Power").append(viewToggle, powerRow);
+    }
     familyView = new FakeElement("div", { inert: "", "aria-hidden": "true" });
     for (const radioLabel of families) {
       familyView.append(new FakeElement("div", {
@@ -5505,6 +5528,27 @@ function makeSplitViewPickerFixture({
     familyViewActive: () => familyViewActive
   };
 }
+
+// yz-3wi: ChatGPT Enterprise fresh chat, state A. Latest is checked but the
+// effort view holds no [role=slider], no Power row and no Pro tier row
+// (data-max-power-selection="false"), so Latest resolves to a model with no
+// effort choice and yoetz cannot select Pro. The driver makes no family-row
+// click and fails closed with effort_control_absent. On main the settled
+// capture reads shape slider with empty effort rows -> effort_control_not_found.
+// Clearer refusal, not a fix: Pro selection on this account state is not solved.
+test("yz-3wi: Enterprise fresh chat with no effort control fails closed with effort_control_absent", async () => {
+  const fixture = makeSplitViewPickerFixture({
+    noEffortControl: true,
+    families: ["Latest", "GPT-6.2", "GPT-6", "GPT-5.6 Luna"]
+  });
+
+  const result = await configureModelState(fixture.doc, FAST_PICKER);
+
+  assert.equal(result.status, "unavailable", JSON.stringify(result));
+  assert.equal(result.failure_reason, "effort_control_absent");
+  assert.equal(fixture.familyClicks(), 0, "no family-row click (no click-based recovery)");
+  assert.equal(fixture.pickerOpen(), false, "picker closed after the refusal");
+});
 
 test("yz-c1l: Composer mode surface group (aria-pressed buttons) verifies Chat", () => {
   const body = new FakeElement("body", {}, "Ask ChatGPT");

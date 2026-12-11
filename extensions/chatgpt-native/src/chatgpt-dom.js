@@ -1496,6 +1496,35 @@ async function revealFamily(root, r, options = {}) {
   return openFamilyPicker(root, mainMenu, r.nav.familyTrigger, options);
 }
 
+// yz-3wi: a ChatGPT Enterprise fresh chat can open with Latest CHECKED but no
+// effort control — no [role=slider], no Power row, no Pro tier row
+// (data-max-power-selection="false"). Latest resolves to a model with no
+// effort choice, so yoetz cannot select Pro. The driver must NOT click another
+// model row here; it fails closed with a clearer, actionable refusal.
+//
+// Positive signature (not merely "nothing found"): the effort view carries a
+// header with data-effort-header="false" and none with "true", there is no
+// [role=slider] in the surface, and the reader found no effort control/rows.
+// Only this state has that marker; if ChatGPT renames the attribute the code
+// falls back to the old effort_control_not_found, the safe direction. A hybrid
+// simple-view picker whose only slider is degenerate keeps that older refusal.
+// Pro selection on this account state is NOT solved; yz-3wi stays open.
+function isEnterpriseNoEffortControlState(r) {
+  if (r?.shape !== "slider") return false;
+  if (!familyIsLatest(r?.family?.label) || r?.family?.checkedCount !== 1) return false;
+  if (r?.effort?.disabled) return false;
+  if (r?.effort?.control) return false;
+  if ((r?.effort?.options ?? []).length > 0) return false;
+  if ((r?.effort?.items ?? []).length > 0) return false;
+  const surface = r?.surface;
+  if (!surface) return false;
+  if ((surface.querySelectorAll?.('[role="slider"]') ?? []).length > 0) return false;
+  const headers = Array.from(surface.querySelectorAll?.("[data-effort-header]") ?? []);
+  const hasFalseHeader = headers.some((node) => node.getAttribute?.("data-effort-header") === "false");
+  const hasTrueHeader = headers.some((node) => node.getAttribute?.("data-effort-header") === "true");
+  return hasFalseHeader && !hasTrueHeader;
+}
+
 async function selectLatestChatProModel(root, options = {}) {
   const base = {
     status: "unavailable",
@@ -1646,6 +1675,19 @@ async function selectLatestChatProModel(root, options = {}) {
       await closeModelPicker(root, modelButton);
       return selectionFailure(base, modelButton, r, availableFamilies, "Latest family menu selection could not be verified", "model_family_selection_unverified");
     }
+  }
+
+  // yz-3wi: Enterprise fresh chat with Latest checked but no effort control
+  // (state A). Fail closed with an actionable refusal; do NOT click any family
+  // row. Latest stays checked. Pro selection on this account state is not
+  // solved. This replaces effort_control_not_found for this state only.
+  if (isEnterpriseNoEffortControlState(r)) {
+    await closeModelPicker(root, modelButton);
+    return selectionFailure(
+      base, modelButton, r, availableFamilies,
+      "Latest resolves to a model with no effort control on this account, so yoetz cannot select Pro (it does not choose another model row); set a Pro model by hand in ChatGPT and run again, or use another account",
+      "effort_control_absent"
+    );
   }
 
   if (r.effort.disabled) {
