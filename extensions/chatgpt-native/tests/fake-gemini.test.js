@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+import {
+  configureModelState,
+  uploadFile,
+  insertPrompt,
+  clickSend,
+  sendAcceptanceBaseline,
+  waitForSendAccepted,
+  extractResponse,
+  isResponseGenerating,
+  confirmGenerationStopped
+} from "../src/gemini-dom.js";
+
+// A scripted Gemini page: jsdom document + click handlers that simulate the
+// Angular menu/upload/send behavior the driver depends on. Every driver
+// mutation is followed by a structural DOM change, so the driver's re-read is
+// exercised for real. Nothing here is a captured live state; the live captures
+// are the gemini-* fixtures exercised by gemini-readers.test.js.
+
+function makePickerPage({ initialThinking = "low" } = {}) {
+  const dom = new JSDOM(`<!DOCTYPE html><html><body>
+    <button data-test-id="bard-mode-menu-button" aria-expanded="false">Everyday help</button>
+    <div id="menu-host"></div>
+    <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" role="textbox"></div></rich-textarea>
+  </body></html>`, { url: "https://gemini.google.com/app" });
+  const doc = dom.window.document;
+  const trigger = doc.querySelector("[data-test-id='bard-mode-menu-button']");
+  const host = doc.getElementById("menu-host");
+
+  const state = { model: "everyday", thinking: initialThinking, open: false, thinkingOpen: false };
+
+  function renderMenu() {
+    host.innerHTML = "";
+    // The trigger chip reflects the selected model, as real Gemini does.
+    const chip = { everyday: "Everyday help", neon: "Deeper analysis 4 Neon" }[state.model] ?? state.model;
+    trigger.textContent = chip;
+    trigger.innerText = chip;
+    if (!state.open) { trigger.setAttribute("aria-expanded", "false"); return; }
+    trigger.setAttribute("aria-expanded", "true");
+    // Mode menu (gem-menu #1): model rows + the thinking-submenu trigger.
+    const modeMenu = doc.createElement("gem-menu");
+    modeMenu.id = "gem-mode-menu";
+    const models = [
+      { id: "a1", label: "Everyday help", sub: "4 Hydrogen", key: "everyday" },
+      { id: "b2", label: "Deeper analysis", sub: "4 Neon", key: "neon" }
+    ];
+    for (const m of models) {
+      const el = doc.createElement("gem-menu-item");
+      el.setAttribute("role", "menuitemradio");
+      el.setAttribute("data-mode-id", m.id);
+      el.setAttribute("aria-checked", String(state.model === m.key));
+      el.innerHTML = `<span class="label">${m.label}</span><div class="sublabel">${m.sub}</div>`;
+      el.addEventListener("click", () => { state.model = m.key; state.open = false; state.thinkingOpen = false; renderMenu(); });
+      modeMenu.appendChild(el);
+    }
+    // Thinking-level submenu trigger (aria-haspopup), as in capture s2.
+    const trig = doc.createElement("gem-menu-item");
+    trig.setAttribute("role", "menuitem");
+    trig.setAttribute("aria-haspopup", "true");
+    trig.setAttribute("aria-expanded", String(state.thinkingOpen));
+    trig.innerHTML = `<span class="label">Thinking level</span>`;
+    trig.addEventListener("click", () => { state.thinkingOpen = true; renderMenu(); });
+    modeMenu.appendChild(trig);
+    host.appendChild(modeMenu);
+    // Thinking submenu (gem-menu #2): exactly 3 thinking rows, no model rows.
+    // Real Gemini keeps these readable in the DOM while the menu is open
+    // (capture s2 shows Low checked), so the post-select re-read can prove High.
+    const subMenu = doc.createElement("gem-menu");
+    for (const lvl of ["low", "medium", "high"]) {
+      const t = doc.createElement("gem-menu-item");
+      t.setAttribute("role", "menuitemradio");
+      t.setAttribute("aria-checked", String(state.thinking === lvl));
+      t.innerHTML = `<span class="label">${lvl[0].toUpperCase() + lvl.slice(1)}</span>`;
+      t.addEventListener("click", () => { state.thinking = lvl; state.open = false; state.thinkingOpen = false; renderMenu(); });
+      subMenu.appendChild(t);
+    }
+    host.appendChild(subMenu);
+  }
+  trigger.addEventListener("click", () => { state.open = !state.open; renderMenu(); });
+  // Escape closes.
+  doc.addEventListener("keydown", (e) => { if (e.key === "Escape") { state.open = false; state.thinkingOpen = false; renderMenu(); } });
+  renderMenu();
+  return { dom, doc, state, trigger };
+}
+
+test("configureModelState selects Neon and switches thinking Low -> High", async () => {
+  const { doc, state } = makePickerPage({ initialThinking: "low" });
+  const result = await configureModelState(doc, { model_selection_timeout_ms: 2000 });
+  assert.equal(state.model, "neon", "Neon model selected");
+  assert.equal(state.thinking, "high", "thinking switched Low -> High");
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.requested_model, "neon-high");
+  assert.equal(result.model_used, "Neon High");
+  assert.equal(result.neonVerified, true);
+  assert.equal(result.highVerified, true);
+  assert.equal(result.menuClosed, true);
+});
+
+test("configureModelState is acceptable when Neon High is already selected", async () => {
+  const page = makePickerPage({ initialThinking: "high" });
+  page.state.model = "neon";
+  const result = await configureModelState(page.doc, { model_selection_timeout_ms: 2000 });
+  assert.equal(page.state.thinking, "high");
+  assert.equal(result.status, "selected", JSON.stringify(result));
+});
+
+function makeUploadPage() {
+  const dom = new JSDOM(`<!DOCTYPE html><html><body>
+    <div data-test-id="uploader-images-files-button-advanced"><input type="file" accept="*/*"></div>
+    <div id="chip-host"></div>
+    <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" role="textbox"></div></rich-textarea>
+    <div data-test-id="send-button-container"><button aria-label="Send message"></button></div>
+  </body></html>`, { url: "https://gemini.google.com/app" });
+  const doc = dom.window.document;
+  const input = doc.querySelector("input[type='file']");
+  const chipHost = doc.getElementById("chip-host");
+  // jsdom's HTMLInputElement validates `files` as a real FileList and there is
+  // no jsdom DataTransfer. Redefine `files` as a plain writable own-property so
+  // the driver's `input.files = transfer.files` assignment works under jsdom;
+  // the change event below still drives the chip.
+  Object.defineProperty(input, "files", { writable: true, configurable: true, value: null });
+  // On change: show a chip with a spinner, then (on next microtask tick the
+  // test controls) remove the spinner to simulate upload completion.
+  let complete = false;
+  input.addEventListener("change", () => {
+    chipHost.innerHTML = `<uploader-file-preview>${complete ? "yoetz-capture-test" : "<mat-spinner></mat-spinner>"}</uploader-file-preview>`;
+  });
+  return {
+    doc,
+    finishUpload() {
+      complete = true;
+      chipHost.innerHTML = `<uploader-file-preview>yoetz-capture-test</uploader-file-preview>`;
+    }
+  };
+}
+
+test("uploadFile waits for the chip spinner to clear before resolving", async () => {
+  const page = makeUploadPage();
+  // jsdom has no DataTransfer constructor for files; stub it.
+  globalThis.DataTransfer = class { constructor() { const self=this; this.files=[]; this.items={ add(f){ self.files.push(f); } }; } };
+  const file = new (class { constructor() { this.name = "yoetz-capture-test.md"; } })();
+  const pending = uploadFile(page.doc, file, { timeoutMs: 2000, stallTimeoutMs: 3000 });
+  // Chip should appear with a spinner; finish after a tick.
+  await new Promise((r) => setTimeout(r, 50));
+  page.finishUpload();
+  const result = await pending;
+  assert.equal(result, true);
+});
+
+test("uploadFile fails typed when the chip never proves attached", async () => {
+  const page = makeUploadPage();
+  globalThis.DataTransfer = class { constructor() { const self=this; this.files=[]; this.items={ add(f){ self.files.push(f); } }; } };
+  const file = new (class { constructor() { this.name = "x.md"; } })();
+  await assert.rejects(
+    uploadFile(page.doc, file, { timeoutMs: 200, stallTimeoutMs: 300 }),
+    (error) => error?.code === "attachment_stalled"
+  );
+});
+
+function makeConversationPage() {
+  const dom = new JSDOM(`<!DOCTYPE html><html><body>
+    <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" role="textbox"></div></rich-textarea>
+    <div data-test-id="send-button-container"><button aria-label="Send message"></button></div>
+    <div id="turns"></div>
+  </body></html>`, { url: "https://gemini.google.com/app" });
+  const doc = dom.window.document;
+  const editor = doc.querySelector(".ql-editor");
+  // execCommand stub writes the text into the editor (Quill behavior).
+  doc.execCommand = (_cmd, _ui, value) => {
+    editor.textContent = value;
+    editor.innerText = value;
+    editor.classList.remove("ql-blank");
+    return true;
+  };
+  doc.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+  doc.createRange = () => ({ selectNodeContents() {} });
+  const turns = doc.getElementById("turns");
+  const sendBtn = doc.querySelector("button[aria-label='Send message']");
+  sendBtn.addEventListener("click", () => {
+    // Simulate the user turn + a generating response with a Stop control.
+    turns.innerHTML = `
+      <user-query>prompt</user-query>
+      <model-response>
+        <message-content><div class="markdown" aria-busy="true"><p>partial</p></div></message-content>
+        <div class="response-footer"></div>
+      </model-response>`;
+    const stop = doc.createElement("button");
+    stop.setAttribute("aria-label", "Stop response");
+    stop.id = "stop-btn";
+    doc.body.appendChild(stop);
+  });
+  return {
+    dom,
+    doc,
+    settle() {
+      // Response completes: busy=false, footer complete, Stop removed.
+      const md = doc.querySelector(".markdown");
+      md.setAttribute("aria-busy", "false");
+      md.innerHTML = "<p>The answer is 5.</p>";
+      doc.querySelector(".response-footer").setAttribute("class", "response-footer complete");
+      const mr = doc.querySelector("model-response");
+      if (!mr.querySelector("message-actions")) {
+        const actions = doc.createElement("message-actions");
+        mr.appendChild(actions);
+      }
+      doc.getElementById("stop-btn")?.remove();
+    }
+  };
+}
+
+test("send + extract: generating is not final, settled is final with the answer", async () => {
+  const page = makeConversationPage();
+  await insertPrompt(page.doc, "What is 2+3?");
+  const baseline = sendAcceptanceBaseline(page.doc);
+  await clickSend(page.doc, { timeoutMs: 2000 });
+  // Generating: a response is present and Stop is shown.
+  assert.equal(isResponseGenerating(page.doc), true);
+  const accepted = await waitForSendAccepted(page.doc, baseline, { timeoutMs: 2000 });
+  assert.equal(accepted.accepted, true);
+  const midExtraction = extractResponse(page.doc);
+  assert.equal(midExtraction.final, false, "generating response is not final");
+  // Settle and re-extract.
+  page.settle();
+  assert.equal(isResponseGenerating(page.doc), false);
+  const finalExtraction = extractResponse(page.doc);
+  assert.equal(finalExtraction.final, true, "settled response is final");
+  assert.match(finalExtraction.text, /answer is 5/);
+});
+
+test("confirmGenerationStopped reports idle once Stop is gone", async () => {
+  const page = makeConversationPage();
+  await insertPrompt(page.doc, "hi");
+  await clickSend(page.doc, { timeoutMs: 2000 });
+  assert.equal(isResponseGenerating(page.doc), true);
+  // Stop click handler: simulate Gemini halting generation.
+  const stop = page.doc.getElementById("stop-btn");
+  stop.addEventListener("click", () => page.settle());
+  const result = await confirmGenerationStopped(page.doc, { timeoutMs: 2000 });
+  assert.equal(result.stopped, true);
+  assert.equal(result.confirmed_idle, true);
+});

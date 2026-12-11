@@ -2,7 +2,8 @@ const activeJobs = new Map();
 const siteAdapterPromises = new Map();
 const siteAdapterModules = Object.freeze({
   chatgpt: "src/sites/chatgpt.js",
-  claude: "src/sites/claude.js"
+  claude: "src/sites/claude.js",
+  gemini: "src/sites/gemini.js"
 });
 // This literal is stamped by the release script. A content script already injected into an open
 // tab keeps its old source after an extension reload, so the live manifest version alone is not a
