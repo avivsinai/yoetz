@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
-- ChatGPT recipe: a ChatGPT Enterprise fresh chat that opens with Latest checked but no effort control (no slider, no Power row, no Pro tier row) now fails closed with the new typed reason `effort_control_absent` and an actionable message ("open the ChatGPT model picker and choose Pro once, or use another account") instead of the unclear `effort_control_not_found` / `model_picker_shape_unsupported`. The driver makes no family-row click and leaves Latest checked. This is a clearer refusal, not a fix: Pro selection on this account state is not solved.
+- ChatGPT recipe: a ChatGPT Enterprise fresh chat that opens with Latest checked but no effort control (no `[role="slider"]`, no Power row, no Pro tier row, `data-max-power-selection="false"`, header `data-effort-header="false"`) now fails closed with the new typed reason `effort_control_absent` and an actionable message ("set a Pro model by hand in ChatGPT and run again, or use another account"). The driver makes no family-row click and leaves Latest checked. This replaces `effort_control_not_found` for this state only. The live run `b923d6` actually failed earlier, at the first shape check with no surface read (`model_picker_shape_unsupported`); this change does not touch that path and the live reason is unexplained. This is a clearer refusal, not a fix: Pro selection on this account state is not solved.
 
 ## [0.5.108] - 2026-12-11
 ### Fixed

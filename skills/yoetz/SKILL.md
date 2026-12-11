@@ -234,6 +234,6 @@ For web-only models, `yoetz browser recipe --recipe chatgpt|claude --bundle
   tell the user; do not retry in a loop.
 - `effort_control_absent` means Latest resolves to a model with no effort
   control on this account (a ChatGPT Enterprise fresh chat with no slider, no
-  Power row and no Pro tier row), so Pro cannot be selected from the picker:
-  tell the user to open the ChatGPT model picker and choose Pro once, or use
-  another account; do not retry in a loop.
+  Power row and no Pro tier row), so yoetz cannot select Pro and does not
+  choose another model row: tell the user to set a Pro model by hand in
+  ChatGPT and run again, or use another account; do not retry in a loop.

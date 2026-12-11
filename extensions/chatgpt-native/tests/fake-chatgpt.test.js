@@ -5300,7 +5300,14 @@ function makeSplitViewPickerFixture({
   pillByFamily = null,
   // Live 2026-12-11 Power row: no aria-valuetext, the status node sits in the
   // 9th ancestor scope of the slider and the row names it by aria-describedby.
-  describedByPowerRow = false
+  describedByPowerRow = false,
+  // yz-3wi state A (ChatGPT Enterprise fresh chat): the effort view shows only
+  // the header (data-effort-header="false", data-inline-model="true", model
+  // label "GPT-6.2") with NO Power row and NO [role=slider]; the advanced view
+  // container carries data-max-power-selection="false". The "Select model"
+  // toggle is present and the family list mounts inert, exactly like the real
+  // capture. Closed pill reads "GPT-6.2".
+  noEffortControl = false
 } = {}) {
   const levels = ["Instant", "Medium", "High", "Extra High", "Pro"];
   const sliderMin = 0;
@@ -5330,6 +5337,7 @@ function makeSplitViewPickerFixture({
 
   const pillFor = () => pillByFamily?.[currentFamily] ?? {};
   const pillLabel = () => {
+    if (noEffortControl) return "GPT-6.2";
     const generation = pillFor().generation ?? pillGeneration;
     const effort = pillFor().effort ?? labelFor(currentNow);
     return generation ? `${generation} ${effort}` : effort;
@@ -5430,10 +5438,25 @@ function makeSplitViewPickerFixture({
         }
         setFamilyViewActive(!familyViewActive);
       }
-    }, "6 Pro");
-    effortView = new FakeElement("div", splitViewPower
-      ? { "data-model-picker-view": "advanced", "data-effort-header": "true" }
-      : {}, "Select model Power").append(viewToggle, powerRow);
+    }, noEffortControl ? "GPT-6.2" : "6 Pro");
+    if (noEffortControl) {
+      // yz-3wi state A: the advanced effort view shows only the header
+      // (data-effort-header="false", data-inline-model="true", model label
+      // "GPT-6.2"). No Power row, no [role=slider]; the container carries
+      // data-max-power-selection="false".
+      const header = new FakeElement("div", {
+        "data-inline-model": "true",
+        "data-effort-header": "false"
+      }).append(new FakeElement("span", { "data-model-selection-label": "gpt-6-2" }, "GPT-6.2"));
+      effortView = new FakeElement("div", {
+        "data-model-picker-view": "advanced",
+        "data-max-power-selection": "false"
+      }, "Select model").append(viewToggle, header);
+    } else {
+      effortView = new FakeElement("div", splitViewPower
+        ? { "data-model-picker-view": "advanced", "data-effort-header": "true" }
+        : {}, "Select model Power").append(viewToggle, powerRow);
+    }
     familyView = new FakeElement("div", { inert: "", "aria-hidden": "true" });
     for (const radioLabel of families) {
       familyView.append(new FakeElement("div", {
@@ -5506,104 +5529,20 @@ function makeSplitViewPickerFixture({
   };
 }
 
-// yz-3wi: ChatGPT Enterprise fresh chat, state A. The picker opens into the
-// family view with Latest checked and rows Latest / GPT-6.2 / GPT-6 /
-// GPT-5.6 Luna, but the effort view has NO [role=slider], no Power row and no
-// Pro tier row: the workspace's max-power-selection is not yet remembered, so
-// Latest resolves to a model with no effort choice and Pro is unreachable.
-// claude's manual look disproved any click-based recovery, so this fixture
-// stays in state A and counts family-row clicks (the driver must make none).
-function makeEnterpriseNoEffortPickerFixture() {
-  const families = ["Latest", "GPT-6.2", "GPT-6", "GPT-5.6 Luna"];
-  let menu = null;
-  let familyClickCount = 0;
-  const composer = new FakeElement("div", {
-    contenteditable: "true",
-    role: "textbox",
-    "aria-label": "Ask ChatGPT",
-    class: "ProseMirror"
-  });
-  const form = new FakeElement("form", { "data-testid": "composer" }, "").append(composer);
-  const body = new FakeElement("body", {}, "Ask ChatGPT").append(form);
-  appendChatSurfaceModeGroup(body, { surface: "chat" });
-
-  const slugSpan = new FakeElement("span", {}, "");
-  const closeMenu = () => {
-    if (menu) {
-      body.children = body.children.filter((child) => child !== menu);
-      menu.parentElement = null;
-      menu = null;
-    }
-    pill.setAttribute("aria-expanded", "false");
-    pill.setAttribute("data-state", "closed");
-    // Latest stays checked; the closed pill reads the unresolved model.
-    pill.innerText = "GPT-6.2";
-    pill.textContent = "GPT-6.2";
-  };
-  const openMenu = () => {
-    if (menu) closeMenu();
-    const familyView = new FakeElement("div", { "data-model-picker-list": "true" });
-    for (const label of families) {
-      familyView.append(new FakeElement("div", {
-        role: "menuitemradio",
-        "aria-checked": String(label === "Latest"),
-        // Clicking a row is the forbidden recovery; count it so the test can
-        // assert the driver never tries. State A is not escapable here.
-        onClick: () => {
-          familyClickCount += 1;
-        }
-      }, label));
-    }
-    // Effort view: header present but no slider, no Power row, no Pro row.
-    const effortView = new FakeElement("div", {
-      "data-model-picker-view": "advanced",
-      "data-effort-header": "false",
-      "data-max-power-selection": "false"
-    });
-    menu = new FakeElement("div", {
-      id: "enterprise-menu",
-      role: "menu",
-      "data-state": "open"
-    }).append(familyView, effortView);
-    body.append(menu);
-    pill.setAttribute("aria-expanded", "true");
-    pill.setAttribute("data-state", "open");
-  };
-  const pill = new FakeElement("button", {
-    "aria-label": "Select ChatGPT model",
-    "aria-haspopup": "menu",
-    "aria-expanded": "false",
-    "data-state": "closed",
-    "aria-controls": "enterprise-menu",
-    "data-codex-intelligence-trigger": "true",
-    onPointerDown: () => openMenu(),
-    onKeyDown: (event) => {
-      if (event.key === "Escape") closeMenu();
-    }
-  }, "GPT-6.2");
-  pill.append(slugSpan);
-  form.append(pill);
-  const doc = new FakeDocument(body);
-
-  return {
-    doc,
-    pill,
-    familyClicks: () => familyClickCount,
-    pickerOpen: () => Boolean(menu)
-  };
-}
-
-// yz-3wi: on main the live first read had shape null ->
-// model_picker_shape_unsupported; the settled capture reads shape slider /
-// effort.kind rows with empty options and falls into the rows branch ->
-// effort_control_not_found. Both are the wrong, unclear refusal. The driver
-// must instead fail closed with effort_control_absent and make NO family-row
-// click. This is a clearer refusal, not a fix: Pro selection on this account
-// state is not solved.
+// yz-3wi: ChatGPT Enterprise fresh chat, state A. Latest is checked but the
+// effort view holds no [role=slider], no Power row and no Pro tier row
+// (data-max-power-selection="false"), so Latest resolves to a model with no
+// effort choice and yoetz cannot select Pro. The driver makes no family-row
+// click and fails closed with effort_control_absent. On main the settled
+// capture reads shape slider with empty effort rows -> effort_control_not_found.
+// Clearer refusal, not a fix: Pro selection on this account state is not solved.
 test("yz-3wi: Enterprise fresh chat with no effort control fails closed with effort_control_absent", async () => {
-  const fixture = makeEnterpriseNoEffortPickerFixture();
+  const fixture = makeSplitViewPickerFixture({
+    noEffortControl: true,
+    families: ["Latest", "GPT-6.2", "GPT-6", "GPT-5.6 Luna"]
+  });
 
-  const result = await configureModelState(fixture.doc, { pickerTimeoutMs: 200, picker_settle_ms: 5, intervalMs: 25 });
+  const result = await configureModelState(fixture.doc, FAST_PICKER);
 
   assert.equal(result.status, "unavailable", JSON.stringify(result));
   assert.equal(result.failure_reason, "effort_control_absent");
