@@ -762,6 +762,7 @@ test("service worker fails a Gemini job typed when the adapter reports a termina
                   is_generating: true,
                   error_turn: true,
                   response_count: 1,
+                  assistant_count: 1,
                   turn_index: 0,
                   final: false,
                   conversation_id: conversationId
@@ -807,6 +808,156 @@ test("service worker fails a Gemini job typed when the adapter reports a termina
     );
     assert.equal(error.payload.code, "assistant_error_turn", JSON.stringify(error.payload));
     assert.equal(error.payload.side_effect_started, true);
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
+test("service worker does not fail a Gemini follow-up on the pre-send old error answer", async () => {
+  const originalChrome = globalThis.chrome;
+  const port = makePort();
+  let sent = false;
+  let postSendReads = 0;
+  const conversationId = "b2c3d4e5f6071829";
+
+  globalThis.chrome = chromeStub({
+    port,
+    tabs: {
+      create: async () => ({ id: 92 }),
+      get: async (id) => ({ id, status: "complete", url: `https://gemini.google.com/app/${conversationId}?_yoetz=run_job_gemini_followup` }),
+      sendMessage: async (_id, message) => {
+        switch (message.type) {
+          case "yoetz_probe":
+            return { ok: true, payload: { recipe: "gemini", url: `https://gemini.google.com/app/${conversationId}` } };
+          case "yoetz_prepare_job":
+            return { ok: true, payload: { manual_handoff: null } };
+          case "yoetz_configure_model":
+            return {
+              ok: true,
+              payload: {
+                status: "selected",
+                requested_model: "neon-high",
+                model_proof_kind: null,
+                neonVerified: true,
+                highVerified: true,
+                menuClosed: true,
+                model_used: "Neon High"
+              }
+            };
+          case "yoetz_upload_file":
+            return { ok: true, payload: { filename: message.file.filename, size: 4 } };
+          case "yoetz_send_prompt":
+            sent = true;
+            return {
+              ok: true,
+              payload: {
+                sent: true,
+                conversation_id: conversationId,
+                submitted_user_count: 2,
+                submitted_assistant_count: 1
+              }
+            };
+          case "yoetz_extract_response": {
+            // Pre-send baseline: the conversation already holds ONE answer.
+            if (message.blocking_context === "pre_send_baseline") {
+              return {
+                ok: true,
+                payload: {
+                  method: "response_dom",
+                  text: "I encountered an error doing what you asked. Could you try again?",
+                  is_generating: false,
+                  error_answer: true,
+                  response_count: 1,
+                  assistant_count: 1,
+                  turn_index: 0,
+                  final: true,
+                  conversation_id: conversationId
+                }
+              };
+            }
+            if (!sent) {
+              return { ok: true, payload: { method: "none", text: "", is_generating: false, response_count: 0, assistant_count: 0, turn_index: -1 } };
+            }
+            postSendReads += 1;
+            // First post-send reads still see the OLD error answer (the new
+            // response has not mounted): assistant_count stays at the baseline
+            // of 1, so postSend is false and rule (b) must NOT fire.
+            if (postSendReads < 3) {
+              return {
+                ok: true,
+                payload: {
+                  method: "response_dom",
+                  text: "I encountered an error doing what you asked. Could you try again?",
+                  is_generating: false,
+                  error_answer: true,
+                  response_count: 1,
+                  assistant_count: 1,
+                  turn_index: 0,
+                  final: true,
+                  conversation_id: conversationId
+                }
+              };
+            }
+            // The new answer mounts: assistant_count exceeds the baseline.
+            return {
+              ok: true,
+              payload: {
+                method: "response_dom",
+                text: "Here is the new answer.",
+                is_generating: false,
+                error_answer: false,
+                response_count: 2,
+                assistant_count: 2,
+                turn_index: 1,
+                final: true,
+                conversation_id: conversationId
+              }
+            };
+          }
+          default:
+            throw new Error(`unexpected tab message ${message.type}`);
+        }
+      },
+      group: async () => 1
+    }
+  });
+
+  try {
+    await import(`../src/service-worker.js?gemini_followup=${Date.now()}`);
+    await eventually(() => port.messages.some((message) => message.type === "hello"));
+    port.messages.length = 0;
+
+    port.emit(envelope("job_start", "job_gemini_followup", {
+      recipe: "gemini",
+      prompt: "review",
+      conversation: conversationId,
+      wait_interval_ms: 300,
+      wait_timeout_ms: 8000
+    }));
+    await eventually(() => port.messages.some((message) =>
+      message.job_id === "job_gemini_followup"
+      && (message.type === "job_error" || message.payload?.phase === "ready_for_file")
+    ));
+    port.emit(envelope("job_file_chunk", "job_gemini_followup", {
+      sequence: 0,
+      total_chunks: 1,
+      total_bytes: 4,
+      filename: "bundle.md",
+      mime_type: "text/markdown",
+      bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
+    }));
+    // The job must COMPLETE on the new answer, never failing on the old error.
+    await eventually(() => port.messages.some((message) =>
+      (message.type === "job_complete" || message.type === "job_error") && message.job_id === "job_gemini_followup"
+    ));
+    const prematureError = port.messages.find((message) =>
+      message.type === "job_error" && message.job_id === "job_gemini_followup"
+    );
+    assert.equal(prematureError, undefined, JSON.stringify(prematureError?.payload));
+    const complete = port.messages.find((message) =>
+      message.type === "job_complete" && message.job_id === "job_gemini_followup"
+    );
+    assert.equal(complete.payload.response, "Here is the new answer.");
   } finally {
     globalThis.chrome = originalChrome;
   }
