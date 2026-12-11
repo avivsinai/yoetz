@@ -131,7 +131,7 @@ test("service worker routes reconnect and multiplexes two native jobs", async ()
     assert.equal(port.messages[0].payload.profile_email, "work@example.com");
     assert.equal(port.messages[0].payload.profile_id, "gaia-work");
     assert.match(port.messages[0].payload.extension_instance_id, /^ext_/);
-    assert.deepEqual(port.messages[0].payload.recipes, ["chatgpt", "claude"]);
+    assert.deepEqual(port.messages[0].payload.recipes, ["chatgpt", "claude", "gemini"]);
     assert.deepEqual(port.messages[0].payload.capabilities, [
       "terminal_ack",
       "native_job_commands_v1",
@@ -653,7 +653,7 @@ test("service worker runs a Claude job through its adapter and probes the select
     await eventually(() => port.messages.some((message) => message.type === "hello"));
     assert.deepEqual(
       port.messages.find((message) => message.type === "hello")?.payload.recipes,
-      ["chatgpt", "claude"]
+      ["chatgpt", "claude", "gemini"]
     );
     port.messages.length = 0;
 
@@ -701,6 +701,112 @@ test("service worker runs a Claude job through its adapter and probes the select
       titles: ["Release plan"]
     }]);
     assert.equal(postSendExtractCount, 3);
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
+test("service worker fails a Gemini job typed when the adapter reports a terminal error turn", async () => {
+  const originalChrome = globalThis.chrome;
+  const port = makePort();
+  let sent = false;
+  const conversationId = "a1b2c3d4e5f60708";
+
+  globalThis.chrome = chromeStub({
+    port,
+    tabs: {
+      create: async () => ({ id: 91 }),
+      get: async (id) => ({ id, status: "complete", url: "https://gemini.google.com/app?_yoetz=run_job_gemini_error" }),
+      sendMessage: async (_id, message) => {
+        switch (message.type) {
+          case "yoetz_probe":
+            return { ok: true, payload: { recipe: "gemini", url: "https://gemini.google.com/app" } };
+          case "yoetz_prepare_job":
+            return { ok: true, payload: { manual_handoff: null } };
+          case "yoetz_configure_model":
+            return {
+              ok: true,
+              payload: {
+                status: "selected",
+                requested_model: "neon-high",
+                model_proof_kind: null,
+                neonVerified: true,
+                highVerified: true,
+                menuClosed: true,
+                model_used: "Neon High"
+              }
+            };
+          case "yoetz_upload_file":
+            return { ok: true, payload: { filename: message.file.filename, size: 4 } };
+          case "yoetz_send_prompt":
+            sent = true;
+            return {
+              ok: true,
+              payload: {
+                sent: true,
+                conversation_id: conversationId,
+                submitted_user_count: 1,
+                submitted_assistant_count: 0
+              }
+            };
+          case "yoetz_extract_response":
+            // Error rule (a): a stuck error turn reads is_generating true with
+            // error_turn set; the adapter's terminalExtractionFailure must fail
+            // the job typed before the is_generating branch spins to timeout.
+            return {
+              ok: true,
+              payload: sent
+                ? {
+                  method: "response_dom",
+                  text: "partial",
+                  is_generating: true,
+                  error_turn: true,
+                  response_count: 1,
+                  turn_index: 0,
+                  final: false,
+                  conversation_id: conversationId
+                }
+                : { method: "none", text: "", is_generating: false, response_count: 0, turn_index: -1 }
+            };
+          default:
+            throw new Error(`unexpected tab message ${message.type}`);
+        }
+      },
+      group: async () => 1
+    }
+  });
+
+  try {
+    await import(`../src/service-worker.js?gemini_error=${Date.now()}`);
+    await eventually(() => port.messages.some((message) => message.type === "hello"));
+    port.messages.length = 0;
+
+    port.emit(envelope("job_start", "job_gemini_error", {
+      recipe: "gemini",
+      prompt: "review",
+      wait_interval_ms: 500,
+      wait_timeout_ms: 8000
+    }));
+    await eventually(() => port.messages.some((message) =>
+      message.job_id === "job_gemini_error"
+      && (message.type === "job_error" || message.payload?.phase === "ready_for_file")
+    ));
+    port.emit(envelope("job_file_chunk", "job_gemini_error", {
+      sequence: 0,
+      total_chunks: 1,
+      total_bytes: 4,
+      filename: "bundle.md",
+      mime_type: "text/markdown",
+      bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
+    }));
+    await eventually(() => port.messages.some((message) =>
+      message.type === "job_error" && message.job_id === "job_gemini_error"
+    ));
+    const error = port.messages.find((message) =>
+      message.type === "job_error" && message.job_id === "job_gemini_error"
+    );
+    assert.equal(error.payload.code, "assistant_error_turn", JSON.stringify(error.payload));
+    assert.equal(error.payload.side_effect_started, true);
   } finally {
     globalThis.chrome = originalChrome;
   }
@@ -2772,7 +2878,7 @@ test("service worker hello falls back with instance id when profile identity fai
     assert.match(hello.payload.extension_instance_id, /^ext_/);
     assert.equal(hello.payload.profile_email, null);
     assert.equal(hello.payload.profile_id, null);
-    assert.deepEqual(hello.payload.recipes, ["chatgpt", "claude"]);
+    assert.deepEqual(hello.payload.recipes, ["chatgpt", "claude", "gemini"]);
     assert.deepEqual(hello.payload.capabilities, [
       "terminal_ack",
       "native_job_commands_v1",
@@ -9069,7 +9175,7 @@ test("service worker hello advertises the terminal_ack capability", async () => 
     await eventually(() => port.messages.some((message) => message.type === "hello"));
     const hello = port.messages.find((message) => message.type === "hello");
     assert.ok(hello.payload.capabilities.includes("terminal_ack"));
-    assert.deepEqual(hello.payload.recipes, ["chatgpt", "claude"]);
+    assert.deepEqual(hello.payload.recipes, ["chatgpt", "claude", "gemini"]);
   } finally {
     globalThis.chrome = originalChrome;
   }

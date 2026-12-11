@@ -4800,6 +4800,21 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
       lastResponseProgressGenerating = responseProgressState.generating;
       lastResponseProgressInterimTurn = responseProgressState.interimAssistantTurn;
     }
+    // Adapter-declared terminal extraction failure (Gemini error rules (a) and
+    // (b)). Checked once per poll BEFORE the is_generating branch: a stuck
+    // error turn reads aria-busy "true", so is_generating is true and would
+    // otherwise spin until the whole recipe timeout. Other adapters do not
+    // define terminalExtractionFailure.
+    if (typeof completion.terminalExtractionFailure === "function") {
+      const terminal = completion.terminalExtractionFailure(extraction);
+      if (terminal) {
+        await failJob(job, terminal.code, terminal.message, {
+          phase: "response",
+          side_effect_started: true
+        });
+        return null;
+      }
+    }
     const extractionIdle = !extraction?.is_generating;
     const backendApiPending = Boolean(extraction?.backend_api_pending);
     const scopedDomExtractionCandidate = Boolean(

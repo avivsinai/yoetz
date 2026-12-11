@@ -122,6 +122,24 @@ export const geminiSiteAdapter = Object.freeze({
     finalAffordanceRequiresStableIdle: true,
     emptyResponseWarning: "empty Gemini response extracted",
     extractionWarnings: () => [],
+    // Error rules (a) and (b): a stuck error turn (no Stop, not final for
+    // ERROR_TURN_WAIT_MS) or a structurally-final answer that exactly equals a
+    // captured Gemini error sentence fails the job typed instead of completing.
+    terminalExtractionFailure(extraction) {
+      if (extraction?.error_turn) {
+        return {
+          code: "assistant_error_turn",
+          message: "Gemini stopped responding mid-turn (no Stop control and the turn never completed). Do not rerun automatically; inspect the owned tab first."
+        };
+      }
+      if (extraction?.error_answer) {
+        return {
+          code: "assistant_error_turn",
+          message: `Gemini returned an error message instead of an answer: ${String(extraction?.text ?? "").slice(0, 200)}`
+        };
+      }
+      return null;
+    },
     isFreshBackendApiExtraction: () => false,
     hasFinalAssistantAffordance,
     hasStableIdleUnscopedCopyAffordance: () => false,

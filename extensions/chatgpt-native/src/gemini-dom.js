@@ -59,6 +59,12 @@ const ERROR_TURN_WAIT_MS = 45000;
 // chips. g2-generating shows the uploaded-file node arrives with the user turn
 // (composer chips already gone), so this only covers render lag.
 const UPLOADED_CHIP_WAIT_MS = 10000;
+
+// Error rule (a): a no-Stop, not-final response turn is an error once that
+// state has held for ERROR_TURN_WAIT_MS. The clock lives here, keyed by the
+// latest model-response element; it clears whenever Stop is present or the turn
+// is final. A content-script reload restarts the clock (acceptable).
+const errorTurnClock = new WeakMap();
 // Whole-answer equality error sentences (claude's one allowed text match:
 // structure cannot tell a structurally-final error turn from a good answer —
 // see fixture s8-three-failed-turns turn 0). Matched on the WHOLE trimmed
@@ -928,7 +934,7 @@ export function isErrorAnswer(text) {
   return ERROR_ANSWER_SENTENCES.has(String(text ?? "").trim());
 }
 
-export function extractResponse(root = document) {
+export function extractResponse(root = document, options = {}) {
   const responses = responseRoots(root);
   const last = responses.at(-1) ?? null;
   const finality = readResponseFinality(root);
@@ -936,6 +942,25 @@ export function extractResponse(root = document) {
   const isGenerating = isResponseGenerating(root);
   const responseIdentity = last ? responseIdentityFor(last) : null;
   const errorAnswer = finality.final && isErrorAnswer(text);
+  // Error rule (a): track how long the latest turn has been stuck (response
+  // present, no Stop control, not final). Stop present or a final turn clears
+  // the clock for that element.
+  const nowMs = Number(options.nowMs ?? Date.now());
+  const errorTurnWaitMs = Number(options.errorTurnWaitMs ?? ERROR_TURN_WAIT_MS);
+  let errorTurn = false;
+  if (last) {
+    const stuck = !finality.stop_present && !finality.final;
+    if (!stuck) {
+      errorTurnClock.delete(last);
+    } else {
+      const since = errorTurnClock.get(last);
+      if (since == null) {
+        errorTurnClock.set(last, nowMs);
+      } else if (nowMs - since >= errorTurnWaitMs) {
+        errorTurn = true;
+      }
+    }
+  }
   const diagnostics = {
     counts: {
       response_turns: responses.length,
@@ -944,7 +969,8 @@ export function extractResponse(root = document) {
       uploaded_files_in_last_turn: uploadedFilesInLastUserTurn(root)
     },
     finality,
-    error_answer: errorAnswer
+    error_answer: errorAnswer,
+    error_turn: errorTurn
   };
   if (!last || !text) {
     return {
@@ -955,6 +981,7 @@ export function extractResponse(root = document) {
       response_identity: responseIdentity,
       turn_index: responses.length - 1,
       final: false,
+      error_turn: errorTurn,
       diagnostics
     };
   }
@@ -965,8 +992,9 @@ export function extractResponse(root = document) {
     response_count: responses.length,
     response_identity: responseIdentity,
     turn_index: responses.length - 1,
-    final: finality.final && !errorAnswer,
+    final: finality.final && !errorAnswer && !errorTurn,
     error_answer: errorAnswer,
+    error_turn: errorTurn,
     diagnostics
   };
 }
