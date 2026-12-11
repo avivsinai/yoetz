@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.109] - 2026-12-11
 ### Fixed
 - ChatGPT recipe: when Latest is checked and the picker offers no effort control at all (seen on a ChatGPT Enterprise workspace), the run now fails closed with the new typed reason `effort_control_absent` and tells you to set a Pro model by hand in ChatGPT or to use another account, in place of `effort_control_not_found`. yoetz does not choose another model row. This is a clearer refusal, not a fix: a live run on that workspace failed earlier with `model_picker_shape_unsupported`, and that failure is not explained and not changed.
+
 
 ## [0.5.108] - 2026-12-11
 ### Fixed
