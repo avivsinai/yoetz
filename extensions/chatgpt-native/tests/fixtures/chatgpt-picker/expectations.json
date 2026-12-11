@@ -126,7 +126,7 @@
     },
     "_provenance": "Live capture via yoetz browser extension dump-picker --run-id 20261211T065952Z_ad77d7 (yoetz-owned Chat tab on an existing conversation, personal account, 2026-12-11); serialized by src/picker-serializer.js.",
     "_notes": [
-      "Same picker as 2026-12-07, with one more wrapper between the slider and the block that holds the 'Pro, 5 of 5.' status node: the status is now in the 9th ancestor scope of the slider.",
+      "Same picker as 2026-12-07, but the Power menuitem now sits inside the data-model-picker-power-slider track. The block that holds the 'Pro, 5 of 5.' status node is now the 9th ancestor scope of the slider (the 8th on 2026-12-07).",
       "The slider has no aria-valuetext. The Power menuitem points at the status node with aria-describedby.",
       "main read effort.label null here, so the driver tried to move a slider that was already at Pro and failed closed with effort_slider_move_failed (yoetz 0.5.107).",
       "Header and closed pill read '6 Pro' (data-model-selection-label=gpt-6-pro) with Latest checked."
