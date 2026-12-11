@@ -585,7 +585,7 @@ async function sendPrompt(job, prompt) {
       throw error;
     }
     // A driver error that already carries a typed code AND a committed send is
-    // authoritative (e.g. Gemini attachment_missing_after_send): pass it through
+    // authoritative (e.g. Gemini send_upload_unproven): pass it through
     // unchanged instead of masking it as send_acceptance_unknown.
     if (error?.code && error?.send_committed === true) {
       throw error;

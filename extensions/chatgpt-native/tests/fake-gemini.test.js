@@ -262,7 +262,7 @@ test("waitForSendAccepted fails typed when the user turn shows fewer uploaded fi
     <model-response><message-content><div class="markdown" aria-busy="true"><p>partial</p></div></message-content></model-response>`;
   await assert.rejects(
     waitForSendAccepted(doc, baseline, { timeoutMs: 5000, uploadedChipWaitMs: 200 }),
-    (error) => error?.code === "attachment_missing_after_send"
+    (error) => error?.code === "send_upload_unproven"
       && error?.side_effect_started === true
       && error?.send_committed === true
   );

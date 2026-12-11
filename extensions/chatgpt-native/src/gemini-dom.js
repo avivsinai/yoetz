@@ -838,7 +838,7 @@ export async function waitForSendAccepted(root, baseline = {}, options = {}) {
       if (!turnSeenAtMs) turnSeenAtMs = Date.now();
       if (Date.now() - turnSeenAtMs >= chipWaitMs) {
         throw commandError(
-          "attachment_missing_after_send",
+          "send_upload_unproven",
           `Gemini user turn shows ${inTurn} uploaded-file chip(s), expected ${expectedUploads}; send not proven`,
           { phase: "send", side_effect_started: true, send_committed: true }
         );
