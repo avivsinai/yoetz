@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- Gemini web recipe (`yoetz browser recipe --recipe gemini --bundle <file>`) on the chrome-extension-native transport: selects "Deeper analysis" (4 Neon) with High thinking, uploads the bundle, sends, waits, and returns the final answer. Native-extension-only; other transports fail with a typed refusal. Selection, upload proof, and finality are fail-closed and re-read structurally. This first PR does not cover rate-limit/sign-out pages, other models, or Canvas/Deep Research tools.
 
 ## [0.5.109] - 2026-12-11
 ### Fixed

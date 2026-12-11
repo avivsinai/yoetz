@@ -197,6 +197,20 @@ turn to be non-streaming with no `Stop response` control, held through a
 stable-idle window. The hover-only copy control is never a primary anchor, and
 cloned thinking rows are excluded from the response text.
 
+### Gemini recipe
+
+The Gemini recipe is native-extension-only: `gemini_web::ensure_native_transport`
+fails any other transport with a typed refusal. The only target is "Deeper
+analysis" (4 Neon) with thinking level High, verified by re-reading the checked
+Neon model row and the checked High thinking row after selection; a click is
+never proof. Upload proof requires the `uploader-file-preview` chip with no
+`mat-spinner`, and post-send acceptance requires the user-turn
+`[data-test-id="uploaded-file"]` chip. Finality is structural: a settled
+`model-response` whose markdown is `aria-busy="false"`, whose
+`.response-footer` is complete, with no Stop control and no `.pending`. Error
+retries never count as final. Gemini conversation ids are 16 hex characters
+from the `/app/<id>` URL segment.
+
 ## Data flow (API commands)
 
 ```

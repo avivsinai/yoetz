@@ -349,15 +349,21 @@ yoetz ask -p "Return JSON only" -f src/lib.rs --format json --output-final resul
 
 Browser recipes use web-only model surfaces from the terminal. The `chatgpt`
 recipe selects the `Latest` family at the `Pro` tier; the `claude` recipe
-selects Fable 5 with Effort Max. Both fail closed: if Yoetz cannot prove the
-requested model is selected, it stops instead of downgrading. The bundled
-`gemini` recipe is a legacy `agent-browser` sequence without that contract.
+selects Fable 5 with Effort Max; the `gemini` recipe selects "Deeper analysis"
+(4 Neon) with High thinking. All three fail closed: if Yoetz cannot prove the
+requested model is selected, it stops instead of downgrading.
+
+The `gemini` recipe runs only on `chrome-extension-native`; other transports
+fail with a typed refusal. Its adapter ships in the same multi-site extension
+as ChatGPT and Claude.
 
 ```bash
 yoetz browser check --format json
 yoetz browser recipe --recipe chatgpt --bundle ~/.yoetz/sessions/<id>/<name>.md --format json
 yoetz browser check --claude --format json
 yoetz browser recipe --recipe claude --bundle ~/.yoetz/sessions/<id>/<name>.md --format json
+yoetz browser check --gemini --format json
+yoetz browser recipe --recipe gemini --bundle ~/.yoetz/sessions/<id>/<name>.md --format json
 ```
 
 ### Transports
