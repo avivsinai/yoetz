@@ -21,6 +21,7 @@ use crate::chatgpt_recipe::{
     ChatgptRecipeSpec, ChatgptTransportPhase,
 };
 use crate::claude_recipe::ClaudeRecipeSpec;
+use crate::gemini_recipe::GeminiRecipeSpec;
 use crate::web_recipe::BuiltinWebRecipe;
 use yoetz_core::output::{write_jsonl, OutputFormat};
 use yoetz_core::paths::home_dir;
@@ -179,6 +180,7 @@ pub struct ExtensionStatus {
     pub sw_telemetry: Option<SwTelemetry>,
     pub recipes: Vec<String>,
     pub claude_ready: bool,
+    pub gemini_ready: bool,
     pub protocol_version: u32,
     pub detail: String,
 }
@@ -1442,6 +1444,8 @@ pub fn status() -> Result<ExtensionStatus> {
         .unwrap_or_else(|| legacy_extension_recipes(extension_value));
     let claude_ready =
         socket_reachable && hello_seen && recipes.iter().any(|recipe| recipe == "claude");
+    let gemini_ready =
+        socket_reachable && hello_seen && recipes.iter().any(|recipe| recipe == "gemini");
     let protocol_version_mismatch = status_value
         .as_ref()
         .and_then(|value| value.get("version_mismatch"))
@@ -1543,6 +1547,7 @@ pub fn status() -> Result<ExtensionStatus> {
         connected_instances: connected_instances.clone(),
         recipes,
         claude_ready,
+        gemini_ready,
         protocol_version: PROTOCOL_VERSION,
         detail,
     })
@@ -1604,6 +1609,11 @@ pub fn wait_for_reloaded_instance(
                         status.claude_ready
                             || entry
                                 .is_some_and(|entry| entry.recipes.iter().any(|r| r == "claude"))
+                    }
+                    BuiltinWebRecipe::Gemini => {
+                        status.gemini_ready
+                            || entry
+                                .is_some_and(|entry| entry.recipes.iter().any(|r| r == "gemini"))
                     }
                     BuiltinWebRecipe::Chatgpt => true,
                 };
@@ -1950,6 +1960,7 @@ fn site_auth_doctor_check(
             name: match recipe {
                 BuiltinWebRecipe::Chatgpt => "chatgpt_auth",
                 BuiltinWebRecipe::Claude => "claude_auth",
+                BuiltinWebRecipe::Gemini => "gemini_auth",
             },
             ok: recipe == BuiltinWebRecipe::Chatgpt,
             detail: format!("status=probe_unavailable, auth probe unavailable: {error}"),
@@ -2001,6 +2012,7 @@ fn auth_doctor_check_from_payload(payload: &Value, recipe: BuiltinWebRecipe) -> 
         name: match recipe {
             BuiltinWebRecipe::Chatgpt => "chatgpt_auth",
             BuiltinWebRecipe::Claude => "claude_auth",
+            BuiltinWebRecipe::Gemini => "gemini_auth",
         },
         ok: authenticated || !is_confirmed_unusable_chatgpt_auth_status(status),
         detail: detail.join(", "),
@@ -2259,6 +2271,27 @@ pub fn canary(
         )?,
         BuiltinWebRecipe::Claude => run_claude_recipe(
             &ClaudeRecipeSpec {
+                bundle_path: Some(bundle_path),
+                attach_paths: Vec::new(),
+                prompt: "Reply with exactly OK.".to_string(),
+                browser_context_id: None,
+                profile_email: selector.profile_email.map(str::to_string),
+                extension_instance_id: selector.extension_instance_id.map(str::to_string),
+                extension_profile_id: selector.extension_profile_id.map(str::to_string),
+                conversation_id: None,
+                run_id: new_id("canary"),
+                wait_timeout_ms: 180_000,
+                wait_interval_ms: 1_000,
+                upload_timeout_ms: 30_000,
+                attachment_stall_timeout_ms: 0,
+                send_timeout_ms: 120_000,
+                close_tab_on_complete,
+                warnings: Vec::new(),
+            },
+            OutputFormat::Json,
+        )?,
+        BuiltinWebRecipe::Gemini => run_gemini_recipe(
+            &GeminiRecipeSpec {
                 bundle_path: Some(bundle_path),
                 attach_paths: Vec::new(),
                 prompt: "Reply with exactly OK.".to_string(),
@@ -2685,10 +2718,13 @@ fn acquire_extension_recipe_lease(
     if recipe == BuiltinWebRecipe::Claude {
         ensure_instance_supports_recipe(&instance, "claude")?;
     }
-    let recipe_str = if recipe == BuiltinWebRecipe::Claude {
-        "claude"
-    } else {
-        "chatgpt"
+    if recipe == BuiltinWebRecipe::Gemini {
+        ensure_instance_supports_recipe(&instance, "gemini")?;
+    }
+    let recipe_str = match recipe {
+        BuiltinWebRecipe::Claude => "claude",
+        BuiltinWebRecipe::Gemini => "gemini",
+        BuiltinWebRecipe::Chatgpt => "chatgpt",
     };
     ensure_recipe_not_in_cooldown(&instance, recipe_str)?;
     Ok(ExtensionRecipeLease {
@@ -2772,6 +2808,59 @@ pub(crate) fn run_claude_recipe_with_lease(
         "job_complete" => parse_recipe_result(envelope, BuiltinWebRecipe::Claude),
         "job_error" => Err(job_error_for_recipe(envelope, BuiltinWebRecipe::Claude)),
         "job_cancel" => Err(job_cancel_error(envelope, BuiltinWebRecipe::Claude)),
+        other => bail!("chrome-extension-native recipe returned unexpected terminal `{other}`"),
+    }
+}
+
+pub(crate) fn acquire_gemini_recipe_lease(spec: &GeminiRecipeSpec) -> Result<ExtensionRecipeLease> {
+    let files = recipe_upload_files(spec.bundle_path.as_deref(), &spec.attach_paths)?;
+    acquire_extension_recipe_lease(
+        ExtensionInstanceSelector {
+            profile_email: spec.profile_email.as_deref(),
+            extension_instance_id: spec.extension_instance_id.as_deref(),
+            extension_profile_id: spec.extension_profile_id.as_deref(),
+        },
+        BuiltinWebRecipe::Gemini,
+        "--gemini",
+        "Gemini native extension recipe",
+        files.len(),
+    )
+}
+
+pub fn run_gemini_recipe(
+    spec: &GeminiRecipeSpec,
+    format: OutputFormat,
+) -> Result<ExtensionRecipeResult> {
+    let lease = acquire_gemini_recipe_lease(spec)?;
+    run_gemini_recipe_with_lease(spec, format, &lease)
+}
+
+pub(crate) fn run_gemini_recipe_with_lease(
+    spec: &GeminiRecipeSpec,
+    format: OutputFormat,
+    lease: &ExtensionRecipeLease,
+) -> Result<ExtensionRecipeResult> {
+    if lease.recipe != BuiltinWebRecipe::Gemini {
+        bail!("native extension recipe lease does not belong to Gemini");
+    }
+    let files = recipe_upload_files(spec.bundle_path.as_deref(), &spec.attach_paths)?;
+    let token = read_capability_token(&lease.paths.token_path)?;
+    let envelope = run_extension_recipe_with_reconnect(
+        format,
+        lease,
+        reconnect_selector_for_instance(&lease.instance),
+        BuiltinWebRecipe::Gemini,
+        &spec.run_id,
+        spec.wait_timeout_ms,
+        recipe_inactivity_cap(spec.upload_timeout_ms, spec.send_timeout_ms),
+        &files,
+        &token,
+        gemini_job_start_payload(spec, &files),
+    )?;
+    match envelope.kind.as_str() {
+        "job_complete" => parse_recipe_result(envelope, BuiltinWebRecipe::Gemini),
+        "job_error" => Err(job_error_for_recipe(envelope, BuiltinWebRecipe::Gemini)),
+        "job_cancel" => Err(job_cancel_error(envelope, BuiltinWebRecipe::Gemini)),
         other => bail!("chrome-extension-native recipe returned unexpected terminal `{other}`"),
     }
 }
@@ -3193,6 +3282,32 @@ fn claude_job_start_payload(spec: &ClaudeRecipeSpec, files: &[BundleInfo]) -> Va
         "attachments": attachment_manifest(files, true),
         "prompt": spec.prompt,
         "model": crate::claude_recipe::CLAUDE_FABLE_MAX_MODEL,
+        "model_strategy": "select",
+        "browser_context_id": spec.browser_context_id,
+        "profile_email": spec.profile_email,
+        "extension_instance_id": spec.extension_instance_id,
+        "extension_profile_id": spec.extension_profile_id,
+        "conversation_id": spec.conversation_id,
+        "wait_timeout_ms": spec.wait_timeout_ms,
+        "wait_interval_ms": spec.wait_interval_ms,
+        "upload_timeout_ms": spec.upload_timeout_ms,
+        "attachment_stall_timeout_ms": spec.attachment_stall_timeout_ms,
+        "send_timeout_ms": spec.send_timeout_ms,
+        "close_tab_on_complete": spec.close_tab_on_complete,
+    })
+}
+
+fn gemini_job_start_payload(spec: &GeminiRecipeSpec, files: &[BundleInfo]) -> Value {
+    let bundle = &files[0];
+    json!({
+        "recipe": "gemini",
+        "bundle_path": bundle.path,
+        "file_name": bundle.file_name,
+        "bundle_size": bundle.size,
+        "mime": bundle.mime,
+        "attachments": attachment_manifest(files, true),
+        "prompt": spec.prompt,
+        "model": crate::gemini_recipe::GEMINI_MODEL,
         "model_strategy": "select",
         "browser_context_id": spec.browser_context_id,
         "profile_email": spec.profile_email,
@@ -10410,6 +10525,7 @@ mod yz_eld_tests {
             sw_telemetry: None,
             recipes: vec!["chatgpt".to_string()],
             claude_ready: false,
+            gemini_ready: false,
             protocol_version: PROTOCOL_VERSION,
             detail: "test".to_string(),
         };
@@ -10460,6 +10576,7 @@ mod yz_eld_tests {
             sw_telemetry: None,
             recipes: vec!["chatgpt".to_string()],
             claude_ready: false,
+            gemini_ready: false,
             protocol_version: PROTOCOL_VERSION,
             detail: "test".to_string(),
         };

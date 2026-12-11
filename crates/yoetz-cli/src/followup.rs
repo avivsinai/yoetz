@@ -1000,6 +1000,7 @@ mod tests {
             let host = match recipe {
                 BuiltinWebRecipe::Chatgpt => "https://chatgpt.com/c/",
                 BuiltinWebRecipe::Claude => "https://claude.ai/chat/",
+                BuiltinWebRecipe::Gemini => "https://gemini.google.com/app/",
             };
             write_followup_metadata_for_recipe(
                 path,

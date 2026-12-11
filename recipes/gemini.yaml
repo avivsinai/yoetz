@@ -1,16 +1,51 @@
 name: gemini
+# Authoritative typed contract: crates/yoetz-cli/src/gemini_recipe.rs.
+#
+# TRANSPORT: the Gemini web recipe is NATIVE-EXTENSION-ONLY. It runs on
+# chrome-extension-native; dev-browser, CDP, chrome-devtools-mcp and
+# agent-browser fail with a typed refusal (see gemini_web::ensure_native_transport)
+# instead of a best-effort DOM drive. The DOM driver is
+# extensions/chatgpt-native/src/gemini-dom.js and the site adapter is
+# src/sites/gemini.js. Install/update with `yoetz browser extension setup
+# --chatgpt` (the Gemini adapter ships in the same multi-site extension) so the
+# selected instance advertises the `gemini` recipe capability.
+#
+# Exact model policy: "Deeper analysis" (4 Neon) with thinking level High.
+# Selection is fail-closed: the picker re-read proves the checked Neon model row
+# AND the checked High thinking row before `model_used` is reported as
+# "Neon High". `--model-strategy current` and vars
+# model/effort/thinking are rejected. There is no generic Pro/Ultra selection.
+#
+# Upload proof is required before send: the `uploader-file-preview` chip must be
+# present with no `mat-spinner`. A click is never proof. Post-send acceptance
+# requires the user-turn `[data-test-id="uploaded-file"]` chip. Finality is
+# structural: a settled `model-response` whose markdown is aria-busy="false",
+# whose `.response-footer` is complete, and with no Stop control and no
+# `.pending`. Error retries never count as final; the run fails with a typed
+# error after the bounded wait budget.
+#
+# Conversation/followup: `conversation=<16-hex|https://gemini.google.com/app/<id>>`
+# and `--followup` are native-extension-only. Gemini conversation ids are 16 hex
+# characters from the /app/<id> URL segment.
+#
+# Out of scope for this first PR (fail closed): rate-limit / sign-out pages,
+# other models, and Canvas / Deep Research tools.
+
+defaults:
+  prompt: Review the attached file and provide your analysis.
+  thread: "fresh"
+  upload_timeout_ms: "120000"
+  attachment_stall_timeout_ms: "0"
+  upload_interval_ms: "2000"
+  send_timeout_ms: "120000"
+  wait_timeout_ms: "5400000"
+  wait_interval_ms: "30000"
+
+# The native recipe short-circuits to run_gemini_recipe before executing steps;
+# these steps exist only so recipe-name detection and defaults resolve. They are
+# not a supported CDP/agent-browser path.
 steps:
   - action: open
-    args: ["https://gemini.google.com/app"]
-  - action: wait
-    args: ["--load", "domcontentloaded"]
+    args: ["https://gemini.google.com/app?_yoetz={{run_id}}"]
   - action: snapshot
-    args: ["-i", "-c", "--json"]
-  - action: find
-    args: ["placeholder", "Enter a prompt", "fill", "{{bundle_text}}"]
-  - action: find
-    args: ["role", "button", "click", "--name", "Send"]
-  - action: wait
-    args: ["--load", "networkidle"]
-  - action: snapshot
-    args: ["-i", "-c", "--json"]
+    args: ["-c", "--json"]

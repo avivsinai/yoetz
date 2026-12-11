@@ -9078,6 +9078,19 @@ steps:
     }
 
     #[test]
+    fn builtin_gemini_recipe_declares_typed_defaults_without_pinning_transports() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../recipes/gemini.yaml");
+        let content = fs::read_to_string(&path).expect("read recipes/gemini.yaml");
+        let recipe: Recipe = serde_saphyr::from_str(&content).expect("parse gemini.yaml");
+        assert!(recipe.transports.is_none());
+        let defaults = recipe.defaults.expect("Gemini defaults");
+        assert_eq!(defaults.get("thread").map(String::as_str), Some("fresh"));
+        assert!(defaults.contains_key("attachment_stall_timeout_ms"));
+        assert!(defaults.contains_key("upload_timeout_ms"));
+        assert!(defaults.contains_key("wait_timeout_ms"));
+    }
+
+    #[test]
     fn resolve_recipe_ignores_same_name_cwd_directory_for_bare_builtin_name() {
         let _guard = lock_env();
         let data_home = tempfile::tempdir().unwrap();

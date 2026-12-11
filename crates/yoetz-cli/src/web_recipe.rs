@@ -10,6 +10,7 @@ pub enum BuiltinWebRecipe {
     #[default]
     Chatgpt,
     Claude,
+    Gemini,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,6 +33,8 @@ impl BuiltinWebRecipe {
             Some(Self::Chatgpt)
         } else if recipe_stem_matches(&stem, "claude") {
             Some(Self::Claude)
+        } else if recipe_stem_matches(&stem, "gemini") {
+            Some(Self::Gemini)
         } else {
             None
         }
@@ -41,6 +44,7 @@ impl BuiltinWebRecipe {
         match self {
             Self::Chatgpt => "chatgpt",
             Self::Claude => "claude",
+            Self::Gemini => "gemini",
         }
     }
 
@@ -48,6 +52,7 @@ impl BuiltinWebRecipe {
         match self {
             Self::Chatgpt => "ChatGPT",
             Self::Claude => "Claude",
+            Self::Gemini => "Gemini",
         }
     }
 
@@ -56,6 +61,8 @@ impl BuiltinWebRecipe {
             Some(Self::Chatgpt)
         } else if value.eq_ignore_ascii_case("claude") {
             Some(Self::Claude)
+        } else if value.eq_ignore_ascii_case("gemini") {
+            Some(Self::Gemini)
         } else {
             None
         }
