@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.108] - 2026-12-11
 ### Fixed
 - ChatGPT recipe: read the Pro effort again after ChatGPT moved the Power row inside the slider track, which put the "Pro, 5 of 5." status out of the reader's reach. Runs on a picker that was already at Latest Pro failed closed with `effort_slider_move_failed`; the reader now follows the Power row's `aria-describedby` link.
+
 
 ## [0.5.107] - 2026-12-10
 ### Changed
