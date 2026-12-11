@@ -231,8 +231,12 @@ For web-only models, `yoetz browser recipe --recipe chatgpt|claude|gemini
 - The recipes pin their own model (ChatGPT GPT-6 at `Pro`, reported as
   `Latest Pro`; Claude Fable 5 at Max; Gemini "Deeper analysis" 4 Neon at High
   thinking). Do not pass model overrides.
-- The `gemini` recipe is native-extension-only; other transports fail with a
-  typed refusal. It shares the ChatGPT/Claude extension package.
+- The `gemini` recipe is native-extension-first: when the extension is
+  connected and advertises `gemini`, the native driver fails closed on
+  model/upload/finality proofs; without it the legacy agent-browser sequence in
+  `recipes/gemini.yaml` runs as on main. `conversation=` and `--followup` are
+  native-only with a typed refusal elsewhere. It shares the ChatGPT/Claude
+  extension package.
 - `effort_options_disabled` means the account's Pro quota is locked: stop and
   tell the user; do not retry in a loop.
 - `effort_control_absent` means Latest resolves to a model with no effort

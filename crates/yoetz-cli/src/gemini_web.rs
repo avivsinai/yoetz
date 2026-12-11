@@ -1,10 +1,17 @@
 //! Shared gemini.google.com contracts for the native-extension Gemini recipe.
 //!
-//! Unlike ChatGPT and Claude, the Gemini web recipe is native-extension-only
-//! (design point 2). This module therefore carries no CDP/devtools DOM-script
-//! builders: `ensure_native_transport` produces the typed refusal other
-//! transports surface, and the rest is the URL / conversation-id / run-id
-//! contract shared with the extension payload and `browser_extension_native`.
+//! The Gemini web recipe is native-extension-first (design point 2, revised):
+//! when the shared extension is connected and advertises the `gemini` recipe
+//! capability, the run is driven by the native DOM driver and fails closed on
+//! model/upload/finality proofs. Without the extension (or with an explicit
+//! fallback) the legacy agent-browser sequence in `recipes/gemini.yaml` runs as
+//! it does on main. This module therefore carries no CDP/devtools DOM-script
+//! builders; `ensure_native_transport` is used only where Gemini has no other
+//! implementation (the `--gemini` browser auth check), and the rest is the URL /
+//! conversation-id / run-id contract shared with the extension payload and
+//! `browser_extension_native`. `conversation=` and `--followup` are
+//! native-extension-only and refuse with a typed error on other transports, as
+//! for Claude.
 
 use anyhow::{anyhow, bail, Result};
 
