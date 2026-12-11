@@ -139,6 +139,14 @@ if (fixtures.length === 0) {
 const BASELINE_PREDATES_LATEST =
   "baseline predates the 'Latest' family (#485): old reader drops the Latest radio";
 
+// Fixtures whose markup the pinned baseline cannot read at all (it reports no
+// shape) because the ChatGPT change is later than the baseline. INFO-only, by
+// fixture name; the new reader must still match expectations.json.
+const BASELINE_CANNOT_READ = new Map([
+  ["2026-12-11-personal-latest-6-pro-deeper-power-row.html",
+    "baseline predates the deeper Power row (2026-12-11): old reader finds no slider value text within 8 ancestor scopes"]
+]);
+
 let mismatches = 0;
 let infos = 0;
 
@@ -194,14 +202,16 @@ for (const name of fixtures) {
   const shapeMatch = String(oldResult.shape) === String(newResult.shape);
   const familyMatch = String(oldResult.family) === String(newResult.family);
   const effortMatch = String(oldResult.effort) === String(newResult.effort);
-  const knownDriftReason = String(oldResult.family) === "" && String(newResult.family) === "Latest"
+  const baselineUnreadable = oldResult.shape == null ? BASELINE_CANNOT_READ.get(name) : undefined;
+  const knownDriftReason = baselineUnreadable ?? (String(oldResult.family) === "" && String(newResult.family) === "Latest"
     ? BASELINE_PREDATES_LATEST
-    : undefined;
+    : undefined);
   const identical = shapeMatch && familyMatch && effortMatch;
   // INFO only for the vocabulary gap (baseline family empty,
   // new family Latest; the new reader already matched expectations.json above):
   // shape and effort must still match for INFO treatment.
-  const info = shapeMatch && effortMatch && !familyMatch && Boolean(knownDriftReason);
+  // A fixture the baseline cannot read at all is INFO by name (see above).
+  const info = Boolean(baselineUnreadable) || (shapeMatch && effortMatch && !familyMatch && Boolean(knownDriftReason));
   const ok = identical || info;
 
   if (info) infos++;

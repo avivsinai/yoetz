@@ -237,12 +237,35 @@ function sliderLooksLikePowerControl(slider, surface) {
   return false;
 }
 
+const SLIDER_VALUE_TEXT = /^[A-Z][A-Za-z ]{1,24},\s*\d+\s+of\s+\d+\s*\.?$/;
+
+// The Power row names its live value through aria-describedby ("Pro, 5 of
+// 5."). That link holds wherever ChatGPT puts the status node (2026-12-11: in
+// the 9th ancestor scope of the slider, one past the walk below). Climb from
+// the slider to the surface and take the first described node that carries a
+// value text; an unrelated aria-describedby on the way does not end the climb.
+function effortLabelDescribingSlider(slider, surface) {
+  for (let owner = slider; owner; owner = owner.parentElement) {
+    const ids = normalizeText(owner.getAttribute?.("aria-describedby") ?? "").split(" ").filter(Boolean);
+    for (const id of ids) {
+      const node = slider.ownerDocument?.getElementById?.(id);
+      if (!node || (surface && !surface.contains?.(node))) continue;
+      const text = normalizeText(textOf(node));
+      if (SLIDER_VALUE_TEXT.test(text)) return text;
+    }
+    if (owner === surface) break;
+  }
+  return "";
+}
+
 function effortLabelNearSlider(slider, surface) {
+  const described = effortLabelDescribingSlider(slider, surface);
+  if (described) return described;
   let scope = slider?.parentElement;
   for (let depth = 0; scope && depth < 8; depth += 1, scope = scope.parentElement) {
     const label = Array.from(scope.querySelectorAll?.("span, div") ?? [])
       .map((node) => normalizeText(textOf(node)))
-      .find((text) => /^[A-Z][A-Za-z ]{1,24},\s*\d+\s+of\s+\d+\s*\.?$/.test(text));
+      .find((text) => SLIDER_VALUE_TEXT.test(text));
     if (label) return label;
     if (scope === surface) break;
   }

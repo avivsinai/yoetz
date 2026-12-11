@@ -5297,7 +5297,10 @@ function makeSplitViewPickerFixture({
   splitViewPower = false,
   viewToggleReadyMs = 0,
   // Per checked family: { generation, slug, effort } shown by the closed pill.
-  pillByFamily = null
+  pillByFamily = null,
+  // Live 2026-12-11 Power row: no aria-valuetext, the status node sits in the
+  // 9th ancestor scope of the slider and the row names it by aria-describedby.
+  describedByPowerRow = false
 } = {}) {
   const levels = ["Instant", "Medium", "High", "Extra High", "Pro"];
   const sliderMin = 0;
@@ -5375,14 +5378,14 @@ function makeSplitViewPickerFixture({
       "aria-valuemin": String(sliderMin),
       "aria-valuemax": String(sliderMax),
       "aria-valuenow": String(currentNow),
-      "aria-valuetext": valueText(),
+      ...(describedByPowerRow ? {} : { "aria-valuetext": valueText() }),
       onKeyDown: (event) => {
         sliderKeyCount += 1;
         const next = event.key === "End" ? sliderMax : event.key === "ArrowRight" ? currentNow + 1 : null;
         if (next === null) return;
         currentNow = Math.max(sliderMin, Math.min(sliderMax, next));
         slider.setAttribute("aria-valuenow", String(currentNow));
-        slider.setAttribute("aria-valuetext", valueText());
+        if (!describedByPowerRow) slider.setAttribute("aria-valuetext", valueText());
         status.innerText = valueText();
         status.textContent = status.innerText;
       }
@@ -5391,11 +5394,28 @@ function makeSplitViewPickerFixture({
     const sliderScope = splitViewPower
       ? new FakeElement("div", { "data-model-picker-power-slider": "true" })
       : new FakeElement("span", {}, "");
-    const powerRow = new FakeElement("div", {
-      role: "menuitem",
-      "aria-label": "Power",
-      "data-reasoning-slider": "true"
-    }, "Power").append(sliderScope.append(slider), status);
+    const wrap = (leaf, tags) => tags.reduceRight((child, tag) => new FakeElement(tag).append(child), leaf);
+    let powerRow;
+    if (describedByPowerRow) {
+      status.setAttribute("id", "power-status");
+      const row = new FakeElement("div", {
+        role: "menuitem",
+        "aria-label": "Power",
+        "aria-describedby": "power-status power-hint",
+        "data-reasoning-slider": "true"
+      }).append(wrap(slider, ["div", "span", "div", "span"]));
+      powerRow = new FakeElement("div").append(
+        status,
+        new FakeElement("span", { id: "power-hint" }, "Use Left and Right arrow keys to adjust power"),
+        sliderScope.append(wrap(row, ["span", "div"]))
+      );
+    } else {
+      powerRow = new FakeElement("div", {
+        role: "menuitem",
+        "aria-label": "Power",
+        "data-reasoning-slider": "true"
+      }, "Power").append(sliderScope.append(slider), status);
+    }
     // The toggle swaps the views; it has no aria-expanded/data-state and is
     // inert while the family view is active.
     const viewToggle = new FakeElement("div", {
@@ -5772,6 +5792,27 @@ test("split-view picker keeps the automatic family when Latest resolves to 5.6 P
   assert.equal(result.family_label, "Latest");
   assert.equal(result.closed_pill_text, "5.6 Pro");
   assert.equal(result.post_close_family_status, "verified");
+  assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
+});
+
+// Live 2026-12-11, personal account (fixture
+// 2026-12-11-personal-latest-6-pro-deeper-power-row.html): the picker was
+// already at Latest Pro, but the "Pro, 5 of 5." status moved one wrapper out of
+// the reader's reach and the run failed with effort_slider_move_failed.
+test("split-view picker reads Pro from the status node the Power row is described by", async () => {
+  const fixture = makeSplitViewPickerFixture({
+    families: ENTERPRISE_DEC_FAMILIES,
+    splitViewPower: true,
+    describedByPowerRow: true,
+    pillByFamily: { Latest: { generation: "6", slug: "gpt-6-pro" } }
+  });
+
+  const result = await configureModelState(fixture.doc, FAST_PICKER);
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.model_used, "Latest Pro");
+  assert.equal(result.closed_pill_text, "6 Pro");
+  assert.equal(fixture.sliderKeys(), 0, "the slider is already at Pro");
   assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
 });
 
