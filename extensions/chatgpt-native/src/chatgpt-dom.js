@@ -1062,7 +1062,7 @@ function modelSelectionOptionsForJob(job = {}) {
   if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
     options.timeoutMs = timeoutMs;
   }
-  const intervalMs = Number(job?.model_selection_interval_ms);
+  const intervalMs = Number(job?.model_selection_interval_ms ?? job?.intervalMs);
   if (Number.isFinite(intervalMs) && intervalMs > 0) {
     options.intervalMs = intervalMs;
   }
@@ -1496,6 +1496,40 @@ async function revealFamily(root, r, options = {}) {
   return openFamilyPicker(root, mainMenu, r.nav.familyTrigger, options);
 }
 
+// yz-3wi: the December 2026 ChatGPT Enterprise workspace opens a fresh chat
+// with Latest CHECKED but NO effort control at all — no [role=slider], no
+// Power row, no Pro tier row. The workspace's max-power-selection is not yet
+// remembered, so Latest resolves to a model with no effort choice and Pro is
+// unreachable from the picker. claude's manual look disproved any click-based
+// recovery (states appeared without clicks and differed across tabs), so the
+// driver must NOT click any family row here. It fails closed with a clearer,
+// actionable refusal instead of model_picker_shape_unsupported.
+//
+// The reader already reports this as a KNOWN shape: shape "slider" with the
+// family read (Latest checked) and the effort tier-rows fallback finding zero
+// non-family rows, so effort.control is null and effort.options is empty.
+// That signature — Latest checked, no effort control, no effort rows, not
+// quota-disabled — is what this detects. Pro selection on this account state
+// is NOT solved; yz-3wi stays open.
+//
+// The surface must contain NO [role=slider] at all. A hybrid simple-view
+// picker whose only slider is degenerate (min==max) reads the same way at the
+// reader level but is a DIFFERENT account state that still fails closed with
+// effort_control_not_found; requiring no slider element keeps that refusal
+// and scopes effort_control_absent to the no-slider Enterprise state.
+function isEnterpriseNoEffortControlState(r) {
+  if (r?.shape !== "slider") return false;
+  if (!familyIsLatest(r?.family?.label) || r?.family?.checkedCount !== 1) return false;
+  if (r?.effort?.disabled) return false;
+  if (r?.effort?.control) return false;
+  if ((r?.effort?.options ?? []).length > 0) return false;
+  if ((r?.effort?.items ?? []).length > 0) return false;
+  const surface = r?.surface;
+  if (!surface) return false;
+  if ((surface.querySelectorAll?.('[role="slider"]') ?? []).length > 0) return false;
+  return true;
+}
+
 async function selectLatestChatProModel(root, options = {}) {
   const base = {
     status: "unavailable",
@@ -1646,6 +1680,20 @@ async function selectLatestChatProModel(root, options = {}) {
       await closeModelPicker(root, modelButton);
       return selectionFailure(base, modelButton, r, availableFamilies, "Latest family menu selection could not be verified", "model_family_selection_unverified");
     }
+  }
+
+  // yz-3wi: Enterprise fresh chat with Latest checked but NO effort control
+  // (state A). Fail closed with an actionable refusal; do NOT click any
+  // family row. Latest stays checked. Pro selection on this account state is
+  // not solved. This replaces model_picker_shape_unsupported for this state
+  // only; every other unsupported shape keeps today's refusal.
+  if (isEnterpriseNoEffortControlState(r)) {
+    await closeModelPicker(root, modelButton);
+    return selectionFailure(
+      base, modelButton, r, availableFamilies,
+      "Latest resolves to a model with no effort control on this account, so Pro cannot be selected from the picker; open the ChatGPT model picker and choose Pro once, or use another account",
+      "effort_control_absent"
+    );
   }
 
   if (r.effort.disabled) {

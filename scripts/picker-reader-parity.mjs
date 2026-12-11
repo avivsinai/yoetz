@@ -144,7 +144,9 @@ const BASELINE_PREDATES_LATEST =
 // fixture name; the new reader must still match expectations.json.
 const BASELINE_CANNOT_READ = new Map([
   ["2026-12-11-personal-latest-6-pro-deeper-power-row.html",
-    "baseline predates the deeper Power row (2026-12-11): old reader finds no slider value text within 8 ancestor scopes"]
+    "baseline predates the deeper Power row (2026-12-11): old reader finds no slider value text within 8 ancestor scopes"],
+  ["2026-12-11-enterprise-latest-no-effort-control.html",
+    "baseline predates the Enterprise no-effort-control picker (2026-12-11): old reader finds no slider/tier-row shape on a Latest-checked picker with no effort control"]
 ]);
 
 let mismatches = 0;

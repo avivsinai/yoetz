@@ -5506,6 +5506,111 @@ function makeSplitViewPickerFixture({
   };
 }
 
+// yz-3wi: ChatGPT Enterprise fresh chat, state A. The picker opens into the
+// family view with Latest checked and rows Latest / GPT-6.2 / GPT-6 /
+// GPT-5.6 Luna, but the effort view has NO [role=slider], no Power row and no
+// Pro tier row: the workspace's max-power-selection is not yet remembered, so
+// Latest resolves to a model with no effort choice and Pro is unreachable.
+// claude's manual look disproved any click-based recovery, so this fixture
+// stays in state A and counts family-row clicks (the driver must make none).
+function makeEnterpriseNoEffortPickerFixture() {
+  const families = ["Latest", "GPT-6.2", "GPT-6", "GPT-5.6 Luna"];
+  let menu = null;
+  let familyClickCount = 0;
+  const composer = new FakeElement("div", {
+    contenteditable: "true",
+    role: "textbox",
+    "aria-label": "Ask ChatGPT",
+    class: "ProseMirror"
+  });
+  const form = new FakeElement("form", { "data-testid": "composer" }, "").append(composer);
+  const body = new FakeElement("body", {}, "Ask ChatGPT").append(form);
+  appendChatSurfaceModeGroup(body, { surface: "chat" });
+
+  const slugSpan = new FakeElement("span", {}, "");
+  const closeMenu = () => {
+    if (menu) {
+      body.children = body.children.filter((child) => child !== menu);
+      menu.parentElement = null;
+      menu = null;
+    }
+    pill.setAttribute("aria-expanded", "false");
+    pill.setAttribute("data-state", "closed");
+    // Latest stays checked; the closed pill reads the unresolved model.
+    pill.innerText = "GPT-6.2";
+    pill.textContent = "GPT-6.2";
+  };
+  const openMenu = () => {
+    if (menu) closeMenu();
+    const familyView = new FakeElement("div", { "data-model-picker-list": "true" });
+    for (const label of families) {
+      familyView.append(new FakeElement("div", {
+        role: "menuitemradio",
+        "aria-checked": String(label === "Latest"),
+        // Clicking a row is the forbidden recovery; count it so the test can
+        // assert the driver never tries. State A is not escapable here.
+        onClick: () => {
+          familyClickCount += 1;
+        }
+      }, label));
+    }
+    // Effort view: header present but no slider, no Power row, no Pro row.
+    const effortView = new FakeElement("div", {
+      "data-model-picker-view": "advanced",
+      "data-effort-header": "false",
+      "data-max-power-selection": "false"
+    });
+    menu = new FakeElement("div", {
+      id: "enterprise-menu",
+      role: "menu",
+      "data-state": "open"
+    }).append(familyView, effortView);
+    body.append(menu);
+    pill.setAttribute("aria-expanded", "true");
+    pill.setAttribute("data-state", "open");
+  };
+  const pill = new FakeElement("button", {
+    "aria-label": "Select ChatGPT model",
+    "aria-haspopup": "menu",
+    "aria-expanded": "false",
+    "data-state": "closed",
+    "aria-controls": "enterprise-menu",
+    "data-codex-intelligence-trigger": "true",
+    onPointerDown: () => openMenu(),
+    onKeyDown: (event) => {
+      if (event.key === "Escape") closeMenu();
+    }
+  }, "GPT-6.2");
+  pill.append(slugSpan);
+  form.append(pill);
+  const doc = new FakeDocument(body);
+
+  return {
+    doc,
+    pill,
+    familyClicks: () => familyClickCount,
+    pickerOpen: () => Boolean(menu)
+  };
+}
+
+// yz-3wi: on main the live first read had shape null ->
+// model_picker_shape_unsupported; the settled capture reads shape slider /
+// effort.kind rows with empty options and falls into the rows branch ->
+// effort_control_not_found. Both are the wrong, unclear refusal. The driver
+// must instead fail closed with effort_control_absent and make NO family-row
+// click. This is a clearer refusal, not a fix: Pro selection on this account
+// state is not solved.
+test("yz-3wi: Enterprise fresh chat with no effort control fails closed with effort_control_absent", async () => {
+  const fixture = makeEnterpriseNoEffortPickerFixture();
+
+  const result = await configureModelState(fixture.doc, { pickerTimeoutMs: 200, picker_settle_ms: 5, intervalMs: 25 });
+
+  assert.equal(result.status, "unavailable", JSON.stringify(result));
+  assert.equal(result.failure_reason, "effort_control_absent");
+  assert.equal(fixture.familyClicks(), 0, "no family-row click (no click-based recovery)");
+  assert.equal(fixture.pickerOpen(), false, "picker closed after the refusal");
+});
+
 test("yz-c1l: Composer mode surface group (aria-pressed buttons) verifies Chat", () => {
   const body = new FakeElement("body", {}, "Ask ChatGPT");
   appendChatSurfaceModeGroup(body);

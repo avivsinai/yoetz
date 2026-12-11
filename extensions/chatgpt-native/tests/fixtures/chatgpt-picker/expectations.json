@@ -131,5 +131,33 @@
       "main read effort.label null here, so the driver tried to move a slider that was already at Pro and failed closed with effort_slider_move_failed (yoetz 0.5.107).",
       "Header and closed pill read '6 Pro' (data-model-selection-label=gpt-6-pro) with Latest checked."
     ]
+  },
+  "2026-12-11-enterprise-latest-no-effort-control.html": {
+    "shape": "slider",
+    "ready": false,
+    "family": {
+      "label": "Latest",
+      "checked": true,
+      "checkedCount": 1,
+      "options": ["Latest", "GPT-6.2", "GPT-6", "GPT-5.6 Luna"],
+      "latest": true
+    },
+    "effort": {
+      "label": null,
+      "disabled": false,
+      "kind": "rows",
+      "options": []
+    },
+    "nav": {
+      "expanded": false
+    },
+    "_provenance": "Live capture via yoetz browser extension dump-picker --run-id 20261211T070436Z_b923d6 on the ChatGPT Enterprise workspace (fresh https://chatgpt.com/ chat, 2026-12-11); serialized by src/picker-serializer.js. Reviewed for private data: only Radix session-random ids and model labels, no emails/names/tokens; no UUIDs present.",
+    "_notes": [
+      "yz-3wi state A: split-view picker (data-model-picker-view=advanced) with Latest CHECKED and rows Latest / GPT-6.2 / GPT-6 / GPT-5.6 Luna, but the effort view holds NO [role=slider], no Power row and no Pro tier row - the workspace's max-power-selection is not yet remembered, so Latest resolves to a model with no effort choice.",
+      "Header reads 'GPT-6.2' (data-model-selection-label=gpt-6-2, data-inline-model=true, data-effort-header=false, data-max-power-selection=false).",
+      "Reader reports shape slider, ready false (no effort slider/rows/disabled ladder), effort.kind rows with empty options, effort.control null. The live first read had shape null -> model_picker_shape_unsupported (yoetz 0.5.107).",
+      "The 'no effort control' signature the driver keys on: shape slider AND effort.control===null AND effort.kind rows AND effort.options empty AND !effort.disabled, with Latest checked.",
+      "The driver fails closed with effort_control_absent and an actionable message; it makes NO family-row click and Latest stays checked. This is a clearer refusal, not a fix: Pro selection on this account state is not solved and yz-3wi stays open."
+    ]
   }
 }

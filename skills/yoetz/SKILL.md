@@ -232,3 +232,8 @@ For web-only models, `yoetz browser recipe --recipe chatgpt|claude --bundle
   `Latest Pro`; Claude Fable 5 at Max). Do not pass model overrides.
 - `effort_options_disabled` means the account's Pro quota is locked: stop and
   tell the user; do not retry in a loop.
+- `effort_control_absent` means Latest resolves to a model with no effort
+  control on this account (a ChatGPT Enterprise fresh chat with no slider, no
+  Power row and no Pro tier row), so Pro cannot be selected from the picker:
+  tell the user to open the ChatGPT model picker and choose Pro once, or use
+  another account; do not retry in a loop.

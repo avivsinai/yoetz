@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- ChatGPT recipe: a ChatGPT Enterprise fresh chat that opens with Latest checked but no effort control (no slider, no Power row, no Pro tier row) now fails closed with the new typed reason `effort_control_absent` and an actionable message ("open the ChatGPT model picker and choose Pro once, or use another account") instead of the unclear `effort_control_not_found` / `model_picker_shape_unsupported`. The driver makes no family-row click and leaves Latest checked. This is a clearer refusal, not a fix: Pro selection on this account state is not solved.
 
 ## [0.5.108] - 2026-12-11
 ### Fixed
