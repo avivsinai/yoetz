@@ -1,10 +1,13 @@
 //! Gemini recipe contract and preflight policy.
 //!
-//! The Gemini web recipe is native-extension-only (design point 2): the DOM
-//! driver lives in `extensions/chatgpt-native/src/gemini-dom.js` and the site
-//! adapter in `src/sites/gemini.js`. Other transports fail with a typed refusal
-//! (see `gemini_web.rs`). This module owns the spec, output shape and the model
-//! policy string shared with the extension payload.
+//! The Gemini web recipe is native-extension-first: when the connected
+//! extension advertises `gemini`, the DOM driver
+//! (`extensions/chatgpt-native/src/gemini-dom.js`, site adapter
+//! `src/sites/gemini.js`) runs and fails closed on proofs. Without it, the
+//! legacy agent-browser sequence in `recipes/gemini.yaml` runs as on main;
+//! Gemini has no CDP driver. `conversation=` and `--followup` are native-only.
+//! This module owns the spec, output shape and the model policy string shared
+//! with the extension payload.
 
 use serde_json::{json, Value};
 use std::path::PathBuf;

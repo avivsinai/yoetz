@@ -5,9 +5,10 @@ name: gemini
 # extension is connected and the selected instance advertises the `gemini`
 # recipe capability, the run is driven by the native DOM driver
 # (extensions/chatgpt-native/src/gemini-dom.js, site adapter src/sites/gemini.js)
-# and fails closed on model/upload/finality proofs. Without the extension (or
-# with an explicit fallback), the legacy agent-browser sequence below runs as it
-# does on main, without the native contract. `conversation=` and `--followup`
+# and fails closed on model/upload/finality proofs. Without the extension, the
+# legacy agent-browser sequence below runs as it does on main, without the
+# native contract; `--transport agent-browser` selects it directly (Gemini has
+# no CDP driver). `conversation=` and `--followup`
 # are native-extension-only and refuse with a typed error on other transports,
 # as for the Claude recipe. Install/update the extension with
 # `yoetz browser extension setup --chatgpt` (the Gemini adapter ships in the same
@@ -38,9 +39,9 @@ defaults:
   wait_interval_ms: "30000"
 
 
-# Legacy agent-browser sequence (runs where it runs on main: no extension, or
-# an explicit fallback). The native recipe short-circuits to run_gemini_recipe
-# before these steps execute.
+# Legacy agent-browser sequence (runs where it runs on main: no connected
+# Gemini-capable extension, or `--transport agent-browser`). The native recipe
+# short-circuits to run_gemini_recipe before these steps execute.
 steps:
   - action: open
     args: ["https://gemini.google.com/app"]

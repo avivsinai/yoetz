@@ -286,7 +286,7 @@ test("confirmGenerationStopped reports idle once Stop is gone", async () => {
 });
 
 
-test("waitForSendAccepted fails typed when the user turn shows fewer uploaded files than sent", async () => {
+test("waitForSendAccepted fails typed when the user turn shows fewer uploaded files than sent", async (t) => {
   const dom = new JSDOM(`<!DOCTYPE html><html><body>
     <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" role="textbox"></div></rich-textarea>
     <div id="turns"></div>
@@ -303,15 +303,24 @@ test("waitForSendAccepted fails typed when the user turn shows fewer uploaded fi
   doc.getElementById("turns").innerHTML = `
     <user-query>prompt<span data-test-id="uploaded-file">a.md</span></user-query>
     <model-response><message-content><div class="markdown" aria-busy="true"><p>partial</p></div></message-content></model-response>`;
-  await assert.rejects(
-    waitForSendAccepted(doc, baseline, { timeoutMs: 5000, uploadedChipWaitMs: 200 }),
-    (error) => error?.code === "send_upload_unproven"
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const pending = waitForSendAccepted(doc, baseline, { timeoutMs: 60000 });
+  const rejection = assert.rejects(pending, (error) =>
+    error?.code === "send_upload_unproven"
       && error?.side_effect_started === true
       && error?.send_committed === true
   );
+  // tick() is synchronous in this Node; flush microtasks between ticks so the
+  // waitFor polling loop observes the advancing clock until the bound trips.
+  for (let i = 0; i < 120; i += 1) {
+    t.mock.timers.tick(100);
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  await rejection;
 });
 
-test("waitForSendAccepted does not accept the OLD user turn upload on a follow-up", async () => {
+test("waitForSendAccepted does not accept the OLD user turn upload on a follow-up", async (t) => {
   const dom = new JSDOM(`<!DOCTYPE html><html><body>
     <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" role="textbox"></div></rich-textarea>
     <div id="turns"></div>
@@ -335,10 +344,19 @@ test("waitForSendAccepted does not accept the OLD user turn upload on a follow-u
   doc.body.appendChild(stop);
   // The old turn's uploaded-file must NOT satisfy the proof: it stays waiting
   // and fails typed after the bound rather than accepting.
-  await assert.rejects(
-    waitForSendAccepted(doc, baseline, { timeoutMs: 5000, uploadedChipWaitMs: 200 }),
-    (error) => error?.code === "send_upload_unproven"
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const pending = waitForSendAccepted(doc, baseline, { timeoutMs: 60000 });
+  const rejection = assert.rejects(pending, (error) =>
+    error?.code === "send_upload_unproven"
       && error?.side_effect_started === true
       && error?.send_committed === true
   );
+  // tick() is synchronous in this Node; flush microtasks between ticks so the
+  // waitFor polling loop observes the advancing clock until the bound trips.
+  for (let i = 0; i < 120; i += 1) {
+    t.mock.timers.tick(100);
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  await rejection;
 });

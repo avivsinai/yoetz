@@ -116,23 +116,29 @@ test("error rule (a): s7 latest turn is not final and not an error answer", () =
 
 // Error rule (b): a structurally-final error turn (s8 turn 0, read as a
 // single-turn page) is rejected by whole-answer equality, never status ok.
-test("error rule (a) clock: error_turn trips only after the wait elapses (injected now)", () => {
+test("error rule (a) clock: error_turn trips only after the wait elapses (mock Date)", (t) => {
   const doc = load("gemini-conversation/s7-error-turn.html");
   // s7 latest turn: response present, no Stop, not final => stuck.
   const t0 = 1_000_000;
-  const first = extractResponse(doc, { nowMs: t0 });
+  t.mock.timers.enable({ apis: ["Date"], now: t0 });
+  const first = extractResponse(doc);
   assert.equal(first.error_turn, false, "first stuck read starts the clock");
-  const early = extractResponse(doc, { nowMs: t0 + 1000 });
+  t.mock.timers.setTime(t0 + 1000);
+  const early = extractResponse(doc);
   assert.equal(early.error_turn, false, "still within the wait window");
-  const late = extractResponse(doc, { nowMs: t0 + 46000 });
+  t.mock.timers.setTime(t0 + 46000);
+  const late = extractResponse(doc);
   assert.equal(late.error_turn, true, "error_turn once the wait has elapsed");
   assert.equal(late.final, false);
-  // A short injected wait constant (production path option) trips immediately
-  // after the first read.
+  // A fresh element whose clock has not yet started does not trip even when the
+  // wait has already elapsed for a different element (clock is per-element).
   const doc2 = load("gemini-conversation/s7-error-turn.html");
-  extractResponse(doc2, { nowMs: t0 });
-  const quick = extractResponse(doc2, { nowMs: t0 + 50, errorTurnWaitMs: 10 });
-  assert.equal(quick.error_turn, true, "short injected wait constant trips the clock");
+  t.mock.timers.setTime(t0);
+  const fresh = extractResponse(doc2);
+  assert.equal(fresh.error_turn, false, "fresh element starts its own clock");
+  t.mock.timers.setTime(t0 + 46000);
+  const later = extractResponse(doc2);
+  assert.equal(later.error_turn, true, "second element trips after its own wait");
 });
 
 test("error rule (b): s8 turn 0 alone is structurally final but flagged error_answer", () => {

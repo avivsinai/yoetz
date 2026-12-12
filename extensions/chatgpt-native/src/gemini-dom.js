@@ -825,7 +825,7 @@ export function sendAcceptanceBaseline(root = document) {
 export async function waitForSendAccepted(root, baseline = {}, options = {}) {
   const timeoutMs = options.timeoutMs ?? 120000;
   const expectedUploads = Number(baseline.attachment_count ?? 0);
-  const chipWaitMs = Number(options.uploadedChipWaitMs ?? UPLOADED_CHIP_WAIT_MS);
+  const chipWaitMs = UPLOADED_CHIP_WAIT_MS;
   let turnSeenAtMs = 0;
   return waitFor(() => {
     const userCount = userTurnCount(root);
@@ -942,7 +942,7 @@ export function isErrorAnswer(text) {
   return ERROR_ANSWER_SENTENCES.has(String(text ?? "").trim());
 }
 
-export function extractResponse(root = document, options = {}) {
+export function extractResponse(root = document) {
   const responses = responseRoots(root);
   const last = responses.at(-1) ?? null;
   const finality = readResponseFinality(root);
@@ -953,8 +953,8 @@ export function extractResponse(root = document, options = {}) {
   // Error rule (a): track how long the latest turn has been stuck (response
   // present, no Stop control, not final). Stop present or a final turn clears
   // the clock for that element.
-  const nowMs = Number(options.nowMs ?? Date.now());
-  const errorTurnWaitMs = Number(options.errorTurnWaitMs ?? ERROR_TURN_WAIT_MS);
+  const nowMs = Date.now();
+  const errorTurnWaitMs = ERROR_TURN_WAIT_MS;
   let errorTurn = false;
   if (last) {
     const stuck = !finality.stop_present && !finality.final;

@@ -56,6 +56,18 @@ impl BuiltinWebRecipe {
         }
     }
 
+    /// Whether this recipe has a CDP/devtools DOM driver. ChatGPT and Claude do;
+    /// Gemini does NOT — its only non-native path is the legacy agent-browser
+    /// sequence. Callers that select transports or build a CDP spec must branch
+    /// on this, not on `is_some()`, so a Gemini run never reaches the ChatGPT
+    /// CDP driver.
+    pub fn has_cdp_drivers(self) -> bool {
+        match self {
+            Self::Chatgpt | Self::Claude => true,
+            Self::Gemini => false,
+        }
+    }
+
     fn from_exact_name(value: &str) -> Option<Self> {
         if value.eq_ignore_ascii_case("chatgpt") {
             Some(Self::Chatgpt)

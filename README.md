@@ -353,9 +353,11 @@ selects Fable 5 with Effort Max; the `gemini` recipe selects "Deeper analysis"
 (4 Neon) with High thinking. All three fail closed: if Yoetz cannot prove the
 requested model is selected, it stops instead of downgrading.
 
-The `gemini` recipe runs only on `chrome-extension-native`; other transports
-fail with a typed refusal. Its adapter ships in the same multi-site extension
-as ChatGPT and Claude.
+With a connected extension that advertises Gemini, the `gemini` recipe runs on
+`chrome-extension-native`. Without it, the run falls back to the legacy
+`agent-browser` sequence; `--transport agent-browser` selects that sequence
+directly. Gemini has no CDP driver. Its adapter ships in the same multi-site
+extension as ChatGPT and Claude.
 
 ```bash
 yoetz browser check --format json
@@ -382,14 +384,17 @@ extension reports `connected` for the site: then the recipe uses only
 
 ### Native extension
 
-One extension package (Yoetz Native Transport) serves both sites. Pick the site
-with `--chatgpt` or `--claude`:
+One extension package (Yoetz Native Transport) serves all three sites. Pick the
+site with `--chatgpt`, `--claude`, or `--gemini`:
 
 ```bash
 yoetz browser extension setup --chatgpt --open-chrome
 yoetz browser extension doctor --chatgpt
 yoetz browser extension status --chatgpt --format json
 yoetz browser extension update --chatgpt
+# Gemini ships in the same package; scope the Gemini adapter with --gemini:
+yoetz browser extension update --gemini
+yoetz browser extension status --gemini --format json
 ```
 
 `setup` copies the packaged source to `$YOETZ_DIR/chatgpt-native-extension`.

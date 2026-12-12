@@ -3059,8 +3059,10 @@ fn reconnect_recipe_stream(
             ensure_instance_matches_managed_copy(&instance)?;
             ensure_instance_supports_capability(&instance, NATIVE_JOB_COMMANDS_CAPABILITY)?;
             ensure_instance_supports_file_count(&instance, files.len())?;
-            if recipe == BuiltinWebRecipe::Claude {
-                ensure_instance_supports_recipe(&instance, "claude")?;
+            match recipe {
+                BuiltinWebRecipe::Claude => ensure_instance_supports_recipe(&instance, "claude")?,
+                BuiltinWebRecipe::Gemini => ensure_instance_supports_recipe(&instance, "gemini")?,
+                BuiltinWebRecipe::Chatgpt => {}
             }
             let mut stream = connect_socket(&instance.socket_path)
                 .with_context(|| format!("connect {}", instance.socket_path.display()))?;
@@ -3754,8 +3756,13 @@ fn ensure_recipe_not_in_cooldown(instance: &ExtensionInstanceStatus, recipe: &st
         return Ok(());
     }
     let remaining_secs = (remaining as f64) / 1000.0;
+    let display_name = match recipe {
+        "claude" => "Claude",
+        "gemini" => "Gemini",
+        _ => "ChatGPT",
+    };
     bail!(
-        "rate_limit_cooldown_active: ChatGPT website throttle cooldown is active ({:.1}s remaining); not sending job_start. Retry after the cooldown clears.",
+        "rate_limit_cooldown_active: {display_name} website throttle cooldown is active ({:.1}s remaining); not sending job_start. Retry after the cooldown clears.",
         remaining_secs,
     );
 }
@@ -7707,6 +7714,44 @@ mod tests {
         assert_eq!(payload["extension_instance_id"], "ext_claude");
         assert_eq!(payload["attachment_stall_timeout_ms"], 420_000);
         assert_eq!(payload["close_tab_on_complete"], false);
+    }
+
+    // (d) The Gemini job payload carries the only supported model, "neon-high"
+    // (happy path of the native arm).
+    #[test]
+    fn gemini_job_start_payload_carries_neon_high_model() {
+        let bundle = BundleInfo {
+            path: PathBuf::from("/tmp/yoetz-bundle.md"),
+            file_name: "yoetz-bundle.md".to_string(),
+            size: 42,
+            mime: "text/markdown".to_string(),
+        };
+        let spec = crate::gemini_recipe::GeminiRecipeSpec {
+            bundle_path: Some(bundle.path.clone()),
+            attach_paths: Vec::new(),
+            prompt: "continue".to_string(),
+            browser_context_id: None,
+            profile_email: None,
+            extension_instance_id: Some("ext_gemini".to_string()),
+            extension_profile_id: None,
+            conversation_id: None,
+            run_id: "run-gemini".to_string(),
+            wait_timeout_ms: 10_000,
+            wait_interval_ms: 1_000,
+            upload_timeout_ms: 2_000,
+            attachment_stall_timeout_ms: 0,
+            send_timeout_ms: 3_000,
+            close_tab_on_complete: false,
+            warnings: Vec::new(),
+        };
+
+        let payload = gemini_job_start_payload(&spec, std::slice::from_ref(&bundle));
+
+        assert_eq!(payload["recipe"], "gemini");
+        assert_eq!(payload["model"], "neon-high");
+        assert_eq!(payload["model"], crate::gemini_recipe::GEMINI_MODEL);
+        assert_eq!(payload["model_strategy"], "select");
+        assert_eq!(payload["extension_instance_id"], "ext_gemini");
     }
 
     #[test]
