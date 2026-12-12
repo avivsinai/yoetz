@@ -469,6 +469,7 @@ Capabilities vary by model. Check `yoetz models frontier`, `models list`, and
 | OpenAI | Yes | Yes | Yes | Yes (Sora) | No |
 | Gemini | Yes | Yes | Yes (Imagen) | Yes (Veo) | Yes |
 | Cursor CLI | Yes | No | No | No | No |
+| Codex CLI | Yes | No | No | No | No |
 | Antigravity CLI | Yes | No | No | No | No |
 | Z.AI | Yes | Model-dependent | No | No | No |
 | LiteLLM-compatible | Yes | Model-dependent | No | No | No |
