@@ -1,4 +1,49 @@
 name: gemini
+# Typed contract for the native recipe: crates/yoetz-cli/src/gemini_recipe.rs.
+#
+# TRANSPORT: native-extension-first. When the shared chrome-extension-native
+# extension is connected and the selected instance advertises the `gemini`
+# recipe capability, the run is driven by the native DOM driver
+# (extensions/chatgpt-native/src/gemini-dom.js, site adapter src/sites/gemini.js)
+# and fails closed on model/upload/finality proofs. With no connected
+# extension, the legacy agent-browser sequence below runs as it does on main,
+# without the native contract. A connected extension without Gemini support
+# refuses on the default path and names `update --gemini` and
+# `--transport agent-browser`; that flag also selects the legacy sequence
+# directly (Gemini has no CDP driver). `conversation=` and `--followup`
+# are native-extension-only and refuse with a typed error on other transports,
+# as for the Claude recipe. Install/update the extension with
+# `yoetz browser extension setup --gemini` (the Gemini adapter ships in the same
+# multi-site extension).
+#
+# Native model policy: "Deeper analysis" (4 Neon) with thinking level High.
+# Selection is fail-closed: the picker re-read proves the checked Neon model row
+# AND the checked High thinking row before `model_used` is reported as
+# "Neon High". `--model-strategy current` and vars model/effort/thinking are
+# rejected on the native path. There is no generic Pro/Ultra selection.
+#
+# Native upload proof is required before send: the `uploader-file-preview` chip
+# present with no `mat-spinner`; post-send acceptance requires the user-turn
+# `[data-test-id="uploaded-file"]` chip. Finality is structural (aria-busy false,
+# complete footer, no Stop, no .pending); error turns never count as final.
+#
+# Native out of scope for this first PR (fail closed): rate-limit / sign-out
+# pages, other models, and Canvas / Deep Research tools.
+
+defaults:
+  prompt: Review the attached file and provide your analysis.
+  thread: "fresh"
+  upload_timeout_ms: "120000"
+  attachment_stall_timeout_ms: "0"
+  upload_interval_ms: "2000"
+  send_timeout_ms: "120000"
+  wait_timeout_ms: "5400000"
+  wait_interval_ms: "30000"
+
+
+# Legacy agent-browser sequence (runs where it runs on main: no connected
+# Gemini-capable extension, or `--transport agent-browser`). The native recipe
+# short-circuits to run_gemini_recipe before these steps execute.
 steps:
   - action: open
     args: ["https://gemini.google.com/app"]

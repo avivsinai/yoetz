@@ -63,6 +63,8 @@ mod commands;
 mod dev_browser;
 mod followup;
 mod fuzzy;
+mod gemini_recipe;
+mod gemini_web;
 mod http;
 mod live_attach;
 mod live_cdp_daemon;
@@ -416,11 +418,14 @@ struct BrowserLoginArgs {
 #[derive(Args)]
 struct BrowserCheckArgs {
     /// Check ChatGPT browser readiness (default when no site flag is passed).
-    #[arg(long, conflicts_with = "claude")]
+    #[arg(long, conflicts_with_all = ["claude", "gemini"])]
     chatgpt: bool,
     /// Check Claude browser readiness and capability selection.
-    #[arg(long, conflicts_with = "chatgpt")]
+    #[arg(long, conflicts_with_all = ["chatgpt", "gemini"])]
     claude: bool,
+    /// Check Gemini browser readiness and capability selection.
+    #[arg(long, conflicts_with_all = ["chatgpt", "claude"])]
+    gemini: bool,
     #[arg(long)]
     profile: Option<PathBuf>,
     /// Select the browser check transport. Use chrome-extension-native to check
@@ -447,10 +452,11 @@ struct BrowserCheckArgs {
 }
 
 fn browser_check_site_scope(args: &BrowserCheckArgs) -> Result<web_recipe::BuiltinWebRecipe> {
-    match (args.chatgpt, args.claude) {
-        (false, false) | (true, false) => Ok(web_recipe::BuiltinWebRecipe::Chatgpt),
-        (false, true) => Ok(web_recipe::BuiltinWebRecipe::Claude),
-        (true, true) => bail!("--chatgpt and --claude are mutually exclusive"),
+    match (args.chatgpt, args.claude, args.gemini) {
+        (false, false, false) | (true, false, false) => Ok(web_recipe::BuiltinWebRecipe::Chatgpt),
+        (false, true, false) => Ok(web_recipe::BuiltinWebRecipe::Claude),
+        (false, false, true) => Ok(web_recipe::BuiltinWebRecipe::Gemini),
+        _ => bail!("--chatgpt, --claude and --gemini are mutually exclusive"),
     }
 }
 
@@ -517,6 +523,8 @@ struct BrowserExtensionScopeArgs {
     chatgpt: bool,
     #[arg(long)]
     claude: bool,
+    #[arg(long)]
+    gemini: bool,
 }
 
 #[derive(Args)]
@@ -525,6 +533,8 @@ struct BrowserExtensionSetupArgs {
     chatgpt: bool,
     #[arg(long)]
     claude: bool,
+    #[arg(long)]
+    gemini: bool,
 
     /// Open chrome://extensions after preparing the native host.
     #[arg(long)]
@@ -537,6 +547,8 @@ struct BrowserExtensionMaintenanceArgs {
     chatgpt: bool,
     #[arg(long)]
     claude: bool,
+    #[arg(long)]
+    gemini: bool,
 
     /// Route to a Chrome profile email reported by extension status.
     #[arg(long, alias = "profile_email")]
@@ -557,6 +569,8 @@ struct BrowserExtensionCanaryArgs {
     chatgpt: bool,
     #[arg(long)]
     claude: bool,
+    #[arg(long)]
+    gemini: bool,
 
     /// Run a real site canary job. Without this flag, this is a dry-run bridge probe.
     #[arg(long)]
@@ -581,6 +595,8 @@ struct BrowserExtensionInspectArgs {
     chatgpt: bool,
     #[arg(long)]
     claude: bool,
+    #[arg(long)]
+    gemini: bool,
 
     /// Yoetz run id from a failed/manual-recovery browser recipe message.
     /// Optional: when omitted, inspect lists the active jobs for the connected
@@ -634,6 +650,8 @@ struct BrowserExtensionDumpPickerArgs {
     chatgpt: bool,
     #[arg(long)]
     claude: bool,
+    #[arg(long)]
+    gemini: bool,
 
     /// Yoetz run id whose tab should be captured. Omit when --tab-id is used.
     #[arg(long, alias = "run_id")]
@@ -684,6 +702,8 @@ struct BrowserExtensionDumpConversationArgs {
     chatgpt: bool,
     #[arg(long)]
     claude: bool,
+    #[arg(long)]
+    gemini: bool,
 
     /// Yoetz run id whose tab should be captured. Omit when --tab-id is used.
     #[arg(long, alias = "run_id")]
@@ -1519,6 +1539,15 @@ fn recipe_transports_with_explicit_override<R: IntoBuiltinWebRecipe>(
         if builtin_recipe.is_none() {
             bail!("chrome-extension-native transport supports only built-in web recipes");
         }
+        if allow_cdp_fallback {
+            // Gemini has no CDP path to fall back to; the only non-native
+            // transport is the legacy agent-browser sequence.
+            if builtin_recipe == Some(web_recipe::BuiltinWebRecipe::Gemini) {
+                bail!(
+                    "Gemini has no CDP path; use --transport agent-browser for the legacy sequence"
+                );
+            }
+        }
         let mut selected = vec![browser::RecipeTransport::ChromeExtensionNative];
         if allow_cdp_fallback {
             selected.push(browser::RecipeTransport::ChromeDevtoolsMcp);
@@ -1638,6 +1667,8 @@ fn recipe_transport_error_detail_for_recipe(
                 web_recipe::BuiltinWebRecipe::Chatgpt => chatgpt_web::mark_chatgpt_url(run_id),
                 web_recipe::BuiltinWebRecipe::Claude => claude_web::mark_claude_url(run_id)
                     .unwrap_or_else(|_| "https://claude.ai/new".to_string()),
+                web_recipe::BuiltinWebRecipe::Gemini => gemini_web::mark_gemini_url(run_id)
+                    .unwrap_or_else(|_| gemini_web::GEMINI_URL.to_string()),
             };
             match recipe {
                 web_recipe::BuiltinWebRecipe::Chatgpt => detail.push_str(&format!(
@@ -1645,6 +1676,9 @@ fn recipe_transport_error_detail_for_recipe(
                 )),
                 web_recipe::BuiltinWebRecipe::Claude => detail.push_str(&format!(
                     "\nManual recovery: continue in the yoetz-owned Claude tab for run `{run_id}` ({marked_url}; CDP marker window.name `yoetz:{run_id}`). The request may already be uploaded or sent; do not rerun automatically unless you intend a duplicate submission."
+                )),
+                web_recipe::BuiltinWebRecipe::Gemini => detail.push_str(&format!(
+                    "\nManual recovery: continue in the yoetz-owned Gemini tab for run `{run_id}` ({marked_url}; extension marker prefix `yoetz-gemini-native:{run_id}:`). The request may already be uploaded or sent; do not rerun automatically unless you intend a duplicate submission."
                 )),
             }
         }
@@ -1935,10 +1969,16 @@ fn ensure_chatgpt_transport_constraints_allow_any<R: IntoBuiltinWebRecipe>(
 
     if recipe_uses_conversation_selector(recipe_vars) {
         let recipe = builtin_recipe.expect("checked above");
-        let setup = if recipe == web_recipe::BuiltinWebRecipe::Chatgpt {
-            "Install the Yoetz Chrome extension (`yoetz browser extension setup --chatgpt`) or pass --transport chrome-extension-native."
-        } else {
-            "Install or update the Yoetz Chrome extension (`yoetz browser extension setup --claude`) so the selected instance advertises Claude support."
+        let setup = match recipe {
+            web_recipe::BuiltinWebRecipe::Chatgpt => {
+                "Install the Yoetz Chrome extension (`yoetz browser extension setup --chatgpt`) or pass --transport chrome-extension-native."
+            }
+            web_recipe::BuiltinWebRecipe::Claude => {
+                "Install or update the Yoetz Chrome extension (`yoetz browser extension setup --claude`) so the selected instance advertises Claude support."
+            }
+            web_recipe::BuiltinWebRecipe::Gemini => {
+                "Install or update the Yoetz Chrome extension (`yoetz browser extension update --gemini`) so the selected instance advertises Gemini support."
+            }
         };
         bail!(
             "{} conversation requires chrome-extension-native; {requested} is not compatible. {setup}",
@@ -1981,6 +2021,9 @@ fn ensure_builtin_transport_constraints_allow_any<R: IntoBuiltinWebRecipe>(
                 }
                 web_recipe::BuiltinWebRecipe::Claude => {
                     "Install or update the Yoetz Chrome extension (`yoetz browser extension setup --claude`) so the selected instance advertises Claude support."
+                }
+                web_recipe::BuiltinWebRecipe::Gemini => {
+                    "Install or update the Yoetz Chrome extension (`yoetz browser extension setup --chatgpt`, the Gemini adapter ships in the same extension) so the selected instance advertises Gemini support."
                 }
             };
             bail!(
@@ -2036,6 +2079,7 @@ fn extension_recipe_ready_for_auto_selection(recipe: Option<web_recipe::BuiltinW
             status.status == "connected"
                 && match recipe {
                     Some(web_recipe::BuiltinWebRecipe::Claude) => status.claude_ready,
+                    Some(web_recipe::BuiltinWebRecipe::Gemini) => status.gemini_ready,
                     Some(web_recipe::BuiltinWebRecipe::Chatgpt) => true,
                     None => false,
                 }
@@ -2043,10 +2087,40 @@ fn extension_recipe_ready_for_auto_selection(recipe: Option<web_recipe::BuiltinW
         .unwrap_or(false)
 }
 
+/// Returns the ruling-5 refusal reason when a connected extension without the
+/// Gemini capability would otherwise fall through the default Gemini path.
+fn gemini_default_path_refusal_reason(
+    builtin_recipe: Option<web_recipe::BuiltinWebRecipe>,
+    default_path: bool,
+    connected_without_capability: bool,
+) -> Option<String> {
+    if builtin_recipe == Some(web_recipe::BuiltinWebRecipe::Gemini)
+        && default_path
+        && connected_without_capability
+    {
+        Some(
+            "the connected Yoetz Chrome extension does not advertise the Gemini site \
+             capability; run `yoetz browser extension update --gemini`, or pass \
+             `--transport agent-browser` for the legacy sequence"
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
+/// Returns true when a connected extension does not advertise Gemini support.
+fn gemini_extension_connected_without_capability() -> bool {
+    browser_extension_native::status()
+        .map(|status| status.status == "connected" && !status.gemini_ready)
+        .unwrap_or(false)
+}
+
 fn maybe_print_auto_selected_extension_native_transport(
     auto_selected: bool,
     transports: &[browser::RecipeTransport],
     format: OutputFormat,
+    builtin_recipe: Option<web_recipe::BuiltinWebRecipe>,
 ) {
     if !auto_selected
         || transports.first() != Some(&browser::RecipeTransport::ChromeExtensionNative)
@@ -2054,9 +2128,15 @@ fn maybe_print_auto_selected_extension_native_transport(
         return;
     }
     if matches!(format, OutputFormat::Text | OutputFormat::Markdown) {
-        eprintln!(
-            "info: auto-selected chrome-extension-native as the only transport because the Yoetz Chrome extension is installed and connected (pass --transport <other> to opt out, or --transport chrome-extension-native --allow-cdp-fallback to opt into CDP fallback)"
-        );
+        if builtin_recipe == Some(web_recipe::BuiltinWebRecipe::Gemini) {
+            eprintln!(
+                "info: auto-selected chrome-extension-native as the only transport because the Yoetz Chrome extension is installed and connected (pass --transport agent-browser to run the legacy sequence instead)"
+            );
+        } else {
+            eprintln!(
+                "info: auto-selected chrome-extension-native as the only transport because the Yoetz Chrome extension is installed and connected (pass --transport <other> to opt out, or --transport chrome-extension-native --allow-cdp-fallback to opt into CDP fallback)"
+            );
+        }
     }
 }
 
@@ -2070,6 +2150,10 @@ fn auto_selected_browser_check_extension_native_notice(
                 "info: auto-selected chrome-extension-native for browser check because the Yoetz Chrome extension is installed and connected (pass --transport chrome-devtools-mcp, --transport dev-browser, --transport agent-browser, --cdp, --browser-id, or --profile to check the CDP/browser stack)".to_string(),
             web_recipe::BuiltinWebRecipe::Claude => format!(
                 "info: auto-selected chrome-extension-native for Claude browser check because the selected Yoetz extension instance advertises `{}` (pass --transport chrome-devtools-mcp, --transport dev-browser, --transport agent-browser, --cdp, --browser-id, or --profile to check the CDP/browser stack)",
+                recipe.as_str(),
+            ),
+            web_recipe::BuiltinWebRecipe::Gemini => format!(
+                "info: auto-selected chrome-extension-native for Gemini browser check because the selected Yoetz extension instance advertises `{}` (pass --transport chrome-devtools-mcp, --transport dev-browser, --transport agent-browser, --cdp, --browser-id, or --profile to check the CDP/browser stack)",
                 recipe.as_str(),
             ),
         })
@@ -2244,6 +2328,10 @@ async fn ensure_browser_check_site_via_chrome_devtools(
             )
             .await
         }
+        web_recipe::BuiltinWebRecipe::Gemini => {
+            let _ = (target, show_approval_guidance);
+            gemini_web::ensure_native_transport("chrome-devtools-mcp")
+        }
     }
 }
 
@@ -2380,6 +2468,10 @@ fn browser_extension_native_check_text_lines(recipe: web_recipe::BuiltinWebRecip
         web_recipe::BuiltinWebRecipe::Claude => [
             "Claude extension bridge ready via chrome-extension-native (dry-run bridge check; no CDP approval).".to_string(),
             "The selected extension instance advertises the `claude` recipe capability.".to_string(),
+        ],
+        web_recipe::BuiltinWebRecipe::Gemini => [
+            "Gemini extension bridge ready via chrome-extension-native (dry-run bridge check; no CDP approval).".to_string(),
+            "The selected extension instance advertises the `gemini` recipe capability.".to_string(),
         ],
     }
 }
@@ -2581,17 +2673,26 @@ async fn run_recipe_via_chrome_devtools_mcp(
             "chrome-devtools-mcp transport requires `--bundle`; it does not support inline paste mode"
         ));
     }
-    if builtin_recipe == web_recipe::BuiltinWebRecipe::Claude {
-        return run_claude_recipe_via_chrome_devtools_mcp(
-            ctx,
-            recipe_args,
-            recipe_vars,
-            selected_cdp_target,
-            format,
-            preflight_warnings,
-            fallback_used,
-        )
-        .await;
+    match builtin_recipe {
+        web_recipe::BuiltinWebRecipe::Claude => {
+            return run_claude_recipe_via_chrome_devtools_mcp(
+                ctx,
+                recipe_args,
+                recipe_vars,
+                selected_cdp_target,
+                format,
+                preflight_warnings,
+                fallback_used,
+            )
+            .await;
+        }
+        // Gemini has no CDP driver: refuse before building a ChatGPT spec.
+        web_recipe::BuiltinWebRecipe::Gemini => {
+            return Err(anyhow!(
+                "chrome-devtools-mcp transport supports only built-in web recipes"
+            ));
+        }
+        web_recipe::BuiltinWebRecipe::Chatgpt => {}
     }
     let started_at = Instant::now();
 
@@ -2901,6 +3002,91 @@ fn ensure_claude_fable_max_only(
     Ok(())
 }
 
+fn build_gemini_recipe_spec(
+    recipe_args: &BrowserRecipeArgs,
+    recipe_vars: &BTreeMap<String, String>,
+    warnings: &[String],
+) -> Result<gemini_recipe::GeminiRecipeSpec> {
+    ensure_gemini_neon_high_only(recipe_args, recipe_vars)?;
+    let poll_settings = dev_browser::resolve_chatgpt_poll_settings(recipe_vars)?;
+    let upload_timeout_ms =
+        dev_browser::resolve_chatgpt_upload_timeout_ms(recipe_vars, &recipe_args.upload_paths())?;
+    let attachment_stall_timeout_ms = recipe_vars
+        .get("attachment_stall_timeout_ms")
+        .map(|raw| {
+            raw.parse::<u64>().with_context(|| {
+                format!("invalid recipe var `attachment_stall_timeout_ms` value `{raw}`")
+            })
+        })
+        .transpose()?
+        .unwrap_or(0);
+    let send_timeout_ms = dev_browser::resolve_chatgpt_send_timeout_ms(recipe_vars)?;
+    let conversation = recipe_vars
+        .get("conversation")
+        .map(|value| gemini_web::normalize_conversation(value))
+        .transpose()?;
+    Ok(gemini_recipe::GeminiRecipeSpec {
+        bundle_path: recipe_args.bundle.clone(),
+        attach_paths: recipe_args.attach.clone(),
+        prompt: recipe_vars
+            .get("prompt")
+            .map(String::as_str)
+            .unwrap_or(DEFAULT_CHATGPT_RECIPE_PROMPT)
+            .to_string(),
+        browser_context_id: recipe_vars
+            .get("browser_context_id")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        profile_email: recipe_vars
+            .get("profile_email")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        extension_instance_id: recipe_vars
+            .get("extension_instance_id")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        extension_profile_id: recipe_vars
+            .get("extension_profile_id")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        conversation_id: conversation.map(|value| value.id),
+        run_id: recipe_vars
+            .get("run_id")
+            .cloned()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(gemini_web::generate_run_id),
+        wait_timeout_ms: poll_settings.timeout_ms,
+        wait_interval_ms: poll_settings.interval_ms,
+        upload_timeout_ms,
+        attachment_stall_timeout_ms,
+        send_timeout_ms,
+        close_tab_on_complete: !recipe_args.keep_tab,
+        warnings: warnings.to_vec(),
+    })
+}
+
+fn ensure_gemini_neon_high_only(
+    recipe_args: &BrowserRecipeArgs,
+    recipe_vars: &BTreeMap<String, String>,
+) -> Result<()> {
+    if recipe_args.model_strategy == chatgpt_recipe::ChatgptModelStrategy::Current {
+        bail!(
+            "Gemini supports only Deeper analysis (4 Neon) with High thinking; --model-strategy current is not allowed"
+        );
+    }
+    let unsupported = ["model", "effort", "thinking"]
+        .into_iter()
+        .filter(|key| recipe_vars.contains_key(*key))
+        .collect::<Vec<_>>();
+    if !unsupported.is_empty() {
+        bail!(
+            "Gemini supports only Deeper analysis (4 Neon) with High thinking; remove unsupported var(s): {}",
+            unsupported.join(", ")
+        );
+    }
+    Ok(())
+}
+
 fn claude_inline_warn_tokens(recipe_vars: &BTreeMap<String, String>) -> Result<usize> {
     recipe_vars
         .get("inline_warn_tokens")
@@ -3199,6 +3385,54 @@ fn run_recipe_via_chrome_extension_native<R: IntoBuiltinWebRecipe>(
                 output.to_value(),
                 output.to_recipe_complete_event(),
                 claude_recipe::CLAUDE_REPORTED_MODEL.to_string(),
+                prepared_thread,
+            )
+        }
+        web_recipe::BuiltinWebRecipe::Gemini => {
+            let mut recipe_spec =
+                build_gemini_recipe_spec(recipe_args, recipe_vars, preflight_warnings)?;
+            let native_lease = browser_extension_native::acquire_gemini_recipe_lease(&recipe_spec)?;
+            let prepared_thread = prepare_native_thread_run_in(
+                recipe_args,
+                current_prompt_hash,
+                builtin_recipe,
+                &recipe_spec.run_id,
+                &mut recipe_spec.conversation_id,
+                &yoetz_core::session::session_base_dir(),
+            )?;
+            let response = browser_extension_native::run_gemini_recipe_with_lease(
+                &recipe_spec,
+                format,
+                &native_lease,
+            )
+            .map_err(|err| {
+                browser_extension_native::with_thread_conversation_recovery_hint(
+                    err,
+                    recipe_args.thread.as_deref(),
+                )
+            })?;
+            let mut warnings = recipe_spec.warnings.clone();
+            warnings.extend(response.warnings);
+            warnings.sort();
+            warnings.dedup();
+            let output = gemini_recipe::GeminiRecipeOutput {
+                transport: browser_extension_native::TRANSPORT_NAME.to_string(),
+                backend: browser_extension_native::TRANSPORT_NAME.to_string(),
+                response: response.response,
+                model_used: response.model_used,
+                model_selection_status: response.model_selection_status,
+                warnings,
+                warning_details: response.warning_details,
+                fallback_used,
+                conversation_id: response.conversation_id,
+                conversation_url: response.conversation_url,
+                run_id: recipe_spec.run_id,
+                elapsed_ms: started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+            };
+            (
+                output.to_value(),
+                output.to_recipe_complete_event(),
+                gemini_recipe::GEMINI_REPORTED_MODEL.to_string(),
                 prepared_thread,
             )
         }
@@ -3582,6 +3816,9 @@ fn write_followup_session_metadata_with_lineage(
         web_recipe::BuiltinWebRecipe::Claude => {
             claude_web::normalize_conversation(conversation_raw)
         }
+        web_recipe::BuiltinWebRecipe::Gemini => {
+            gemini_web::normalize_conversation(conversation_raw)
+        }
     }
     .with_context(|| {
         format!(
@@ -3716,22 +3953,25 @@ fn run_recipe_via_dev_browser<R: IntoBuiltinWebRecipe>(
     fallback_used: bool,
 ) -> Result<Value> {
     ensure_single_upload_file(recipe_args, "dev-browser")?;
-    let builtin_recipe = builtin_recipe.into_builtin_web_recipe();
-    if builtin_recipe == Some(web_recipe::BuiltinWebRecipe::Claude) {
-        return run_claude_recipe_via_dev_browser(
-            ctx,
-            recipe_args,
-            recipe_vars,
-            cdp_endpoint,
-            format,
-            preflight_warnings,
-            fallback_used,
-        );
-    }
-    if builtin_recipe != Some(web_recipe::BuiltinWebRecipe::Chatgpt) {
-        return Err(anyhow!(
-            "dev-browser transport supports only built-in web recipes"
-        ));
+    match builtin_recipe.into_builtin_web_recipe() {
+        Some(web_recipe::BuiltinWebRecipe::Claude) => {
+            return run_claude_recipe_via_dev_browser(
+                ctx,
+                recipe_args,
+                recipe_vars,
+                cdp_endpoint,
+                format,
+                preflight_warnings,
+                fallback_used,
+            );
+        }
+        // Gemini and any non-builtin recipe have no dev-browser driver.
+        Some(web_recipe::BuiltinWebRecipe::Gemini) | None => {
+            return Err(anyhow!(
+                "dev-browser transport supports only built-in web recipes"
+            ));
+        }
+        Some(web_recipe::BuiltinWebRecipe::Chatgpt) => {}
     }
     chatgpt_web::validate_thread_mode(recipe_vars.get("thread").map(String::as_str))?;
     if recipe_args.profile.is_some() {
@@ -4070,12 +4310,19 @@ fn maybe_notify_browser_recipe_completion(
     );
 }
 
-fn extension_site_scope(chatgpt: bool, claude: bool) -> Result<web_recipe::BuiltinWebRecipe> {
-    match (chatgpt, claude) {
-        (true, false) => Ok(web_recipe::BuiltinWebRecipe::Chatgpt),
-        (false, true) => Ok(web_recipe::BuiltinWebRecipe::Claude),
-        (false, false) => bail!("pass exactly one site scope: --chatgpt or --claude"),
-        (true, true) => bail!("--chatgpt and --claude are mutually exclusive"),
+fn extension_site_scope(
+    chatgpt: bool,
+    claude: bool,
+    gemini: bool,
+) -> Result<web_recipe::BuiltinWebRecipe> {
+    match (chatgpt, claude, gemini) {
+        (true, false, false) => Ok(web_recipe::BuiltinWebRecipe::Chatgpt),
+        (false, true, false) => Ok(web_recipe::BuiltinWebRecipe::Claude),
+        (false, false, true) => Ok(web_recipe::BuiltinWebRecipe::Gemini),
+        (false, false, false) => {
+            bail!("pass exactly one site scope: --chatgpt, --claude, or --gemini")
+        }
+        _ => bail!("--chatgpt, --claude, and --gemini are mutually exclusive"),
     }
 }
 
@@ -4099,7 +4346,7 @@ fn handle_browser_extension(
     let mut text_output = None;
     let (kind, payload) = match args.command {
         BrowserExtensionCommand::Setup(args) => {
-            let recipe = extension_site_scope(args.chatgpt, args.claude)?;
+            let recipe = extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let (install, extension_update) = browser_extension_native::setup_extension()?;
             let extension_dir = extension_update.extension_dir.clone();
             let source_dir = extension_update.source_dir.clone();
@@ -4137,20 +4384,20 @@ fn handle_browser_extension(
             ("browser.extension.setup", payload)
         }
         BrowserExtensionCommand::InstallHost(args) => {
-            extension_site_scope(args.chatgpt, args.claude)?;
+            extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             (
                 "browser.extension.install_host",
                 serde_json::to_value(browser_extension_native::install_host()?)?,
             )
         }
         BrowserExtensionCommand::Status(args) => {
-            let recipe = extension_site_scope(args.chatgpt, args.claude)?;
+            let recipe = extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let status = browser_extension_native::status()?;
             text_output = Some(format_extension_status(&status, recipe));
             ("browser.extension.status", serde_json::to_value(status)?)
         }
         BrowserExtensionCommand::Doctor(args) => {
-            let recipe = extension_site_scope(args.chatgpt, args.claude)?;
+            let recipe = extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let selector = extension_selector_from_parts(
                 args.profile_email.as_ref(),
                 args.extension_instance_id.as_ref(),
@@ -4161,7 +4408,7 @@ fn handle_browser_extension(
             ("browser.extension.doctor", serde_json::to_value(report)?)
         }
         BrowserExtensionCommand::Reconnect(args) => {
-            extension_site_scope(args.chatgpt, args.claude)?;
+            extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let selector = extension_selector_from_parts(
                 args.profile_email.as_ref(),
                 args.extension_instance_id.as_ref(),
@@ -4173,7 +4420,7 @@ fn handle_browser_extension(
             )
         }
         BrowserExtensionCommand::Reload(args) => {
-            extension_site_scope(args.chatgpt, args.claude)?;
+            extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let selector = extension_selector_from_parts(
                 args.profile_email.as_ref(),
                 args.extension_instance_id.as_ref(),
@@ -4185,7 +4432,7 @@ fn handle_browser_extension(
             )
         }
         BrowserExtensionCommand::Update(args) => {
-            let recipe = extension_site_scope(args.chatgpt, args.claude)?;
+            let recipe = extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let selector = extension_selector_from_parts(
                 args.profile_email.as_ref(),
                 args.extension_instance_id.as_ref(),
@@ -4197,7 +4444,7 @@ fn handle_browser_extension(
             )
         }
         BrowserExtensionCommand::Canary(args) => {
-            let recipe = extension_site_scope(args.chatgpt, args.claude)?;
+            let recipe = extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let selector = extension_selector_from_parts(
                 args.profile_email.as_ref(),
                 args.extension_instance_id.as_ref(),
@@ -4218,7 +4465,7 @@ fn handle_browser_extension(
                     args.extension_instance_id.as_ref(),
                     args.extension_profile_id.as_ref(),
                 );
-                let recipe = extension_site_scope(args.chatgpt, args.claude)?;
+                let recipe = extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
                 let listing = browser_extension_native::list_active_jobs(selector, Some(recipe))
                     .map_err(|error| {
                         eprintln!("yoetz: could not list active extension jobs: {error:#}");
@@ -4247,7 +4494,7 @@ fn handle_browser_extension(
                 let _ = io::Write::flush(&mut io::stdout());
                 std::process::exit(2);
             }
-            let recipe = extension_site_scope(args.chatgpt, args.claude)?;
+            let recipe = extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let selector = extension_selector_from_parts(
                 args.profile_email.as_ref(),
                 args.extension_instance_id.as_ref(),
@@ -4277,7 +4524,7 @@ fn handle_browser_extension(
             )
         }
         BrowserExtensionCommand::DumpPicker(args) => {
-            let recipe = extension_site_scope(args.chatgpt, args.claude)?;
+            let recipe = extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let selector = extension_selector_from_parts(
                 args.profile_email.as_ref(),
                 args.extension_instance_id.as_ref(),
@@ -4297,7 +4544,7 @@ fn handle_browser_extension(
             )
         }
         BrowserExtensionCommand::DumpConversation(args) => {
-            let recipe = extension_site_scope(args.chatgpt, args.claude)?;
+            let recipe = extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let selector = extension_selector_from_parts(
                 args.profile_email.as_ref(),
                 args.extension_instance_id.as_ref(),
@@ -4316,7 +4563,7 @@ fn handle_browser_extension(
             )
         }
         BrowserExtensionCommand::GrantIdentity(args) => {
-            extension_site_scope(args.chatgpt, args.claude)?;
+            extension_site_scope(args.chatgpt, args.claude, args.gemini)?;
             let selector = extension_selector_from_parts(
                 args.profile_email.as_ref(),
                 args.extension_instance_id.as_ref(),
@@ -4380,6 +4627,7 @@ fn extension_site_display_name(recipe: web_recipe::BuiltinWebRecipe) -> &'static
     match recipe {
         web_recipe::BuiltinWebRecipe::Chatgpt => "ChatGPT",
         web_recipe::BuiltinWebRecipe::Claude => "Claude",
+        web_recipe::BuiltinWebRecipe::Gemini => "Gemini",
     }
 }
 
@@ -4644,7 +4892,7 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
     match args.command {
         BrowserCommand::LiveAttachDaemon(_) => live_attach::serve_daemon().await,
         BrowserCommand::ChromeNativeHost(args) => {
-            extension_site_scope(args.chatgpt, false)?;
+            extension_site_scope(args.chatgpt, false, false)?;
             browser_extension_native::serve_native_host_chatgpt()
         }
         BrowserCommand::Exec(exec) => {
@@ -4781,6 +5029,7 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
             let check_target_url = match check_recipe {
                 web_recipe::BuiltinWebRecipe::Chatgpt => browser::CHATGPT_URL,
                 web_recipe::BuiltinWebRecipe::Claude => claude_web::CLAUDE_URL,
+                web_recipe::BuiltinWebRecipe::Gemini => gemini_web::GEMINI_URL,
             };
             let requested_transport = check_args.transport;
             let managed_profile_only = profile_forces_managed_browser(
@@ -4810,6 +5059,16 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
                 bail!(
                     "extension selectors require `yoetz browser check --transport chrome-extension-native`"
                 );
+            }
+            // Ruling 8: `browser check --gemini` is native-only. Gemini has no
+            // CDP auth-check driver, so it must not reach browser::resolve_auth
+            // (which would open chatgpt.com). Fail closed before any transport.
+            if check_recipe == web_recipe::BuiltinWebRecipe::Gemini {
+                let transport_name = requested_transport
+                    .map(recipe_transport_name)
+                    .unwrap_or("auto");
+                return Err(gemini_web::ensure_native_transport(transport_name)
+                    .expect_err("gemini non-native check must refuse"));
             }
             let requested_check_transport = requested_transport
                 .map(browser_check_transport_override)
@@ -4983,6 +5242,10 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
                                 dev_browser::ensure_claude_auth_with_page_check_and_endpoint(
                                     cdp_endpoint,
                                 )
+                            }
+                            web_recipe::BuiltinWebRecipe::Gemini => {
+                                let _ = cdp_endpoint;
+                                gemini_web::ensure_native_transport("dev-browser")
                             }
                         };
                         match auth_result {
@@ -5256,7 +5519,7 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
             let is_chatgpt = builtin_recipe == Some(web_recipe::BuiltinWebRecipe::Chatgpt);
             let is_claude = builtin_recipe == Some(web_recipe::BuiltinWebRecipe::Claude);
             if builtin_recipe.is_none() && (recipe_args.thread.is_some() || recipe_args.fresh) {
-                bail!("--thread and --fresh require a built-in ChatGPT or Claude recipe");
+                bail!("--thread and --fresh require a built-in ChatGPT, Claude, or Gemini recipe");
             }
             let current_prompt_hash = if let Some(recipe_kind) = builtin_recipe {
                 apply_chatgpt_prompt_default(&recipe_args, &mut recipe_vars)?;
@@ -5288,6 +5551,9 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
                             }
                             web_recipe::BuiltinWebRecipe::Claude => {
                                 claude_web::normalize_conversation(raw)
+                            }
+                            web_recipe::BuiltinWebRecipe::Gemini => {
+                                gemini_web::normalize_conversation(raw)
                             }
                         },
                     )?;
@@ -5329,6 +5595,16 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
             );
             let extension_native_will_route =
                 requested_extension_native || extension_auto_selection_eligible;
+            // Ruling 5: a connected extension that does not advertise the Gemini
+            // capability must fail closed on the default path, before any transport
+            // runs (otherwise the run would fall through to the ChatGPT CDP path).
+            if let Some(reason) = gemini_default_path_refusal_reason(
+                builtin_recipe,
+                recipe_args.transport.is_none(),
+                gemini_extension_connected_without_capability(),
+            ) {
+                bail!("{reason}");
+            }
             let effective_allow_cdp_fallback = recipe_effective_allow_cdp_fallback(
                 recipe_args.allow_cdp_fallback,
                 &recipe_vars,
@@ -5336,7 +5612,11 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
             );
             if recipe_uses_extension_instance_selector(&recipe_vars) && !extension_native_will_route
             {
-                let site_flag = if is_claude { "--claude" } else { "--chatgpt" };
+                let site_flag = match builtin_recipe {
+                    Some(web_recipe::BuiltinWebRecipe::Claude) => "--claude",
+                    Some(web_recipe::BuiltinWebRecipe::Gemini) => "--gemini",
+                    _ => "--chatgpt",
+                };
                 bail!(
                     "{}",
                     extension_instance_selector_unavailable_message(site_flag)
@@ -5355,6 +5635,13 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
                     .entry("run_id".to_string())
                     .or_insert_with(claude_web::generate_run_id);
                 claude_web::mark_claude_url(run_id)?;
+            } else if builtin_recipe == Some(web_recipe::BuiltinWebRecipe::Gemini) {
+                ensure_gemini_neon_high_only(&recipe_args, &recipe_vars)?;
+                chatgpt_web::validate_thread_mode(recipe_vars.get("thread").map(String::as_str))?;
+                let run_id = recipe_vars
+                    .entry("run_id".to_string())
+                    .or_insert_with(gemini_web::generate_run_id);
+                gemini_web::mark_gemini_url(run_id)?;
             }
             let preflight_warnings = if is_claude {
                 let warnings = claude_recipe::inline_size_warnings(
@@ -5403,7 +5690,7 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
             )?;
             let live_attach_owner_is_present = probe_live_browser_routes
                 && live_attach_owner_present(&live_attach::inspect_daemon_sync());
-            let prefer_auto_connect = builtin_recipe.is_some()
+            let prefer_auto_connect = builtin_recipe.is_some_and(|b| b.has_cdp_drivers())
                 && !managed_profile_only
                 && !recipe_uses_exact_browser_context_selector(&recipe_vars)
                 && should_prefer_running_profile_auto_connect(
@@ -5437,6 +5724,7 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
                 extension_native_auto_selected,
                 &transports,
                 format,
+                builtin_recipe,
             );
             let manual_fallback = manual_browser_recipe_fallback(
                 &recipe_path,
@@ -5577,6 +5865,8 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
                         }
                         if matches!(transport, browser::RecipeTransport::ChromeExtensionNative)
                             && !effective_allow_cdp_fallback
+                            // Gemini has no CDP fallback; do not recommend it.
+                            && builtin_recipe != Some(web_recipe::BuiltinWebRecipe::Gemini)
                             && should_print_native_cdp_fallback_hint(
                                 recipe_args.thread.as_deref(),
                                 &err,
@@ -6508,6 +6798,7 @@ mod tests {
             sw_telemetry: None,
             recipes: vec!["chatgpt".to_string()],
             claude_ready: false,
+            gemini_ready: false,
             protocol_version: browser_extension_native::PROTOCOL_VERSION,
             detail: "test".to_string(),
         };
@@ -8188,6 +8479,86 @@ mod tests {
         );
     }
 
+    // Gemini's only non-native transport is the legacy agent-browser sequence.
+    #[test]
+    fn gemini_recipe_transports_are_agent_browser_only() {
+        let recipe = serde_saphyr::from_str::<browser::Recipe>(
+            r#"
+name: gemini
+steps:
+  - action: open
+    args: ["https://gemini.google.com/app"]
+"#,
+        )
+        .unwrap();
+        let transports =
+            browser::recipe_transports(&recipe, Some(web_recipe::BuiltinWebRecipe::Gemini));
+        assert_eq!(transports, vec![browser::RecipeTransport::AgentBrowser]);
+    }
+
+    // (c) The chrome-devtools-mcp runner refuses Gemini before building a spec,
+    // so a Gemini bundle can never reach the ChatGPT CDP driver.
+    #[tokio::test]
+    async fn chrome_devtools_mcp_runner_refuses_gemini() {
+        let ctx = test_app_context();
+        let mut recipe_args = thread_recipe_args(PathBuf::from("bundle.md"));
+        recipe_args.recipe = PathBuf::from("recipes/gemini.yaml");
+        let recipe_vars = BTreeMap::new();
+        let err = run_recipe_via_chrome_devtools_mcp(
+            &ctx,
+            &recipe_args,
+            &recipe_vars,
+            None,
+            OutputFormat::Json,
+            Some(web_recipe::BuiltinWebRecipe::Gemini),
+            &[],
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("supports only built-in web recipes"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    // (b) Ruling 5: a connected extension without the Gemini capability refuses
+    // on the default path; with an explicit transport or no such instance it
+    // proceeds.
+    #[test]
+    fn gemini_default_path_refuses_connected_instance_without_capability() {
+        let reason = gemini_default_path_refusal_reason(
+            Some(web_recipe::BuiltinWebRecipe::Gemini),
+            /* default_path */ true,
+            /* connected_without_capability */ true,
+        )
+        .expect("connected Gemini-less instance on the default path must refuse");
+        assert!(reason.contains("update --gemini"), "{reason}");
+        assert!(reason.contains("--transport agent-browser"), "{reason}");
+        // Explicit transport: no default-path refusal.
+        assert!(gemini_default_path_refusal_reason(
+            Some(web_recipe::BuiltinWebRecipe::Gemini),
+            false,
+            true,
+        )
+        .is_none());
+        // No connected Gemini-less instance: legacy agent-browser proceeds.
+        assert!(gemini_default_path_refusal_reason(
+            Some(web_recipe::BuiltinWebRecipe::Gemini),
+            true,
+            false,
+        )
+        .is_none());
+        // Not Gemini: unaffected.
+        assert!(gemini_default_path_refusal_reason(
+            Some(web_recipe::BuiltinWebRecipe::Chatgpt),
+            true,
+            true,
+        )
+        .is_none());
+    }
+
     #[test]
     fn prioritize_chatgpt_transports_for_running_profile_keeps_mcp_before_dev_browser_when_agent_browser_is_unavailable(
     ) {
@@ -8298,7 +8669,7 @@ mod tests {
 
     #[test]
     fn browser_check_site_scope_defaults_chatgpt_and_accepts_claude() {
-        let default = BrowserCheckArgs {
+        let args = |chatgpt: bool, claude: bool, gemini: bool| BrowserCheckArgs {
             profile: None,
             transport: None,
             cdp: None,
@@ -8306,27 +8677,26 @@ mod tests {
             profile_email: None,
             extension_instance_id: None,
             extension_profile_id: None,
-            chatgpt: false,
-            claude: false,
+            chatgpt,
+            claude,
+            gemini,
         };
         assert_eq!(
-            browser_check_site_scope(&default).unwrap(),
+            browser_check_site_scope(&args(false, false, false)).unwrap(),
             web_recipe::BuiltinWebRecipe::Chatgpt
         );
-        let claude = BrowserCheckArgs {
-            claude: true,
-            ..default
-        };
         assert_eq!(
-            browser_check_site_scope(&claude).unwrap(),
+            browser_check_site_scope(&args(true, false, false)).unwrap(),
+            web_recipe::BuiltinWebRecipe::Chatgpt
+        );
+        assert_eq!(
+            browser_check_site_scope(&args(false, true, false)).unwrap(),
             web_recipe::BuiltinWebRecipe::Claude
         );
-        let both = BrowserCheckArgs {
-            chatgpt: true,
-            claude: true,
-            ..claude
-        };
-        assert!(browser_check_site_scope(&both).is_err());
+        assert_eq!(
+            browser_check_site_scope(&args(false, false, true)).unwrap(),
+            web_recipe::BuiltinWebRecipe::Gemini
+        );
     }
 
     #[test]

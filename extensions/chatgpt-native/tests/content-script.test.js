@@ -1220,6 +1220,35 @@ test("content script fences a committed send when acceptance is unknown", async 
   }
 });
 
+test("content script passes a committed typed send error through unchanged", async () => {
+  const { send, hooks, restore } = await loadContentScript("send_upload_unproven", "https://gemini.google.com/app?_yoetz=run_upload_unproven");
+  try {
+    const job = { job_id: "job_upload_unproven", run_id: "run_upload_unproven", send_timeout_ms: 1000 };
+    assert.equal((await send({ type: "yoetz_prepare_job", job })).ok, true);
+    hooks.afterWaitForSendAccepted = () => {
+      const error = new Error("Gemini user turn shows 1 uploaded-file chip(s), expected 2; send not proven");
+      error.code = "send_upload_unproven";
+      error.phase = "send";
+      error.side_effect_started = true;
+      error.send_committed = true;
+      throw error;
+    };
+
+    const response = await send({ type: "yoetz_send_prompt", job, prompt: "review" });
+
+    // The typed, committed error must reach the CLI unchanged, not be masked
+    // as send_acceptance_unknown.
+    assert.equal(response.ok, false);
+    assert.equal(response.code, "send_upload_unproven");
+    assert.equal(response.phase, "send");
+    assert.equal(response.side_effect_started, true);
+    assert.equal(response.send_committed, true);
+    assert.match(response.error ?? response.message ?? "", /uploaded-file/);
+  } finally {
+    restore();
+  }
+});
+
 test("content script rejects final ChatGPT model drift before clicking send", async () => {
   const { send, hooks, restore } = await loadContentScript("send_model_guard", "https://chatgpt.com/?_yoetz=run_model_guard");
   try {

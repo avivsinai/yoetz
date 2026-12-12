@@ -70,7 +70,7 @@ for (const permission of requiredPermissions) {
     throw new Error(`missing required permission: ${permission}`);
   }
 }
-const expectedHostPermissions = ["https://chatgpt.com/*", "https://claude.ai/*"];
+const expectedHostPermissions = ["https://chatgpt.com/*", "https://claude.ai/*", "https://gemini.google.com/*"];
 if (JSON.stringify(hostPermissions) !== JSON.stringify(expectedHostPermissions)) {
   throw new Error(`host_permissions must be exactly ${JSON.stringify(expectedHostPermissions)}, got ${JSON.stringify(hostPermissions)}`);
 }
@@ -173,6 +173,7 @@ required = {
     "icons/icon-128.png",
     "src/chatgpt-dom.js",
     "src/claude-dom.js",
+    "src/gemini-dom.js",
     "src/chunks.js",
     "src/content-script.js",
     "src/protocol.js",
@@ -180,6 +181,7 @@ required = {
     "src/sites/chatgpt-backend.js",
     "src/sites/chatgpt.js",
     "src/sites/claude.js",
+    "src/sites/gemini.js",
     "src/sites/index.js",
 }
 with zipfile.ZipFile(zip_path) as archive:

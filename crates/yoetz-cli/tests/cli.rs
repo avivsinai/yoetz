@@ -392,7 +392,7 @@ fn browser_extension_status_requires_exactly_one_site_scope() {
         .args(["browser", "extension", "status", "--format", "json"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("--chatgpt or --claude"));
+        .stderr(predicate::str::contains("--chatgpt, --claude, or --gemini"));
 }
 
 #[test]

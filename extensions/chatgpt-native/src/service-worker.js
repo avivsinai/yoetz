@@ -4737,6 +4737,28 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
     }
     const postSend = isPostSendExtraction(job, extraction);
     const postSendAssistantActivity = isPostSendAssistantActivity(job, extraction, true);
+    // Adapter-declared terminal extraction failure (Gemini error rules (a) and
+    // (b)). Scoped to the job's OWN post-send turn: the driver reads the LATEST
+    // model-response, which on a follow-up run is the OLD answer until the new
+    // one mounts. Without the postSend gate, a previous error answer (a user
+    // retrying after a Gemini error) would fail the new job under rule (b)
+    // while the new answer is still coming. Checked before the is_generating
+    // branch: a stuck error turn reads aria-busy "true", so is_generating is
+    // true and would otherwise spin until the whole recipe timeout. Other
+    // adapters do not define terminalExtractionFailure.
+    if (postSend && typeof completion.terminalExtractionFailure === "function") {
+      if (!jobContinuationIsLive(job, continuationEpoch)) {
+        return null;
+      }
+      const terminal = completion.terminalExtractionFailure(extraction);
+      if (terminal) {
+        await failJob(job, terminal.code, terminal.message, {
+          phase: "response",
+          side_effect_started: true
+        });
+        return null;
+      }
+    }
     const currentFinalityStallSignature = isClaudeFinalityConflict(job, extraction)
       ? responseFinalityStallSignature(extraction)
       : null;
