@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Added
-- Gemini web recipe (`yoetz browser recipe --recipe gemini --bundle <file>`) on the chrome-extension-native transport: selects "Deeper analysis" (4 Neon) with High thinking, uploads the bundle, sends, waits, and returns the final answer. Native-extension-first: with a connected Gemini-capable extension the native driver runs; with no connected extension the legacy agent-browser sequence runs as on main; a connected extension without Gemini support refuses and names update --gemini and --transport agent-browser (Gemini has no CDP driver; conversation=/followup are native-only). Selection, upload proof, and finality are fail-closed and re-read structurally. This first PR does not cover rate-limit/sign-out pages, other models, or Canvas/Deep Research tools.
+- Gemini web recipe (`yoetz browser recipe --recipe gemini --bundle <file>`) on the chrome-extension-native transport: selects "Deeper analysis" (4 Neon) with High thinking, uploads the bundle, sends, waits, and returns the final answer. Native-extension-first: with a connected Gemini-capable extension the native driver runs; with no connected extension the legacy agent-browser sequence runs as on main; a connected extension without Gemini support refuses and names update --gemini and --transport agent-browser (Gemini has no CDP driver; conversation=/followup are native-only). Selection, upload proof, and finality are fail-closed and re-read structurally. This first PR does not cover rate-limit/sign-out pages, other models, or Canvas/Deep Research tools. The native path is tested on captured pages; a live end-to-end run is not done yet.
 
 ## [0.5.109] - 2026-12-11
 ### Fixed

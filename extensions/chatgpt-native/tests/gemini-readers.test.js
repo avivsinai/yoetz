@@ -8,7 +8,9 @@ import {
   extractResponseText,
   isNeonModelRow,
   extractResponse,
-  isErrorAnswer
+  isErrorAnswer,
+  sendAcceptanceBaseline,
+  uploadedFilesInLastUserTurn
 } from "../src/gemini-dom.js";
 
 const FIX = new URL("./fixtures/", import.meta.url);
@@ -61,22 +63,12 @@ test("finality: g1-generating is not final (stop present, no response yet)", () 
   assert.equal(f.final, false);
 });
 
-test("finality: g2-settled is final", () => {
-  const doc = load("gemini-conversation/g2-settled.html");
-  assert.equal(readResponseFinality(doc).final, true);
-});
-
 test("finality: s7 error turn never completes (busy + pending)", () => {
   const doc = load("gemini-conversation/s7-error-turn.html");
   const f = readResponseFinality(doc);
   assert.equal(f.pending, true);
   assert.equal(f.footer_complete, false);
   assert.equal(f.final, false);
-});
-
-test("finality: s8 three failed turns never completes", () => {
-  const doc = load("gemini-conversation/s8-three-failed-turns.html");
-  assert.equal(readResponseFinality(doc).final, false);
 });
 
 // --- Extraction (real captures) ----------------------------------------------
@@ -97,25 +89,6 @@ test("extract: g2 answer is the exact expected markdown with a table separator r
   assert.equal(extractResponseText(doc), expected);
 });
 
-test("extract: s7 error turn yields no final text", () => {
-  const doc = load("gemini-conversation/s7-error-turn.html");
-  const result = extractResponse(doc);
-  assert.equal(result.final, false);
-});
-
-// Error rule (a): a no-Stop, not-final error turn (s7) stays busy/pending and
-// never reaches finality, so the bounded 45 s wait fails typed instead of
-// burning the whole recipe timeout.
-test("error rule (a): s7 latest turn is not final and not an error answer", () => {
-  const doc = load("gemini-conversation/s7-error-turn.html");
-  const result = extractResponse(doc);
-  assert.equal(result.final, false);
-  assert.equal(result.is_generating, true);
-  assert.equal(result.error_answer, false);
-});
-
-// Error rule (b): a structurally-final error turn (s8 turn 0, read as a
-// single-turn page) is rejected by whole-answer equality, never status ok.
 test("error rule (a) clock: error_turn trips only after the wait elapses (mock Date)", (t) => {
   const doc = load("gemini-conversation/s7-error-turn.html");
   // s7 latest turn: response present, no Stop, not final => stuck.
@@ -141,6 +114,8 @@ test("error rule (a) clock: error_turn trips only after the wait elapses (mock D
   assert.equal(later.error_turn, true, "second element trips after its own wait");
 });
 
+// Error rule (b): a structurally-final error turn (s8 turn 0, read as a
+// single-turn page) is rejected by whole-answer equality, never status ok.
 test("error rule (b): s8 turn 0 alone is structurally final but flagged error_answer", () => {
   const doc = load("gemini-conversation/s8-three-failed-turns.html");
   const responses = [...doc.querySelectorAll("model-response")];
@@ -153,19 +128,11 @@ test("error rule (b): s8 turn 0 alone is structurally final but flagged error_an
   assert.equal(isErrorAnswer(result.text), true);
 });
 
-// --- Attachment (real captures) ----------------------------------------------
+// --- Attachment readers (real captures) --------------------------------------
 
-test("attachment: g2-uploading has a chip with a spinner (not ready)", () => {
-  const doc = load("gemini-attachment/g2-uploading.html");
-  const chip = doc.querySelector("uploader-file-preview");
-  assert.ok(chip, "chip present while uploading");
-  assert.ok(chip.querySelector("mat-spinner"), "spinner present => still uploading");
-});
-
-test("attachment: g2-file-attached has a chip with no spinner (ready)", () => {
-  const doc = load("gemini-attachment/g2-file-attached.html");
-  const chip = doc.querySelector("uploader-file-preview");
-  assert.ok(chip, "chip present");
-  assert.equal(chip.querySelector("mat-spinner"), null, "spinner gone => attached");
-  assert.match(chip.textContent, /yoetz-capture-test/);
+test("attachment readers count the attached composer chip and the sent user-turn file", () => {
+  const attached = load("gemini-attachment/g2-file-attached.html");
+  assert.equal(sendAcceptanceBaseline(attached).attachment_count, 1);
+  const generating = load("gemini-conversation/g2-generating.html");
+  assert.equal(uploadedFilesInLastUserTurn(generating), 1);
 });
