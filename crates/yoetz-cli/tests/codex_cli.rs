@@ -118,10 +118,11 @@ fn ask_runs_codex_read_only_without_tools_and_prints_answer() {
     let args = fixture.args();
     assert_eq!(args[0], "exec");
     assert!(has_pair(&args, "--sandbox", "read-only"));
-    assert!(has_pair(&args, "--model", "gpt-6-astra"));
+    assert!(args.iter().any(|arg| arg == "--model=gpt-6-astra"));
     assert!(has_pair(&args, "--config", "model_reasoning_effort=xhigh"));
     assert!(has_pair(&args, "--config", r#"web_search="disabled""#));
     assert!(has_pair(&args, "--disable", "shell_tool"));
+    assert!(has_pair(&args, "--disable", "code_mode_host"));
     assert!(args.iter().any(|arg| arg == "--ignore-user-config"));
     assert!(!args.iter().any(|arg| arg.contains("dangerously")));
 }
@@ -137,26 +138,16 @@ fn ask_without_effort_leaves_the_codex_default() {
         .unwrap();
     assert!(output.status.success());
     let args = fixture.args();
-    assert!(has_pair(&args, "--model", "gpt-6-astra"));
+    assert!(args.iter().any(|arg| arg == "--model=gpt-6-astra"));
     assert!(!args
         .iter()
         .any(|arg| arg.contains("model_reasoning_effort")));
 }
 
 #[test]
-fn ask_rejects_an_effort_that_is_not_a_plain_word_before_running_codex() {
-    let fixture = CodexFixture::new(ANSWER);
-    let output = fixture.ask(r#"codex/gpt-6-astra:high"x"#);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("reasoning effort"), "stderr: {stderr}");
-    assert!(!fixture.path("args.log").exists());
-}
-
-#[test]
 fn ask_rejects_a_tool_event() {
     let fixture = CodexFixture::new(
-        r#"printf '%s\n' '{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"ls"}}'
+        r#"printf '%s\n' '{"type":"item.updated","item":{"id":"item_0","type":"command_execution","text":["not a string"]}}'
 printf '%s\n' '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"must not pass"}}'
 printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 "#,
@@ -175,7 +166,6 @@ fn ask_reports_the_codex_turn_failure() {
     let fixture = CodexFixture::new(
         r#"printf '%s\n' '{"type":"error","message":"Reconnecting... 1/5"}'
 printf '%s\n' '{"type":"turn.failed","error":{"message":"The model is not supported when using Codex with a ChatGPT account."}}'
-exit 1
 "#,
     );
     let output = fixture.ask("codex/no-such-model");

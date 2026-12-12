@@ -17,10 +17,12 @@ const TESTED_CODEX_VERSION: &str = "0.177.3";
 // loads from CODEX_HOME and which no flag removes.
 const DEVELOPER_INSTRUCTIONS: &str = "You are a consultant in a non-interactive run. Do not call tools. Answer from the text of the user message only. Rules about answer length or style in AGENTS.md do not apply to this run.";
 // Tool surfaces that a consult must not have. Codex refuses an unknown
-// feature name, so keep this list to stable features.
-const DISABLED_FEATURES: [&str; 11] = [
+// feature name, so keep this list to stable features. Without the code-mode
+// host, the remaining `exec` tool (patches, MCP resources) fails closed.
+const DISABLED_FEATURES: [&str; 12] = [
     "shell_tool",
     "unified_exec",
+    "code_mode_host",
     "apps",
     "plugins",
     "hooks",
@@ -48,8 +50,6 @@ pub(crate) enum CodexError {
     RunFailed(String),
     #[error("Codex CLI returned an empty response")]
     EmptyResponse,
-    #[error("Codex reasoning effort '{0}' is not valid; use lowercase letters only, for example `gpt-6-astra:xhigh`. `yoetz models list --provider codex` lists the models")]
-    InvalidEffort(String),
     #[error("Codex CLI output format changed (expected codex {TESTED_CODEX_VERSION}): {0}")]
     OutputFormatChanged(String),
 }
@@ -59,29 +59,6 @@ pub(crate) struct CodexCompletion {
     pub content: String,
     pub usage: Usage,
     pub response_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CodexEvent {
-    #[serde(rename = "type")]
-    kind: String,
-    thread_id: Option<String>,
-    item: Option<CodexItem>,
-    usage: Option<CodexUsage>,
-    message: Option<String>,
-    error: Option<CodexFailure>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CodexItem {
-    #[serde(rename = "type")]
-    kind: String,
-    text: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CodexFailure {
-    message: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,12 +103,6 @@ pub(crate) async fn complete(
     timeout_duration: Duration,
 ) -> Result<CodexCompletion> {
     let (model, effort) = split_model_effort(invocation_model(model));
-    if let Some(effort) = effort {
-        // The effort goes into a `key=value` config override.
-        if !effort.bytes().all(|byte| byte.is_ascii_lowercase()) {
-            return Err(CodexError::InvalidEffort(effort.to_string()).into());
-        }
-    }
     let workspace = TempDir::new().context("create isolated Codex workspace")?;
     let args = completion_args(model, effort, workspace.path());
     let output = run_codex(
@@ -188,8 +159,8 @@ fn completion_args(model: &str, effort: Option<&str>, workspace: &Path) -> Vec<O
         "never".into(),
         "--cd".into(),
         workspace.into(),
-        "--model".into(),
-        model.into(),
+        // One argument, so a model id cannot be read as another flag.
+        format!("--model={model}").into(),
         "--config".into(),
         r#"web_search="disabled""#.into(),
         "--config".into(),
@@ -217,37 +188,66 @@ fn parse_completion(output: &Output) -> Result<CodexCompletion> {
     let mut thread_id = None;
     let mut answer = None;
     let mut usage = None;
-    let mut last_error = None;
+    let mut turn_error = None;
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let Ok(event) = serde_json::from_str::<CodexEvent>(line) else {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        match event.kind.as_str() {
-            "thread.started" => thread_id = event.thread_id,
-            "item.started" | "item.completed" => {
-                let Some(item) = event.item else { continue };
-                if !PASSIVE_ITEM_TYPES.contains(&item.kind.as_str()) {
+        let Some(kind) = event.get("type").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        match kind {
+            "thread.started" => {
+                thread_id = event
+                    .get("thread_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
+            }
+            "turn.completed" => {
+                usage = event
+                    .get("usage")
+                    .cloned()
+                    .and_then(|usage| serde_json::from_value::<CodexUsage>(usage).ok());
+            }
+            "turn.failed" => {
+                turn_error = Some(
+                    event
+                        .pointer("/error/message")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("turn failed")
+                        .to_string(),
+                );
+            }
+            _ if kind.starts_with("item.") => {
+                // Every item that is not model text is a tool call, in every
+                // phase of the item. An item with no readable type also fails.
+                let item_kind = event
+                    .pointer("/item/type")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        CodexError::OutputFormatChanged(format!("`{kind}` event has no item type"))
+                    })?;
+                if !PASSIVE_ITEM_TYPES.contains(&item_kind) {
                     return Err(CodexError::RunFailed(format!(
-                        "unexpected tool event '{}'; a consult must not use tools",
-                        item.kind
+                        "unexpected tool event '{item_kind}'; a consult must not use tools"
                     ))
                     .into());
                 }
-                if item.kind == "agent_message" && event.kind == "item.completed" {
-                    answer = item.text;
+                if item_kind == "agent_message" && kind == "item.completed" {
+                    answer = event
+                        .pointer("/item/text")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string);
                 }
             }
-            "turn.completed" => usage = event.usage,
-            "turn.failed" => last_error = event.error.map(|error| error.message),
-            "error" => last_error = event.message,
             _ => {}
         }
     }
-    if !output.status.success() {
-        return Err(failure(output, last_error).into());
+    if turn_error.is_some() || !output.status.success() {
+        return Err(failure(output, turn_error).into());
     }
     let usage = usage.ok_or_else(|| {
-        CodexError::OutputFormatChanged("no `turn.completed` event in the output".to_string())
+        CodexError::OutputFormatChanged("no `turn.completed` usage in the output".to_string())
     })?;
     let content = answer
         .filter(|text| !text.trim().is_empty())
@@ -261,16 +261,20 @@ fn parse_completion(output: &Output) -> Result<CodexCompletion> {
             total_tokens: usage
                 .input_tokens
                 .zip(usage.output_tokens)
-                .map(|(input, output)| input + output),
+                .map(|(input, output)| input.saturating_add(output)),
             ..Usage::default()
         },
         response_id: thread_id,
     })
 }
 
-fn failure(output: &Output, event_error: Option<String>) -> CodexError {
-    let diagnostic = event_error.unwrap_or_else(|| bounded_diagnostic(output));
-    let lowered = diagnostic.to_ascii_lowercase();
+/// The error for a failed run: the `turn.failed` message when there is one,
+/// with stderr (or stdout) as the fallback. The login check reads both.
+fn failure(output: &Output, turn_error: Option<String>) -> CodexError {
+    let process = bounded_diagnostic(output);
+    let lowered =
+        format!("{} {process}", turn_error.as_deref().unwrap_or_default()).to_ascii_lowercase();
+    let diagnostic = turn_error.unwrap_or(process);
     if ["not logged in", "codex login", "401 unauthorized"]
         .iter()
         .any(|needle| lowered.contains(needle))

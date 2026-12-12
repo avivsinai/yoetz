@@ -35,7 +35,7 @@ defaults and the rules that `--help` does not state.
   (`ask`, `council`, `review`). `--output-schema <path>` validates Yoetz's own
   result envelope before `--output-final <path>` is written. Do not mix them up.
 - Global `--timeout-secs` (default 180) bounds provider HTTP calls and local
-  Cursor calls.
+  CLI calls (Cursor, Antigravity, Codex).
 - Sessions live in `~/.yoetz/sessions/<id>/`. `ask --no-session` (or trusted
   config `[sessions] no_session = true`) writes no artifacts; its artifact
   paths are empty or null, so do not build paths from them. Trusted
@@ -217,8 +217,9 @@ yoetz ask -p "Review this" -f "src/*.rs" \
 
 Use `codex/<model>[:<effort>]` in a mixed council. Yoetz runs `codex exec`
 read-only in an empty temporary workspace, without the user's `config.toml`,
-with the shell, web search, apps, plugins and hooks off. Any tool event is an
-error. Codex still loads the global `AGENTS.md`: Yoetz tells the model to ignore
+with the shell, code mode, web search, apps, plugins and hooks off. Any tool
+event is an error, so do not use the `ultra` effort (it delegates to
+sub-agents). Raise `--timeout-secs` for a high effort on a large bundle. Codex still loads the global `AGENTS.md`: Yoetz tells the model to ignore
 its length and style rules. The unsupported-options rules are the same as for
 Cursor. GPT Pro stays web-only: use the `chatgpt` browser recipe for it.
 
