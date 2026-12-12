@@ -279,6 +279,34 @@ Through Yoetz, Cursor is text only: media, response schemas, explicit
 output-token limits, and dollar budgets fail closed. `--temperature` accepts
 only the default `0.1`.
 
+### Consult through Codex CLI
+
+Yoetz can use an authenticated local Codex CLI (`codex`) as a text backend, for
+example for a model that your ChatGPT plan offers in Codex. Run `codex login`
+once, then:
+
+```bash
+yoetz models list --provider codex --format json
+yoetz ask -p "Find the root cause in this error path" -f "crates/**/*.rs" \
+  --provider codex --model gpt-6-astra:xhigh --format json
+
+# In a mixed council, prefix the Codex model so routing stays explicit:
+yoetz council -p "Challenge this design" \
+  --models "codex/gpt-6-astra:xhigh,$OTHER_MODEL" --format json
+```
+
+The model id is `<model>[:<effort>]`. Without `:<effort>`, Codex uses the
+default reasoning effort of the model. Codex refuses a model or an effort that
+your account does not have.
+
+Yoetz runs `codex exec` in an empty temporary workspace with the read-only
+sandbox, without your `config.toml` and rules, and with the shell, web search,
+apps, plugins, hooks, browser and computer tools off. Any tool event in the
+output fails the consult. Codex always loads the global `AGENTS.md` from
+`CODEX_HOME`: no flag removes it, so Yoetz adds a developer instruction that
+tells the model to ignore its length and style rules. The unsupported-options
+rules are the same as for Cursor. The run is not saved as a Codex session.
+
 ### Consult through Antigravity CLI
 
 Yoetz can use an authenticated local Antigravity CLI (`agy`) as a text backend.

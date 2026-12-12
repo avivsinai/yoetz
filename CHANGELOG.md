@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- New `codex` provider: `yoetz ask`, `review` and `council` can consult a model through an authenticated local Codex CLI, with no API key. Use `--provider codex --model gpt-6-astra:xhigh` or `codex/gpt-6-astra:xhigh` in a council. The optional `:<effort>` suffix sets the reasoning effort. `yoetz models list --provider codex` lists the models. The run is read-only in an empty temporary workspace with the shell, web search, apps, plugins and hooks off, and any tool event fails the consult.
 
 ## [0.5.109] - 2026-12-11
 ### Fixed

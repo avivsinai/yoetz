@@ -143,6 +143,7 @@ approve it.
 | `litellm` | `LITELLM_API_KEY` plus `[providers.litellm] base_url` in `~/.config/yoetz/config.toml` |
 | `cursor` | an authenticated local `cursor-agent` (or `agent`); no key |
 | `agy` | an authenticated local `agy`; no API key |
+| `codex` | an authenticated local `codex` (`codex login`); no API key |
 
 Use the provider that matches the user's key: with only `OPENAI_API_KEY`, use
 `--provider openai` and an OpenAI-family ID.
@@ -205,6 +206,21 @@ gap.
 Use `agy/<model>` in a mixed council. The unsupported-options rules are the
 same as for Cursor. Antigravity saves conversations; no no-save option is
 documented.
+
+**Codex (`codex`).** Use a model id from `yoetz models list --provider codex`,
+with an optional `:<effort>` suffix for the reasoning effort:
+
+```bash
+yoetz ask -p "Review this" -f "src/*.rs" \
+  --provider codex --model gpt-6-astra:xhigh --format json
+```
+
+Use `codex/<model>[:<effort>]` in a mixed council. Yoetz runs `codex exec`
+read-only in an empty temporary workspace, without the user's `config.toml`,
+with the shell, web search, apps, plugins and hooks off. Any tool event is an
+error. Codex still loads the global `AGENTS.md`: Yoetz tells the model to ignore
+its length and style rules. The unsupported-options rules are the same as for
+Cursor. GPT Pro stays web-only: use the `chatgpt` browser recipe for it.
 
 ## Browser recipes (ChatGPT Pro, Claude)
 

@@ -4,6 +4,7 @@ use std::env;
 use yoetz_core::config::Config;
 
 pub mod agy;
+pub mod codex;
 pub mod cursor;
 pub mod gemini;
 pub mod openai;
@@ -50,5 +51,26 @@ pub fn default_api_key_env(provider: &str) -> Option<String> {
         "litellm" => Some("LITELLM_API_KEY".to_string()),
         "gemini" => Some("GEMINI_API_KEY".to_string()),
         _ => None,
+    }
+}
+
+/// Split a local-CLI model id `<model>[:<effort>]` into its model and effort.
+pub(crate) fn split_model_effort(model: &str) -> (&str, Option<&str>) {
+    match model.rsplit_once(':') {
+        Some((name, effort)) if !name.is_empty() && !effort.is_empty() => (name, Some(effort)),
+        _ => (model, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_model_effort;
+
+    #[test]
+    fn split_model_effort_takes_the_suffix_after_the_last_colon() {
+        assert_eq!(split_model_effort("fable:max"), ("fable", Some("max")));
+        assert_eq!(split_model_effort("fable"), ("fable", None));
+        assert_eq!(split_model_effort(":max"), (":max", None));
+        assert_eq!(split_model_effort("fable:"), ("fable:", None));
     }
 }
