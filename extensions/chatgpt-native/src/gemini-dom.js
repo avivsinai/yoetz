@@ -18,12 +18,10 @@ const GEMINI_ORIGIN = "https://gemini.google.com";
 
 // --- Picker -----------------------------------------------------------------
 const PICKER_TRIGGER_SELECTOR = "button[data-test-id='bard-mode-menu-button']";
-const PICKER_MENU_SELECTOR = "gem-menu#gem-mode-menu";
 // Model rows carry data-mode-id; thinking-level rows (Low/Medium/High) do not.
 const MODEL_ROW_SELECTOR = "gem-menu-item[role='menuitemradio'][data-mode-id]";
 // The mode-menu item that opens the thinking submenu (aria-haspopup="true").
 const THINKING_TRIGGER_SELECTOR = "gem-menu-item[role='menuitem'][aria-haspopup='true']";
-const THINKING_TRIGGER_LABEL = "thinking level";
 // The model the design pins: sublabel exactly "4 Neon" + thinking High.
 const TARGET_MODEL_SUBLABEL = "4 neon";
 const TARGET_THINKING = "high";
@@ -542,6 +540,10 @@ export async function configureModelState(root, job = {}) {
     && state.thinking_shape_valid
     && (state.checked_thinking?.title ?? "").toLowerCase().startsWith(TARGET_THINKING);
   if (alreadySelected) {
+    // Read the diagnostics BEFORE closing the menu: the closed menu is removed
+    // from the DOM, so reading after closePickerMenu would find no checked
+    // Neon/High rows and the adapter would refuse an already-selected profile.
+    const diagnostics = modelSelectionDiagnostics(root);
     const menuClosed = await closePickerMenu(root, trigger);
     await sleep(MODEL_MENU_SETTLE_MS);
     return {
@@ -551,7 +553,7 @@ export async function configureModelState(root, job = {}) {
       menuClosed,
       model_proof_kind: null,
       ...(menuClosed ? {} : { warning: "Gemini mode picker remained open after Escape; refusing to send" }),
-      ...modelSelectionDiagnostics(root)
+      ...diagnostics
     };
   }
 
@@ -643,8 +645,7 @@ export async function resetModelSelectionState(root) {
   if (!trigger) {
     return { reset: true, picker_was_open: false };
   }
-  const pickerWasOpen = trigger.getAttribute("aria-expanded") === "true"
-    || Boolean(root.querySelector(PICKER_MENU_SELECTOR));
+  const pickerWasOpen = pickerMountedOpen(root, trigger);
   if (pickerWasOpen && !await closePickerMenu(root, trigger)) {
     throw commandError(
       "model_picker_close_failed",
@@ -772,8 +773,11 @@ export async function insertPrompt(root, prompt, options = {}) {
     }
     root.execCommand("insertText", false, text);
     // execCommand returning true is not proof: re-read the composer and require
-    // its normalized text to equal the normalized prompt.
-    if (normalizeText(composer.textContent) !== normalizeText(text)) {
+    // its text to equal the prompt. Quill holds each line in its own <p>, so
+    // textContent joins blocks with no separator ("a\nb" -> "ab") while the
+    // prompt keeps its newline. Compare with ALL whitespace removed on both
+    // sides so a multi-line prompt is not refused as prompt_insert_unverified.
+    if (composer.textContent.replace(/\s+/g, "") !== text.replace(/\s+/g, "")) {
       throw commandError(
         "prompt_insert_unverified",
         "Gemini composer text did not match the prompt after insertText",
@@ -827,25 +831,29 @@ export async function waitForSendAccepted(root, baseline = {}, options = {}) {
     const userCount = userTurnCount(root);
     const responseCount = responseRoots(root).length;
     const generating = isResponseGenerating(root);
-    const newTurn = userCount > Number(baseline.user_count ?? 0)
+    const newUserTurn = userCount > Number(baseline.user_count ?? 0);
+    const newTurn = newUserTurn
       || responseCount > Number(baseline.response_count ?? 0)
       || generating;
     if (!newTurn) return null;
     // Post-send upload proof (design pt5 / finding 13): when files were
-    // uploaded, the latest user-query must hold exactly that many
+    // uploaded, the NEW user-query must hold exactly that many
     // [data-test-id="uploaded-file"]. The chip arrives with the user turn
     // (g2-generating); allow a short bounded wait for render lag, then fail
-    // typed with a committed send.
+    // typed with a committed send. On a follow-up the LAST user-query can
+    // still be the OLD turn (generating alone, or a higher response count,
+    // without a new user-query), so the proof requires a NEW user turn
+    // (userCount > baseline.user_count); otherwise keep waiting on the bound.
     if (expectedUploads > 0) {
-      const inTurn = uploadedFilesInLastUserTurn(root);
-      if (inTurn === expectedUploads) {
+      const inTurn = newUserTurn ? uploadedFilesInLastUserTurn(root) : 0;
+      if (newUserTurn && inTurn === expectedUploads) {
         return { accepted: true, user_count: userCount, assistant_count: responseCount, response_count: responseCount };
       }
       if (!turnSeenAtMs) turnSeenAtMs = Date.now();
       if (Date.now() - turnSeenAtMs >= chipWaitMs) {
         throw commandError(
           "send_upload_unproven",
-          `Gemini user turn shows ${inTurn} uploaded-file chip(s), expected ${expectedUploads}; send not proven`,
+          `Gemini new user turn shows ${inTurn} uploaded-file chip(s), expected ${expectedUploads}; send not proven`,
           { phase: "send", side_effect_started: true, send_committed: true }
         );
       }
@@ -978,6 +986,7 @@ export function extractResponse(root = document, options = {}) {
       text: "",
       is_generating: isGenerating,
       response_count: responses.length,
+      assistant_count: responses.length,
       response_identity: responseIdentity,
       turn_index: responses.length - 1,
       final: false,
@@ -990,6 +999,7 @@ export function extractResponse(root = document, options = {}) {
     text,
     is_generating: isGenerating,
     response_count: responses.length,
+    assistant_count: responses.length,
     response_identity: responseIdentity,
     turn_index: responses.length - 1,
     final: finality.final && !errorAnswer && !errorTurn,
@@ -1138,7 +1148,10 @@ async function waitFor(read, timeoutMs) {
 async function waitForGeminiState(root, read, timeoutMs, detail, target) {
   try {
     return await waitFor(() => {
-      const handoff = classifyWaitManualHandoff({ url: globalThis.location?.href, title: root.title });
+      // Use the composer's transcript-free handoff context: when a composer is
+      // present the title is empty, so a conversation chat titled e.g. "Rate
+      // limit design" is not misread as a rate-limit/sign-in wall (yz-2fz class).
+      const handoff = classifyWaitManualHandoff({ url: globalThis.location?.href, title: manualHandoffContext(root).title });
       if (handoff) {
         throw commandError(handoff.state, handoff.message, detail);
       }

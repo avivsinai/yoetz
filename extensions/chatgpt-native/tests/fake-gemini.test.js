@@ -12,6 +12,7 @@ import {
   isResponseGenerating,
   confirmGenerationStopped
 } from "../src/gemini-dom.js";
+import { geminiSiteAdapter } from "../src/sites/gemini.js";
 
 // A scripted Gemini page: jsdom document + click handlers that simulate the
 // Angular menu/upload/send behavior the driver depends on. Every driver
@@ -41,7 +42,6 @@ function makePickerPage({ initialThinking = "low" } = {}) {
     trigger.setAttribute("aria-expanded", "true");
     // Mode menu (gem-menu #1): model rows + the thinking-submenu trigger.
     const modeMenu = doc.createElement("gem-menu");
-    modeMenu.id = "gem-mode-menu";
     const models = [
       { id: "a1", label: "Everyday help", sub: "4 Hydrogen", key: "everyday" },
       { id: "b2", label: "Deeper analysis", sub: "4 Neon", key: "neon" }
@@ -96,6 +96,7 @@ test("configureModelState selects Neon and switches thinking Low -> High", async
   assert.equal(result.neonVerified, true);
   assert.equal(result.highVerified, true);
   assert.equal(result.menuClosed, true);
+  assert.equal(geminiSiteAdapter.isAcceptableModelSelection(result), true, JSON.stringify(result));
 });
 
 test("configureModelState is acceptable when Neon High is already selected", async () => {
@@ -104,6 +105,7 @@ test("configureModelState is acceptable when Neon High is already selected", asy
   const result = await configureModelState(page.doc, { model_selection_timeout_ms: 2000 });
   assert.equal(page.state.thinking, "high");
   assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(geminiSiteAdapter.isAcceptableModelSelection(result), true, JSON.stringify(result));
 });
 
 function makeUploadPage() {
@@ -210,6 +212,47 @@ function makeConversationPage() {
   };
 }
 
+test("insertPrompt ignores a conversation tab title that mentions rate limit", async () => {
+  const dom = new JSDOM(`<!DOCTYPE html><html><head><title>Rate limit design - Gemini</title></head><body>
+    <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" role="textbox"></div></rich-textarea>
+    <div data-test-id="send-button-container"><button aria-label="Send message"></button></div>
+  </body></html>`, { url: "https://gemini.google.com/app/abc123" });
+  const doc = dom.window.document;
+  const editor = doc.querySelector(".ql-editor");
+  doc.execCommand = (_cmd, _ui, value) => {
+    editor.innerHTML = `<p>${value}</p>`;
+    editor.classList.remove("ql-blank");
+    return true;
+  };
+  doc.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+  doc.createRange = () => ({ selectNodeContents() {} });
+  // A composer is present, so the chat title must NOT be classified as a
+  // rate-limit wall: insertPrompt resolves instead of throwing rate_limited.
+  await insertPrompt(doc, "hello");
+  assert.equal(editor.textContent, "hello");
+});
+
+test("insertPrompt accepts a multi-line prompt (Quill per-line <p> blocks)", async () => {
+  const dom = new JSDOM(`<!DOCTYPE html><html><body>
+    <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" role="textbox"></div></rich-textarea>
+    <div data-test-id="send-button-container"><button aria-label="Send message"></button></div>
+  </body></html>`, { url: "https://gemini.google.com/app" });
+  const doc = dom.window.document;
+  const editor = doc.querySelector(".ql-editor");
+  // Quill holds each line in its own <p>; textContent then joins blocks with
+  // no separator ("line one\nline two" -> "line oneline two").
+  doc.execCommand = (_cmd, _ui, value) => {
+    editor.innerHTML = String(value).split("\n").map((line) => `<p>${line}</p>`).join("");
+    editor.classList.remove("ql-blank");
+    return true;
+  };
+  doc.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+  doc.createRange = () => ({ selectNodeContents() {} });
+  // Must NOT throw prompt_insert_unverified on a two-line bundle prompt.
+  await insertPrompt(doc, "line one\nline two");
+  assert.equal(editor.querySelectorAll("p").length, 2);
+});
+
 test("send + extract: generating is not final, settled is final with the answer", async () => {
   const page = makeConversationPage();
   await insertPrompt(page.doc, "What is 2+3?");
@@ -260,6 +303,38 @@ test("waitForSendAccepted fails typed when the user turn shows fewer uploaded fi
   doc.getElementById("turns").innerHTML = `
     <user-query>prompt<span data-test-id="uploaded-file">a.md</span></user-query>
     <model-response><message-content><div class="markdown" aria-busy="true"><p>partial</p></div></message-content></model-response>`;
+  await assert.rejects(
+    waitForSendAccepted(doc, baseline, { timeoutMs: 5000, uploadedChipWaitMs: 200 }),
+    (error) => error?.code === "send_upload_unproven"
+      && error?.side_effect_started === true
+      && error?.send_committed === true
+  );
+});
+
+test("waitForSendAccepted does not accept the OLD user turn upload on a follow-up", async () => {
+  const dom = new JSDOM(`<!DOCTYPE html><html><body>
+    <rich-textarea><div class="ql-editor ql-blank" contenteditable="true" role="textbox"></div></rich-textarea>
+    <div id="turns"></div>
+  </body></html>`, { url: "https://gemini.google.com/app/abc" });
+  const doc = dom.window.document;
+  // Follow-up: one file was uploaded for the NEW prompt; baseline composer chip.
+  const chipHost = doc.createElement("div");
+  chipHost.innerHTML = "<uploader-file-preview>new.md</uploader-file-preview>";
+  doc.body.appendChild(chipHost);
+  // The pre-existing conversation already holds ONE user turn with its own file.
+  doc.getElementById("turns").innerHTML = `
+    <user-query>old prompt<span data-test-id="uploaded-file">old.md</span></user-query>`;
+  const baseline = sendAcceptanceBaseline(doc);
+  assert.equal(baseline.attachment_count, 1);
+  assert.equal(baseline.user_count, 1);
+  // After send: composer chip gone, a Stop control appears (generating), but NO
+  // new user-query mounts yet. The only user-query is still the OLD turn.
+  chipHost.remove();
+  const stop = doc.createElement("button");
+  stop.setAttribute("aria-label", "Stop response");
+  doc.body.appendChild(stop);
+  // The old turn's uploaded-file must NOT satisfy the proof: it stays waiting
+  // and fails typed after the bound rather than accepting.
   await assert.rejects(
     waitForSendAccepted(doc, baseline, { timeoutMs: 5000, uploadedChipWaitMs: 200 }),
     (error) => error?.code === "send_upload_unproven"

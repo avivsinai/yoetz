@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { uint8ArrayToBase64 } from "../src/chunks.js";
+import { readFileSync } from "node:fs";
+import { JSDOM } from "jsdom";
+import { extractResponse as geminiExtractResponse } from "../src/gemini-dom.js";
+
+const GEMINI_FIX = new URL("./fixtures/", import.meta.url);
+function geminiDoc(rel) {
+  return new JSDOM(readFileSync(new URL(rel, GEMINI_FIX), "utf8"), { url: "https://gemini.google.com/app" }).window.document;
+}
 
 const TEST_CONTENT_SCRIPT_BUILD = "0.5.109";
 
@@ -808,6 +816,122 @@ test("service worker fails a Gemini job typed when the adapter reports a termina
     );
     assert.equal(error.payload.code, "assistant_error_turn", JSON.stringify(error.payload));
     assert.equal(error.payload.side_effect_started, true);
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
+test("a Gemini job completes on the settled answer (real extractResponse on fixtures)", async () => {
+  const originalChrome = globalThis.chrome;
+  const port = makePort();
+  let sent = false;
+  let postSendReads = 0;
+  const conversationId = "c3d4e5f60718293a";
+  const g1Expected = "- 2\n- 3\n- 5\n\n```python\nprimes = [2, 3, 5]\nprint(primes)\n```\n\nWant me to show how to generate prime numbers up to a given limit in Python?";
+  const attachedDoc = geminiDoc("gemini-attachment/g2-file-attached.html");
+  const generatingDoc = geminiDoc("gemini-conversation/g1-generating.html");
+  const settledDoc = geminiDoc("gemini-conversation/g1-settled.html");
+
+  globalThis.chrome = chromeStub({
+    port,
+    tabs: {
+      create: async () => ({ id: 93 }),
+      get: async (id) => ({ id, status: "complete", url: `https://gemini.google.com/app?_yoetz=run_job_gemini_happy` }),
+      sendMessage: async (_id, message) => {
+        switch (message.type) {
+          case "yoetz_probe":
+            return { ok: true, payload: { recipe: "gemini", url: "https://gemini.google.com/app" } };
+          case "yoetz_prepare_job":
+            return { ok: true, payload: { manual_handoff: null } };
+          case "yoetz_configure_model":
+            return {
+              ok: true,
+              payload: {
+                status: "selected",
+                requested_model: "neon-high",
+                model_proof_kind: null,
+                neonVerified: true,
+                highVerified: true,
+                menuClosed: true,
+                model_used: "Neon High"
+              }
+            };
+          case "yoetz_upload_file":
+            return { ok: true, payload: { filename: message.file.filename, size: 4 } };
+          case "yoetz_send_prompt":
+            sent = true;
+            return {
+              ok: true,
+              payload: {
+                sent: true,
+                conversation_id: conversationId,
+                submitted_user_count: 1,
+                submitted_assistant_count: 0
+              }
+            };
+          case "yoetz_extract_response": {
+            // Run the REAL extractResponse on the captured fixtures so the
+            // payload carries whatever fields the driver actually emits
+            // (notably assistant_count, which postSend depends on).
+            // content-script.js stamps conversation_id onto the extraction
+            // from the tab URL; mirror that here. Cache each fixture document
+            // so the SAME element persists across polls (a real page keeps one
+            // live DOM), giving extractResponse a stable response_identity for
+            // the stable-idle accumulator.
+            const withConv = (payload) => ({ ...payload, conversation_id: conversationId });
+            if (message.blocking_context === "pre_send_baseline") {
+              return { ok: true, payload: withConv(geminiExtractResponse(attachedDoc)) };
+            }
+            if (!sent) {
+              return { ok: true, payload: withConv(geminiExtractResponse(attachedDoc)) };
+            }
+            postSendReads += 1;
+            const doc = postSendReads < 3 ? generatingDoc : settledDoc;
+            return { ok: true, payload: withConv(geminiExtractResponse(doc)) };
+          }
+          default:
+            throw new Error(`unexpected tab message ${message.type}`);
+        }
+      },
+      group: async () => 1
+    }
+  });
+
+  try {
+    await import(`../src/service-worker.js?gemini_happy=${Date.now()}`);
+    await eventually(() => port.messages.some((message) => message.type === "hello"));
+    port.messages.length = 0;
+
+    port.emit(envelope("job_start", "job_gemini_happy", {
+      recipe: "gemini",
+      prompt: "review",
+      wait_interval_ms: 300,
+      wait_timeout_ms: 8000
+    }));
+    await eventually(() => port.messages.some((message) =>
+      message.job_id === "job_gemini_happy"
+      && (message.type === "job_error" || message.payload?.phase === "ready_for_file")
+    ));
+    port.emit(envelope("job_file_chunk", "job_gemini_happy", {
+      sequence: 0,
+      total_chunks: 1,
+      total_bytes: 4,
+      filename: "bundle.md",
+      mime_type: "text/markdown",
+      bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
+    }));
+    await eventually(() => port.messages.some((message) =>
+      (message.type === "job_complete" || message.type === "job_error") && message.job_id === "job_gemini_happy"
+    ), 9000);
+    const error = port.messages.find((message) =>
+      message.type === "job_error" && message.job_id === "job_gemini_happy"
+    );
+    assert.equal(error, undefined, JSON.stringify(error?.payload));
+    const complete = port.messages.find((message) =>
+      message.type === "job_complete" && message.job_id === "job_gemini_happy"
+    );
+    assert.ok(complete, "job must complete on the settled answer");
+    assert.equal(complete.payload.response, g1Expected);
   } finally {
     globalThis.chrome = originalChrome;
   }
