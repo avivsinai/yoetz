@@ -10171,6 +10171,24 @@ async fn call_model(
             header_cost: None,
         });
     }
+    if is_claude_provider(provider) {
+        validate_cursor_options(
+            provider,
+            max_output_tokens,
+            response_format.as_ref(),
+            !images.is_empty() || video.is_some(),
+            temperature,
+            None,
+            None,
+        )?;
+        let result = providers::claude::complete(model, prompt, cli_timeout).await?;
+        return Ok(CallResult {
+            content: result.content,
+            usage: result.usage,
+            response_id: result.response_id,
+            header_cost: None,
+        });
+    }
     call_litellm(
         litellm,
         provider,
@@ -10193,11 +10211,17 @@ fn is_agy_provider(provider: Option<&str>) -> bool {
     provider.is_some_and(|provider| provider.eq_ignore_ascii_case("agy"))
 }
 
+fn is_claude_provider(provider: Option<&str>) -> bool {
+    provider.is_some_and(|provider| provider.eq_ignore_ascii_case("claude"))
+}
+
 fn local_cli_name(provider: Option<&str>) -> Option<&'static str> {
     if is_cursor_provider(provider) {
         Some("Cursor")
     } else if is_agy_provider(provider) {
         Some("Antigravity")
+    } else if is_claude_provider(provider) {
+        Some("Claude Code")
     } else {
         None
     }
@@ -10255,6 +10279,9 @@ pub(crate) fn resolve_provider_for_model(
         }
         if !rest.is_empty() && prefix.eq_ignore_ascii_case("agy") {
             return Some("agy".to_string());
+        }
+        if !rest.is_empty() && prefix.eq_ignore_ascii_case("claude") {
+            return Some("claude".to_string());
         }
     }
     if !model.contains('/') {

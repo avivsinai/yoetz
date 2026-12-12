@@ -142,6 +142,7 @@ approve it.
 | `openrouter` | `OPENROUTER_API_KEY`; use it for Anthropic and xAI models |
 | `litellm` | `LITELLM_API_KEY` plus `[providers.litellm] base_url` in `~/.config/yoetz/config.toml` |
 | `cursor` | an authenticated local `cursor-agent` (or `agent`); no key |
+| `claude` | an authenticated local `claude`; no API key |
 | `agy` | an authenticated local `agy`; no API key |
 
 Use the provider that matches the user's key: with only `OPENAI_API_KEY`, use
@@ -166,6 +167,19 @@ Dollar cost is unknown. In a council, prefix the ID: `--models
 "cursor/$MODEL_ID,$OTHER_ID"`. Cursor rejects media, response schemas,
 `--max-output-tokens`, non-default temperature, and budget flags before the
 consult.
+
+**Claude Code (`claude`).** Use `claude/<model>[:<effort>]` or a bare model
+with `--provider claude`. Valid efforts are `low`, `medium`, `high`, `xhigh`,
+and `max`. Omit the suffix for the CLI default. There is no model listing.
+
+```bash
+yoetz ask -p "Review this" -f "src/*.rs" \
+  --provider claude --model fable:max --format json
+```
+
+Yoetz uses an empty temporary workspace and disables tools, project
+instructions, MCP, slash commands, session persistence, and permission prompts.
+The unsupported-options rules are the same as for Cursor.
 
 **Antigravity (`agy`).** Use the exact installed model id. For example:
 

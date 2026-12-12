@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- Add the local Claude Code CLI (`claude`) as a text backend with model effort suffixes and no-tool, no-session consults.
 
 ## [0.5.109] - 2026-12-11
 ### Fixed

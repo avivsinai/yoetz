@@ -163,7 +163,12 @@ API keys come from environment variables; the README lists them and the config
 file locations. The `cursor` backend runs `cursor-agent` in read-only Ask mode
 in a temporary yoetz-owned workspace: keep it behind the shared
 ask/review/council dispatcher, never point it at the real repository, and never
-pass Cursor force, YOLO or MCP-approval flags. The `agy` backend requests plan
+pass Cursor force, YOLO or MCP-approval flags. The `claude` backend runs
+`claude -p` with prompt stdin in an empty temporary workspace. It disables
+tools, project instructions, skills, plugins, hooks, MCP, slash commands,
+session persistence and permission prompts. Never pass permission-bypass
+flags. Model effort suffixes are validated locally; there is no model
+discovery. The `agy` backend requests plan
 mode and the OS sandbox in an empty temporary workspace, with small prompts
 inline on stdin and large prompts as several inline messages in one process,
 preserving the document bytes.
