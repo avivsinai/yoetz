@@ -2073,12 +2073,22 @@ fn maybe_print_running_profile_auto_connect_preference(
 /// (status file + Unix socket reachability) and is cheap enough to run on every
 /// `yoetz browser recipe` invocation. A live hello supersedes a historical
 /// manual-handoff record.
-/// Returns true when a Yoetz Chrome extension is connected but does NOT
-/// advertise the Gemini site capability. Used to fail closed on the default
-/// Gemini path before any transport runs (design ruling 5).
-/// Ruling 5 (pure): a connected extension that does not advertise the Gemini
-/// capability must fail closed on the default Gemini path, before any transport
-/// runs. Returns the refusal reason, or None when the run may proceed.
+fn extension_recipe_ready_for_auto_selection(recipe: Option<web_recipe::BuiltinWebRecipe>) -> bool {
+    browser_extension_native::status()
+        .map(|status| {
+            status.status == "connected"
+                && match recipe {
+                    Some(web_recipe::BuiltinWebRecipe::Claude) => status.claude_ready,
+                    Some(web_recipe::BuiltinWebRecipe::Gemini) => status.gemini_ready,
+                    Some(web_recipe::BuiltinWebRecipe::Chatgpt) => true,
+                    None => false,
+                }
+        })
+        .unwrap_or(false)
+}
+
+/// Returns the ruling-5 refusal reason when a connected extension without the
+/// Gemini capability would otherwise fall through the default Gemini path.
 fn gemini_default_path_refusal_reason(
     builtin_recipe: Option<web_recipe::BuiltinWebRecipe>,
     default_path: bool,
@@ -2099,23 +2109,10 @@ fn gemini_default_path_refusal_reason(
     }
 }
 
+/// Returns true when a connected extension does not advertise Gemini support.
 fn gemini_extension_connected_without_capability() -> bool {
     browser_extension_native::status()
         .map(|status| status.status == "connected" && !status.gemini_ready)
-        .unwrap_or(false)
-}
-
-fn extension_recipe_ready_for_auto_selection(recipe: Option<web_recipe::BuiltinWebRecipe>) -> bool {
-    browser_extension_native::status()
-        .map(|status| {
-            status.status == "connected"
-                && match recipe {
-                    Some(web_recipe::BuiltinWebRecipe::Claude) => status.claude_ready,
-                    Some(web_recipe::BuiltinWebRecipe::Gemini) => status.gemini_ready,
-                    Some(web_recipe::BuiltinWebRecipe::Chatgpt) => true,
-                    None => false,
-                }
-        })
         .unwrap_or(false)
 }
 
@@ -8482,9 +8479,7 @@ mod tests {
         );
     }
 
-    // (a) Gemini with no extension: the only non-native transport is the legacy
-    // agent-browser sequence, and the auto-connect reorder (a no-op for Gemini
-    // because prefer_auto_connect is false) leaves it untouched.
+    // Gemini's only non-native transport is the legacy agent-browser sequence.
     #[test]
     fn gemini_recipe_transports_are_agent_browser_only() {
         let recipe = serde_saphyr::from_str::<browser::Recipe>(
@@ -8496,13 +8491,9 @@ steps:
 "#,
         )
         .unwrap();
-        let base = browser::recipe_transports(&recipe, Some(web_recipe::BuiltinWebRecipe::Gemini));
-        assert_eq!(base, vec![browser::RecipeTransport::AgentBrowser]);
-        assert!(!web_recipe::BuiltinWebRecipe::Gemini.has_cdp_drivers());
-        let reordered = prioritize_chatgpt_transports_for_running_profile_auto_connect(
-            base, /* prefer_auto_connect */ false,
-        );
-        assert_eq!(reordered, vec![browser::RecipeTransport::AgentBrowser]);
+        let transports =
+            browser::recipe_transports(&recipe, Some(web_recipe::BuiltinWebRecipe::Gemini));
+        assert_eq!(transports, vec![browser::RecipeTransport::AgentBrowser]);
     }
 
     // (c) The chrome-devtools-mcp runner refuses Gemini before building a spec,

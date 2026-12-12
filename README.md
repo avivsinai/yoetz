@@ -354,10 +354,12 @@ selects Fable 5 with Effort Max; the `gemini` recipe selects "Deeper analysis"
 requested model is selected, it stops instead of downgrading.
 
 With a connected extension that advertises Gemini, the `gemini` recipe runs on
-`chrome-extension-native`. Without it, the run falls back to the legacy
-`agent-browser` sequence; `--transport agent-browser` selects that sequence
-directly. Gemini has no CDP driver. Its adapter ships in the same multi-site
-extension as ChatGPT and Claude.
+`chrome-extension-native`. With no connected extension, the run falls back to
+the legacy `agent-browser` sequence; `--transport agent-browser` selects that
+sequence directly. A connected extension without Gemini support refuses on the
+default path and names `yoetz browser extension update --gemini` and
+`--transport agent-browser`. Gemini has no CDP driver. Its adapter ships in the
+same multi-site extension as ChatGPT and Claude.
 
 ```bash
 yoetz browser check --format json

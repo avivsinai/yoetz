@@ -200,8 +200,10 @@ cloned thinking rows are excluded from the response text.
 ### Gemini recipe
 
 The Gemini recipe is native-extension-first: when the extension advertises
-`gemini`, the native driver runs and fails closed on proofs; without it the
-legacy agent-browser sequence in `recipes/gemini.yaml` runs as on main.
+`gemini`, the native driver runs and fails closed on proofs. With no connected
+extension, the legacy agent-browser sequence in `recipes/gemini.yaml` runs as
+on main. A connected extension without Gemini support refuses on the default
+path and names `update --gemini` and `--transport agent-browser`.
 `conversation=` and `--followup` are native-only with a typed refusal elsewhere.
 The only native target is "Deeper analysis" (4 Neon) with thinking level High, verified by re-reading the checked
 Neon model row and the checked High thinking row after selection; a click is

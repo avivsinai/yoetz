@@ -5,13 +5,15 @@ name: gemini
 # extension is connected and the selected instance advertises the `gemini`
 # recipe capability, the run is driven by the native DOM driver
 # (extensions/chatgpt-native/src/gemini-dom.js, site adapter src/sites/gemini.js)
-# and fails closed on model/upload/finality proofs. Without the extension, the
-# legacy agent-browser sequence below runs as it does on main, without the
-# native contract; `--transport agent-browser` selects it directly (Gemini has
-# no CDP driver). `conversation=` and `--followup`
+# and fails closed on model/upload/finality proofs. With no connected
+# extension, the legacy agent-browser sequence below runs as it does on main,
+# without the native contract. A connected extension without Gemini support
+# refuses on the default path and names `update --gemini` and
+# `--transport agent-browser`; that flag also selects the legacy sequence
+# directly (Gemini has no CDP driver). `conversation=` and `--followup`
 # are native-extension-only and refuse with a typed error on other transports,
 # as for the Claude recipe. Install/update the extension with
-# `yoetz browser extension setup --chatgpt` (the Gemini adapter ships in the same
+# `yoetz browser extension setup --gemini` (the Gemini adapter ships in the same
 # multi-site extension).
 #
 # Native model policy: "Deeper analysis" (4 Neon) with thinking level High.
