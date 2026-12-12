@@ -35,7 +35,7 @@ defaults and the rules that `--help` does not state.
   (`ask`, `council`, `review`). `--output-schema <path>` validates Yoetz's own
   result envelope before `--output-final <path>` is written. Do not mix them up.
 - Global `--timeout-secs` (default 180) bounds provider HTTP calls and local
-  Cursor calls.
+  CLI calls (Cursor, Antigravity, Claude Code).
 - Sessions live in `~/.yoetz/sessions/<id>/`. `ask --no-session` (or trusted
   config `[sessions] no_session = true`) writes no artifacts; its artifact
   paths are empty or null, so do not build paths from them. Trusted
@@ -179,7 +179,9 @@ yoetz ask -p "Review this" -f "src/*.rs" \
 
 Yoetz uses an empty temporary workspace and disables tools, project
 instructions, MCP, slash commands, session persistence, and permission prompts.
-The unsupported-options rules are the same as for Cursor.
+The unsupported-options rules are the same as for Cursor. With
+`ANTHROPIC_API_KEY` set, Claude Code bills that key, not the subscription.
+Raise `--timeout-secs` for a high effort on a large bundle.
 
 **Antigravity (`agy`).** Use the exact installed model id. For example:
 

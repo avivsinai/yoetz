@@ -218,7 +218,9 @@ fn ask_rejects_unknown_effort_before_running_claude() {
 fn ask_reports_claude_json_error_from_failed_process() {
     let fixture = ClaudeFixture::new();
     fixture.write_claude(
-        r#"printf '%s\n' '{"type":"result","subtype":"api_error","is_error":true,"result":"unknown model no-such-model-xyz","session_id":null,"permission_denials":[]}'
+        // The real shape of an unknown-model failure, with a stderr warning.
+        r#"printf '%s\n' 'Warning: a harmless notice' >&2
+printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"There is an issue with the selected model (no-such-model-xyz).","permission_denials":[]}'
 exit 1
 "#,
     );
@@ -239,7 +241,10 @@ exit 1
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unknown model no-such-model-xyz"));
+    assert!(
+        stderr.contains("Claude Code CLI failed: There is an issue with the selected model"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]

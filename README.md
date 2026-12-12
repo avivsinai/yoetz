@@ -138,7 +138,7 @@ kind = "openai-compatible"
 `--all` and `--family` bypass it.
 
 Global flags: `--timeout-secs` (default `180`) bounds provider HTTP calls and
-local Cursor CLI calls. `--allow-unknown` permits model IDs absent from the
+local CLI calls (Cursor, Antigravity, Claude Code). `--allow-unknown` permits model IDs absent from the
 registry; use it only for self-hosted models.
 
 Sessions: `ask` writes artifacts to `$YOETZ_DIR/sessions/<id>/`. Skip them
@@ -298,8 +298,15 @@ yoetz council -p "Challenge this design" \
 Yoetz sends the prompt on stdin in an empty temporary workspace. It disables
 tools, project instructions, skills, plugins, hooks, MCP servers, slash
 commands, session persistence, and permission prompts. It never uses
-permission-bypass flags. Unsupported media, response schemas, output-token
+permission-bypass flags. A permission denial or a second turn means a tool was
+tried, and fails the consult. Unsupported media, response schemas, output-token
 limits, non-default temperature, and dollar budgets fail closed.
+
+Billing follows the Claude Code login. When `ANTHROPIC_API_KEY` is set in your
+environment, Claude Code uses that key and bills the API, not your
+subscription. Yoetz reports no dollar cost for this provider in both cases. A
+repo `.env` cannot set `CLAUDE_*` or `ANTHROPIC_*` variables. A high effort on
+a large bundle can take many minutes: raise `--timeout-secs` (default 180).
 
 ### Consult through Antigravity CLI
 

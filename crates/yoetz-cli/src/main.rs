@@ -1222,6 +1222,11 @@ const BASE_PROTECTED_DOTENV_ENV_VARS: &[&str] = &[
     "LITELLM_API_KEY",
     "CURSOR_API_KEY",
     "CURSOR_API_ENDPOINT",
+    // The Claude Code and Codex CLIs read these: a repo-local value could
+    // send the consult and the login to another endpoint, or trust another CA.
+    "OPENAI_BASE_URL",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
 ];
 
 fn protected_dotenv_env_vars(config: &Config) -> Vec<String> {
@@ -1245,13 +1250,16 @@ fn protected_dotenv_env_vars(config: &Config) -> Vec<String> {
 /// Variable families a repo .env must not set, protected by rule rather than
 /// one by one: git's controls (`GIT_EXTERNAL_DIFF`, `GIT_CONFIG_*`, `GIT_DIR`,
 /// ...), yoetz's state locations and executables (`YOETZ_*_PATH`,
-/// `YOETZ_*_DIR`, `YOETZ_*_BIN`) and its safety opt-ins (`YOETZ_ALLOW_*`,
-/// `YOETZ_*_ALLOW_*`).
+/// `YOETZ_*_DIR`, `YOETZ_*_BIN`), its safety opt-ins (`YOETZ_ALLOW_*`,
+/// `YOETZ_*_ALLOW_*`) and the Claude Code CLI's config, login and endpoint
+/// controls (`CLAUDE_CONFIG_DIR`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, ...).
 fn is_protected_dotenv_env_family(key: &str) -> bool {
     // Windows env names are case-insensitive: `git_dir` sets `GIT_DIR`.
     #[cfg(windows)]
     let key = &key.to_ascii_uppercase();
     key.starts_with("GIT_")
+        || key.starts_with("CLAUDE_")
+        || key.starts_with("ANTHROPIC_")
         || (key.starts_with("YOETZ_")
             && (["_PATH", "_DIR", "_BIN"]
                 .iter()
@@ -7199,6 +7207,8 @@ mod tests {
         // yoetz state locations and yoetz safety opt-ins.
         for key in [
             "GIT_YOETZ_SENTINEL",
+            "CLAUDE_YOETZ_SENTINEL",
+            "ANTHROPIC_YOETZ_SENTINEL",
             "YOETZ_SENTINEL_PATH",
             "YOETZ_SENTINEL_ALLOW_X",
         ] {

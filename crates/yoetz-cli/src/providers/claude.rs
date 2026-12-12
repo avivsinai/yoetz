@@ -46,7 +46,12 @@ struct ClaudeResponse {
     kind: String,
     subtype: String,
     is_error: bool,
+    // Error results can carry `errors` and no `result`.
+    #[serde(default)]
     result: String,
+    #[serde(default)]
+    errors: Vec<String>,
+    num_turns: Option<u64>,
     session_id: Option<String>,
     #[serde(default)]
     permission_denials: Vec<serde_json::Value>,
@@ -137,19 +142,25 @@ fn parse_completion(output: Output) -> Result<ClaudeCompletion> {
     let response: ClaudeResponse = serde_json::from_slice(&output.stdout)
         .map_err(|error| ClaudeError::OutputFormatChanged(error.to_string()))?;
     if response.kind != "result" || response.subtype != "success" || response.is_error {
-        let detail = if response.result.trim().is_empty() {
+        let detail = response.error_detail().unwrap_or_else(|| {
             format!(
                 "type={}, subtype={}, is_error={}",
                 response.kind, response.subtype, response.is_error
             )
-        } else {
-            response.result
-        };
+        });
         return Err(run_error(detail).into());
     }
+    // A consult is one model turn with no tool. A denial or a second turn
+    // means a tool was tried.
     if !response.permission_denials.is_empty() {
         return Err(ClaudeError::RunFailed(
             "a permission denial was reported; all tools must remain unused".to_string(),
+        )
+        .into());
+    }
+    if response.num_turns.is_some_and(|turns| turns > 1) {
+        return Err(ClaudeError::RunFailed(
+            "the run took more than one turn; all tools must remain unused".to_string(),
         )
         .into());
     }
@@ -183,13 +194,24 @@ fn sum_tokens(tokens: &[Option<u64>]) -> Option<u64> {
     Some(values.fold(*first, |sum, value| sum.saturating_add(*value)))
 }
 
-fn output_error(output: Output) -> ClaudeError {
-    if let Ok(response) = serde_json::from_slice::<ClaudeResponse>(&output.stdout) {
-        if !response.result.trim().is_empty() {
-            return run_error(response.result);
+impl ClaudeResponse {
+    /// The CLI's own error text: `result`, or `errors` when there is no result.
+    fn error_detail(&self) -> Option<String> {
+        if !self.is_error {
+            return None;
         }
+        [self.result.trim().to_string(), self.errors.join("; ")]
+            .into_iter()
+            .find(|text| !text.is_empty())
     }
-    run_error(bounded_diagnostic(&output))
+}
+
+fn output_error(output: Output) -> ClaudeError {
+    let detail = serde_json::from_slice::<ClaudeResponse>(&output.stdout)
+        .ok()
+        .and_then(|response| response.error_detail())
+        .unwrap_or_else(|| bounded_diagnostic(&output));
+    run_error(detail)
 }
 
 fn run_error(detail: String) -> ClaudeError {
@@ -204,10 +226,7 @@ fn is_auth_error(diagnostic: &str) -> bool {
     let diagnostic = diagnostic.to_ascii_lowercase();
     [
         "not logged in",
-        "unauthenticated",
         "authentication required",
-        "sign in",
-        "sign-in",
         "/login",
         "invalid api key",
     ]
