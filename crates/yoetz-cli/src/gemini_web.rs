@@ -2,7 +2,7 @@
 //!
 //! Gemini checks and recipes require the native extension with Gemini support.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Error as AnyhowError, Result};
 
 use crate::web_recipe::WebConversation;
 
@@ -66,6 +66,23 @@ pub fn ensure_native_transport(transport: &str) -> Result<()> {
 )]
 pub struct GeminiTransportUnsupported(pub String);
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Gemini could not select one Chrome extension instance ({0}). Pass --var extension_instance_id=<id> to select the intended instance."
+)]
+pub struct GeminiInstanceSelection(pub String);
+
+pub fn recipe_ready_error(error: AnyhowError) -> AnyhowError {
+    let message = error.to_string();
+    if message.contains("no connected extension instance matched")
+        || message.contains("multiple connected extension")
+    {
+        GeminiInstanceSelection(message).into()
+    } else {
+        GeminiTransportUnsupported(message).into()
+    }
+}
+
 pub fn generate_run_id() -> String {
     crate::chatgpt_web::generate_run_id()
 }
@@ -86,6 +103,16 @@ mod tests {
         for raw in [id, &format!("https://gemini.google.com/app/{id}")] {
             assert_eq!(normalize_conversation(raw).unwrap().id, id);
         }
+    }
+
+    #[test]
+    fn selector_error_names_instance_variable_instead_of_setup() {
+        let error = recipe_ready_error(anyhow!(
+            "chrome-extension-native found multiple connected extension profiles"
+        ))
+        .to_string();
+        assert!(error.contains("--var extension_instance_id=<id>"));
+        assert!(!error.contains("extension setup"));
     }
 
     #[test]

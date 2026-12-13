@@ -33,8 +33,6 @@ impl BuiltinWebRecipe {
             Some(Self::Chatgpt)
         } else if recipe_stem_matches(&stem, "claude") {
             Some(Self::Claude)
-        } else if recipe_stem_matches(&stem, "gemini") {
-            Some(Self::Gemini)
         } else {
             None
         }
@@ -174,6 +172,18 @@ fn recipe_stem_matches(stem: &str, recipe: &str) -> bool {
 mod tests {
     use super::*;
     use anyhow::anyhow;
+
+    #[test]
+    fn custom_gemini_filename_is_not_the_builtin_recipe() {
+        assert_eq!(
+            BuiltinWebRecipe::detect(Some("gemini-fast"), Path::new("my/gemini-fast.yaml")),
+            None
+        );
+        assert_eq!(
+            BuiltinWebRecipe::detect(Some("gemini"), Path::new("recipes/gemini.yaml")),
+            Some(BuiltinWebRecipe::Gemini)
+        );
+    }
 
     #[test]
     fn terminal_fallback_marker_preserves_recipe_and_phase() {
