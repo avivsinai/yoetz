@@ -113,8 +113,8 @@ fn completion_args(model: &str, effort: Option<&str>) -> Vec<OsString> {
         "-p".into(),
         "--output-format".into(),
         "json".into(),
-        "--model".into(),
-        model.into(),
+        // One argument, so a model id cannot be read as another flag.
+        format!("--model={model}").into(),
     ];
     if let Some(effort) = effort {
         args.push("--effort".into());

@@ -147,7 +147,7 @@ fn ask_maps_claude_success_and_safe_args() {
     assert!(payload["usage"]["cost_usd"].is_null());
 
     let args = fixture.args();
-    assert_arg_pair(&args, "--model", "fable");
+    assert!(args.lines().any(|line| line == "--model=fable"));
     assert_arg_pair(&args, "--effort", "max");
     assert_arg_pair(&args, "--permission-prompts", "none");
     assert!(args.lines().any(|line| line == "--safe-mode"));
@@ -188,7 +188,7 @@ fn claude_prefix_wins_over_a_configured_default_provider_and_sends_no_effort() {
     );
     assert_eq!(json_stdout(&output)["provider"], "claude");
     let args = fixture.args();
-    assert_arg_pair(&args, "--model", "opus");
+    assert!(args.lines().any(|line| line == "--model=opus"));
     assert!(!args.lines().any(|line| line == "--effort"));
 }
 
