@@ -126,6 +126,8 @@ struct AppContext {
     config: Config,
     browser_defaults: browser::BrowserDefaults,
     client: reqwest::Client,
+    gemini_client: reqwest::Client,
+    gemini_litellm: std::sync::Arc<LiteLLM>,
     litellm: std::sync::Arc<LiteLLM>,
     output_final: Option<PathBuf>,
     output_schema: Option<PathBuf>,
@@ -1365,11 +1367,16 @@ async fn main() -> Result<()> {
     }
 
     let client = build_client(cli.timeout_secs)?;
+    let gemini_client =
+        providers::gemini::build_client(Duration::from_secs(cli.timeout_secs.max(1)))?;
     let litellm = std::sync::Arc::new(build_litellm(&config, client.clone())?);
+    let gemini_litellm = std::sync::Arc::new(build_litellm(&config, gemini_client.clone())?);
     let ctx = AppContext {
         config,
         browser_defaults,
         client,
+        gemini_client,
+        gemini_litellm,
         litellm,
         output_final: cli.output_final,
         output_schema: cli.output_schema,
@@ -1426,10 +1433,33 @@ fn build_litellm(config: &Config, client: reqwest::Client) -> Result<LiteLLM> {
             cfg = cfg.with_api_key_env(env.clone());
         }
         let kind = map_provider_kind(provider.kind.as_deref(), name);
+        if kind == LiteProviderKind::Gemini {
+            let base = cfg
+                .base_url
+                .clone()
+                .or_else(|| providers::default_base_url("gemini"))
+                .ok_or_else(|| anyhow!("base_url not found for Gemini provider {name}"))?;
+            providers::gemini::validate_base_url(&base)?;
+        }
         cfg = cfg.with_kind(kind);
         litellm = litellm.with_provider(name.clone(), cfg);
     }
     Ok(litellm)
+}
+
+fn uses_gemini_transport(config: &Config, provider: Option<&str>, model_spec: &str) -> bool {
+    let name = model_spec
+        .split_once('/')
+        .map(|(prefix, _)| prefix)
+        .or(provider)
+        .or(config.defaults.provider.as_deref());
+    name.is_some_and(|name| {
+        let configured_kind = config
+            .providers
+            .get(name)
+            .and_then(|provider| provider.kind.as_deref());
+        map_provider_kind(configured_kind, name) == LiteProviderKind::Gemini
+    })
 }
 
 fn map_provider_kind(kind: Option<&str>, name: &str) -> LiteProviderKind {
@@ -6812,6 +6842,8 @@ mod tests {
         AppContext {
             config,
             browser_defaults: browser::BrowserDefaults::default(),
+            gemini_client: client.clone(),
+            gemini_litellm: litellm.clone(),
             client,
             litellm,
             output_final: None,
@@ -10342,6 +10374,51 @@ mod tests {
     }
 
     #[test]
+    fn gemini_transport_uses_configured_kind_and_alias() {
+        let mut config = Config::default();
+        config.providers.insert(
+            "custom-gemini".to_string(),
+            yoetz_core::config::ProviderConfig {
+                kind: Some("gemini".to_string()),
+                ..Default::default()
+            },
+        );
+        config.providers.insert(
+            "Gemini".to_string(),
+            yoetz_core::config::ProviderConfig::default(),
+        );
+        config.providers.insert(
+            "custom-openai".to_string(),
+            yoetz_core::config::ProviderConfig {
+                kind: Some("openai".to_string()),
+                ..Default::default()
+            },
+        );
+        assert!(uses_gemini_transport(
+            &config,
+            Some("custom-gemini"),
+            "custom-gemini/model"
+        ));
+        assert!(uses_gemini_transport(
+            &config,
+            Some("Gemini"),
+            "Gemini/model"
+        ));
+        assert!(!uses_gemini_transport(
+            &config,
+            Some("custom-openai"),
+            "custom-openai/model"
+        ));
+        config.defaults.provider = Some("custom-openai".to_string());
+        assert!(uses_gemini_transport(&config, None, "custom-gemini/model"));
+        assert!(!uses_gemini_transport(
+            &config,
+            None,
+            "model-without-prefix"
+        ));
+    }
+
+    #[test]
     fn build_model_spec_no_slash_no_prefix() {
         let mut registry = ModelRegistry::default();
         registry.models.push(yoetz_core::registry::ModelEntry {
@@ -10423,7 +10500,9 @@ pub(crate) fn validate_model_or_suggest(
 }
 
 async fn call_litellm(
+    config: &Config,
     litellm: &LiteLLM,
+    gemini_litellm: &LiteLLM,
     provider: Option<&str>,
     model: &str,
     prompt: &str,
@@ -10434,6 +10513,11 @@ async fn call_litellm(
     video: Option<&MediaInput>,
 ) -> Result<CallResult> {
     let model_spec = build_model_spec(provider, model, None)?;
+    let litellm = if uses_gemini_transport(config, provider, &model_spec) {
+        gemini_litellm
+    } else {
+        litellm
+    };
     let mut req = ChatRequest::new(model_spec).temperature(temperature);
     if let Some(max) = max_output_tokens {
         req = req.max_tokens(max as u32);
@@ -10468,7 +10552,9 @@ async fn call_litellm(
 }
 
 async fn call_model(
+    config: &Config,
     litellm: &LiteLLM,
+    gemini_litellm: &LiteLLM,
     cli_timeout: Duration,
     cursor_discovery: &std::sync::Arc<
         tokio::sync::OnceCell<providers::cursor::CursorDiscoveryOutcome>,
@@ -10557,7 +10643,9 @@ async fn call_model(
         });
     }
     call_litellm(
+        config,
         litellm,
+        gemini_litellm,
         provider,
         model,
         prompt,

@@ -77,6 +77,8 @@ const DISCOVERY_PORTS = [9222, 9223, 9224, 9225, 9226, 9227, 9228, 9229];
 const PROBE_TIMEOUT_MS = 750;
 const MANUAL_CONNECT_TIMEOUT_MS = 5_000;
 const DEFAULT_SCRIPT_TIMEOUT_MS = 30_000;
+// Node schedules larger delays as 1 ms; stay within its signed 32-bit timer range.
+const MAX_SCRIPT_TIMEOUT_MS = 2_147_483_647;
 const PAGE_TITLE_TIMEOUT_MS = 1_500;
 const SOCKET_CLOSE_TIMEOUT_MS = 500;
 const TARGET_ID_PATTERN = /^[a-f0-9]{16,}$/i;
@@ -97,6 +99,12 @@ if (process.platform !== "win32") {
 if (process.argv.includes("--self-test")) {
   if (typeof globalThis.WebSocket !== "function") {
     throw new Error("Node.js runtime does not expose global WebSocket");
+  }
+  const oversized = parseRequest(
+    JSON.stringify({ id: "timeout", type: "execute", script: "1", timeoutMs: 2 ** 40 })
+  );
+  if (oversized.type !== "execute" || oversized.timeoutMs !== MAX_SCRIPT_TIMEOUT_MS) {
+    throw new Error("oversized script timeout was not clamped to the Node timer maximum");
   }
   process.stdout.write("yoetz live-cdp daemon ok\n");
   process.exit(0);
@@ -495,7 +503,7 @@ function parseRequest(line: string): Request {
       connect: typeof value.connect === "string" ? value.connect : undefined,
       timeoutMs:
         typeof value.timeoutMs === "number" && Number.isFinite(value.timeoutMs)
-          ? Math.max(1, Math.trunc(value.timeoutMs))
+          ? Math.min(MAX_SCRIPT_TIMEOUT_MS, Math.max(1, Math.trunc(value.timeoutMs)))
           : undefined,
       version: typeof value.version === "string" ? value.version : undefined,
     };

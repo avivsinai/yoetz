@@ -243,6 +243,8 @@ pub(crate) async fn handle_council(
             };
             let provider = provider.clone();
             let litellm = ctx.litellm.clone();
+            let config = ctx.config.clone();
+            let gemini_litellm = ctx.gemini_litellm.clone();
             let cursor_discovery = std::sync::Arc::clone(&ctx.cursor_discovery);
             let agy_discovery = std::sync::Arc::clone(&ctx.agy_discovery);
             let cursor_timeout = ctx.timeout_duration;
@@ -260,7 +262,9 @@ pub(crate) async fn handle_council(
                     )
                 })?;
                 let call = call_model(
+                    &config,
                     &litellm,
+                    &gemini_litellm,
                     cursor_timeout,
                     &cursor_discovery,
                     &agy_discovery,

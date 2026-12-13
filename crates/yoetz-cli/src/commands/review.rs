@@ -139,7 +139,9 @@ async fn handle_review_diff(
         )
     } else {
         let result = call_model(
+            &ctx.config,
             &ctx.litellm,
+            &ctx.gemini_litellm,
             ctx.timeout_duration,
             &ctx.cursor_discovery,
             &ctx.agy_discovery,
@@ -339,7 +341,9 @@ async fn handle_review_file(
         )
     } else {
         let result = call_model(
+            &ctx.config,
             &ctx.litellm,
+            &ctx.gemini_litellm,
             ctx.timeout_duration,
             &ctx.cursor_discovery,
             &ctx.agy_discovery,
