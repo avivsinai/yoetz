@@ -74,6 +74,9 @@ pub struct GeminiInstanceSelection(pub String);
 
 pub fn recipe_ready_error(error: AnyhowError) -> AnyhowError {
     let message = error.to_string();
+    if message.contains("multiple connected extension instances for") {
+        return error;
+    }
     if message.contains("no connected extension instance matched")
         || message.contains("multiple connected extension profiles")
     {
@@ -119,8 +122,7 @@ mod tests {
     fn duplicate_selected_instance_keeps_reload_advice() {
         let message = "chrome-extension-native found multiple connected extension instances for extension_instance_id=ext_work; reload duplicate extension profiles and retry";
         let error = recipe_ready_error(anyhow!(message)).to_string();
-        assert!(error.contains("reload duplicate extension profiles and retry"));
-        assert!(!error.contains("Pass --var extension_instance_id"));
+        assert_eq!(error, message);
     }
 
     #[test]
