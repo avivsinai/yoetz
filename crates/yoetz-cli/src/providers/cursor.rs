@@ -381,15 +381,9 @@ printf '%s' '{{"type":"result","subtype":"success","is_error":false,"result":"re
     #[tokio::test]
     async fn cursor_process_obeys_timeout() {
         let fixture = tempfile::tempdir().unwrap();
-        let script = fixture.path().join("slow-cursor-agent");
-        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&script, permissions).unwrap();
-
         let error = run_output(
-            script.as_os_str(),
-            &[],
+            OsStr::new("/bin/sleep"),
+            &["30".into()],
             None,
             Duration::from_millis(100),
             fixture.path(),
@@ -403,39 +397,29 @@ printf '%s' '{{"type":"result","subtype":"success","is_error":false,"result":"re
     #[cfg(unix)]
     #[tokio::test]
     async fn process_group_termination_kills_descendants() {
-        let fixture = tempfile::tempdir().unwrap();
-        let script = fixture.path().join("cursor-with-child");
-        let child_log = fixture.path().join("child.log");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nsleep 30 &\nprintf '%s' \"$!\" > '{}'\nwait\n",
-                child_log.display()
-            ),
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&script, permissions).unwrap();
+        use tokio::io::{AsyncBufReadExt, BufReader};
 
-        let mut command = Command::new(&script);
-        command
-            .current_dir(fixture.path())
+        // The descendant announces its own PID. A PID file can exist before
+        // the shell has written anything to it.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "/bin/sh -c 'echo $$; exec /bin/sleep 30' & wait"])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .process_group(0);
-        let mut child = command.spawn().unwrap();
-        for _ in 0..200 {
-            if child_log.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let child_pid: libc::pid_t = std::fs::read_to_string(child_log).unwrap().parse().unwrap();
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let ready = tokio::time::timeout(Duration::from_secs(2), lines.next_line()).await;
         let process_group_id = child.id();
         terminate_process(&mut child, process_group_id)
             .await
+            .unwrap();
+        let child_pid: libc::pid_t = ready
+            .expect("descendant did not announce its PID")
+            .unwrap()
+            .expect("descendant exited before announcing its PID")
+            .parse()
             .unwrap();
         for _ in 0..100 {
             #[allow(unsafe_code)]
@@ -453,23 +437,13 @@ printf '%s' '{{"type":"result","subtype":"success","is_error":false,"result":"re
     #[tokio::test]
     async fn timeout_kills_pipe_holding_descendant_after_leader_exits() {
         let fixture = tempfile::tempdir().unwrap();
-        let script = fixture.path().join("cursor-with-orphaned-child");
         let child_log = fixture.path().join("child.log");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nsleep 30 &\nprintf '%s' \"$!\" > '{}'\nexit 0\n",
-                child_log.display()
-            ),
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&script, permissions).unwrap();
-
         let error = run_output(
-            script.as_os_str(),
-            &[],
+            OsStr::new("/bin/sh"),
+            &[
+                "-c".into(),
+                r#"/bin/sleep 30 & echo "$!" > child.log; exit 0"#.into(),
+            ],
             None,
             Duration::from_secs(2),
             fixture.path(),
@@ -478,17 +452,12 @@ printf '%s' '{{"type":"result","subtype":"success","is_error":false,"result":"re
         .await
         .unwrap_err();
         assert!(error.to_string().contains("timed out"));
-        // The fixture publishes the child PID within milliseconds, but spawn
-        // under parallel test load on a busy Mac can take seconds. Wait up
-        // to 15s before declaring the fixture broken.
-        for _ in 0..600 {
-            if child_log.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert!(child_log.exists(), "fixture did not publish child PID");
-        let child_pid: libc::pid_t = std::fs::read_to_string(child_log).unwrap().parse().unwrap();
+        // The leader has already exited. It cannot publish a PID after this point.
+        let child_pid: libc::pid_t = std::fs::read_to_string(child_log)
+            .expect("fixture did not publish child PID")
+            .trim()
+            .parse()
+            .unwrap();
         let mut survived = true;
         for _ in 0..100 {
             #[allow(unsafe_code)]

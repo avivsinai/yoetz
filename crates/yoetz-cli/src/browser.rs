@@ -310,22 +310,22 @@ fn resolve_agent_browser() -> Result<(String, Vec<String>)> {
         return Ok((bin, vec![]));
     }
 
-    let cached = AGENT_BROWSER.get_or_init(detect_agent_browser_in_path);
+    let cached = AGENT_BROWSER.get_or_init(|| detect_agent_browser_in_path("agent-browser"));
     match cached {
         Ok(v) => Ok(v.clone()),
         Err(msg) => Err(anyhow!("{msg}")),
     }
 }
 
-fn detect_agent_browser_in_path() -> Result<(String, Vec<String>), String> {
-    if Command::new("agent-browser")
+fn detect_agent_browser_in_path(binary: &str) -> Result<(String, Vec<String>), String> {
+    if Command::new(binary)
         .arg("--version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
     {
-        return Ok(("agent-browser".to_string(), vec![]));
+        return Ok((binary.to_string(), vec![]));
     }
     Err(AGENT_BROWSER_INSTALL_GUIDANCE.to_string())
 }
@@ -3987,7 +3987,27 @@ pub fn sync_cookies(profile_dir: &Path) -> Result<(usize, Vec<String>)> {
         ));
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (cookie_count, warnings) = parse_cookie_sync_output(&output.stdout)?;
+    if let Err(err) = validate_cookie_sync_result(cookie_count, &warnings) {
+        let _ = fs::remove_file(&state_file);
+        return Err(err);
+    }
+
+    // Restrict state file permissions — it contains session cookies.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if state_file.exists() {
+            fs::set_permissions(&state_file, fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("chmod 600 {}", state_file.display()))?;
+        }
+    }
+
+    Ok((cookie_count, warnings))
+}
+
+fn parse_cookie_sync_output(stdout: &[u8]) -> Result<(usize, Vec<String>)> {
+    let stdout = String::from_utf8_lossy(stdout);
     let parsed: Value = serde_json::from_str(stdout.trim()).with_context(|| {
         format!(
             "cookie extractor returned invalid JSON (first 200 chars): {}",
@@ -4008,21 +4028,6 @@ pub fn sync_cookies(profile_dir: &Path) -> Result<(usize, Vec<String>)> {
         .and_then(|v| v.as_array())
         .map(|arr| arr.len())
         .unwrap_or(0);
-
-    if let Err(err) = validate_cookie_sync_result(cookie_count, &warnings) {
-        let _ = fs::remove_file(&state_file);
-        return Err(err);
-    }
-
-    // Restrict state file permissions — it contains session cookies.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if state_file.exists() {
-            fs::set_permissions(&state_file, fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("chmod 600 {}", state_file.display()))?;
-        }
-    }
 
     Ok((cookie_count, warnings))
 }
@@ -6447,27 +6452,9 @@ if %errorlevel%==0 (
 
     #[test]
     fn detect_agent_browser_in_path_does_not_fall_back_to_npx() {
-        let _guard = lock_env();
-        let original_path = env::var_os("PATH");
-        #[allow(unsafe_code)]
-        unsafe {
-            env::set_var(
-                "PATH",
-                std::env::temp_dir().join("yoetz-missing-agent-browser-path"),
-            );
-        }
-
-        let result = detect_agent_browser_in_path();
-
-        #[allow(unsafe_code)]
-        unsafe {
-            match original_path {
-                Some(value) => env::set_var("PATH", value),
-                None => env::remove_var("PATH"),
-            }
-        }
-
-        let err = result.unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("agent-browser");
+        let err = detect_agent_browser_in_path(&missing.to_string_lossy()).unwrap_err();
         assert!(err.contains("agent-browser not found in PATH"));
         assert!(!err.contains("npx"));
     }
@@ -8184,41 +8171,8 @@ steps:
     }
 
     #[test]
-    #[allow(unsafe_code)]
     fn sync_cookies_errors_on_invalid_json_output() {
-        let _guard = lock_env();
-        let dir = unique_test_dir("fake_node");
-        let fake_node = command_path(&dir, "node");
-        write_executable_script(
-            &fake_node,
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"v24.4.0\"\nelse\n  echo \"{not-json\"\nfi\n",
-            "@echo off\r\nif \"%1\"==\"--version\" (\r\n  echo v24.4.0\r\n) else (\r\n  echo {not-json\r\n)\r\n",
-        );
-
-        let scripts_dir = dir.join("scripts");
-        fs::create_dir_all(&scripts_dir).unwrap();
-        fs::write(
-            scripts_dir.join("extract-cookies.mjs"),
-            "console.log('unused');\n",
-        )
-        .unwrap();
-
-        let original_path = env::var_os("PATH");
-        let path_entries: Vec<PathBuf> = std::iter::once(dir.clone())
-            .chain(
-                original_path
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|value| env::split_paths(value)),
-            )
-            .collect();
-        let new_path = env::join_paths(path_entries).unwrap();
-
-        let _path_env = EnvVarGuard::set("PATH", &new_path);
-        let _scripts_env = EnvVarGuard::set("YOETZ_SCRIPTS_DIR", &scripts_dir);
-
-        let profile_dir = dir.join("profile");
-        let err = sync_cookies(&profile_dir).unwrap_err();
+        let err = parse_cookie_sync_output(b"{not-json\n").unwrap_err();
         assert!(err.to_string().contains("invalid JSON"));
     }
 
