@@ -532,31 +532,7 @@ export async function configureModelState(root, job = {}) {
 
   await openPickerMenu(root, trigger, timeoutMs);
 
-  // Read before any gesture. If Neon and High are both already checked, do no
-  // hover and no click: close and report selected.
-  let state = readPickerState(root);
   const neonCheckedEl = root.querySelector(`${MODEL_ROW_SELECTOR}[aria-checked='true']`);
-  const alreadySelected = isNeonModelRow(neonCheckedEl)
-    && state.thinking_shape_valid
-    && (state.checked_thinking?.title ?? "").toLowerCase().startsWith(TARGET_THINKING);
-  if (alreadySelected) {
-    // Read the diagnostics BEFORE closing the menu: the closed menu is removed
-    // from the DOM, so reading after closePickerMenu would find no checked
-    // Neon/High rows and the adapter would refuse an already-selected profile.
-    const diagnostics = modelSelectionDiagnostics(root);
-    const menuClosed = await closePickerMenu(root, trigger);
-    await sleep(MODEL_MENU_SETTLE_MS);
-    return {
-      status: menuClosed ? "selected" : "mismatch",
-      requested_model: "neon-high",
-      model_used: "Neon High",
-      menuClosed,
-      model_proof_kind: null,
-      ...(menuClosed ? {} : { warning: "Gemini mode picker remained open after Escape; refusing to send" }),
-      ...diagnostics
-    };
-  }
-
   // Model first: click the Neon row, reopen, re-read; Neon must be checked.
   const neonRow = Array.from(root.querySelectorAll(MODEL_ROW_SELECTOR)).find(isNeonModelRow) ?? null;
   if (!neonRow) {
@@ -565,20 +541,28 @@ export async function configureModelState(root, job = {}) {
   if (!isNeonModelRow(neonCheckedEl)) {
     await selectRadio(root, trigger, neonRow, timeoutMs, "Neon model radio checked");
     await openPickerMenu(root, trigger, timeoutMs);
-    state = readPickerState(root);
     if (!isNeonModelRow(root.querySelector(`${MODEL_ROW_SELECTOR}[aria-checked='true']`))) {
       return unavailableModelSelection(root, trigger, "Gemini Neon model radio did not read checked after selection");
     }
   }
 
-  // Thinking: open the submenu, click High, reopen, re-read; High must be
-  // checked. The final state comes from the re-read, never from the click.
-  const thinkingSelected = await selectThinkingLevel(root, trigger, timeoutMs);
-  if (!thinkingSelected) {
-    return unavailableModelSelection(root, trigger, "Gemini High thinking level is unavailable for the Neon mode");
+  // The inline popover unmounts the thinking rows whenever the menu closes.
+  // Read the checked radio before choosing High and again after a selection.
+  if (!currentHighChecked(root)) {
+    const high = await revealHighRow(root, timeoutMs);
+    if (!high) {
+      return unavailableModelSelection(root, trigger, "Gemini High thinking level is unavailable for the Neon mode");
+    }
+    if (!currentHighChecked(root)) {
+      await selectRadio(root, trigger, high, timeoutMs, "High thinking radio checked");
+      await openPickerMenu(root, trigger, timeoutMs);
+      await revealHighRow(root, timeoutMs);
+      if (!currentHighChecked(root)) {
+        return unavailableModelSelection(root, trigger, "Gemini High thinking radio did not read checked after selection");
+      }
+    }
   }
 
-  await openPickerMenu(root, trigger, timeoutMs);
   const diagnostics = modelSelectionDiagnostics(root);
   const menuClosed = await closePickerMenu(root, trigger);
   await sleep(MODEL_MENU_SETTLE_MS);
@@ -594,36 +578,18 @@ export async function configureModelState(root, job = {}) {
   };
 }
 
-async function selectThinkingLevel(root, trigger, timeoutMs) {
-  // Open the thinking submenu via its trigger row (aria-haspopup, label
-  // "Thinking level"). The checked level is readable without opening (the rows
-  // are in the DOM), but a click needs the submenu open.
-  const thinkingTrigger = await waitForGeminiOptional(root, () =>
-    root.querySelector(THINKING_TRIGGER_SELECTOR) ?? null,
-    Math.min(timeoutMs, 4000));
-  if (!thinkingTrigger) {
-    // No thinking submenu => Neon exposes no thinking control here.
-    return false;
-  }
-  // Already High? Re-read the scoped submenu.
-  if (currentHighChecked(root)) return true;
-  // Open the submenu (hover then click fallback).
-  dispatchHover(thinkingTrigger);
-  let highRow = await waitForGeminiOptional(root, () => findThinkingRow(root, TARGET_THINKING), SUBMENU_HOVER_MS);
-  if (!highRow) {
-    await sleep(MODEL_MENU_SETTLE_MS);
-    if (!findThinkingRow(root, TARGET_THINKING) && thinkingTrigger.getAttribute("aria-expanded") !== "true") {
-      thinkingTrigger.click();
-    }
-    highRow = await waitForGeminiOptional(root, () => findThinkingRow(root, TARGET_THINKING), timeoutMs);
-  }
-  if (!highRow) return false;
-  // selectRadio clicks, waits for the radio to read checked (or to be unmounted
-  // by the re-render, which is the post-click proof), then closes the menu.
-  // Reopen so the caller's final verification re-read sees the checked state.
-  await selectRadio(root, trigger, highRow, timeoutMs, "High thinking radio checked");
-  await openPickerMenu(root, trigger, timeoutMs);
-  return currentHighChecked(root);
+async function revealHighRow(root, timeoutMs) {
+  const mounted = findThinkingRow(root, TARGET_THINKING);
+  if (mounted) return mounted;
+  const submenu = await waitForGeminiOptional(root, () =>
+    root.querySelector(THINKING_TRIGGER_SELECTOR), Math.min(timeoutMs, 4000));
+  if (!submenu) return null;
+  const findHigh = () => findThinkingRow(root, TARGET_THINKING);
+  dispatchHover(submenu);
+  const hovered = await waitForGeminiOptional(root, findHigh, SUBMENU_HOVER_MS);
+  if (hovered) return hovered;
+  if (submenu.getAttribute("aria-expanded") !== "true") submenu.click();
+  return waitForGeminiOptional(root, findHigh, timeoutMs);
 }
 
 function currentHighChecked(root) {

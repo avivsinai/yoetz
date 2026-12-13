@@ -20,7 +20,7 @@ import { geminiSiteAdapter } from "../src/sites/gemini.js";
 // exercised for real. Nothing here is a captured live state; the live captures
 // are the gemini-* fixtures exercised by gemini-readers.test.js.
 
-function makePickerPage({ initialThinking = "low" } = {}) {
+function makePickerPage({ initialThinking = "low", lazyThinking = false } = {}) {
   const dom = new JSDOM(`<!DOCTYPE html><html><body>
     <button data-test-id="bard-mode-menu-button" aria-expanded="false">Everyday help</button>
     <div id="menu-host"></div>
@@ -30,7 +30,7 @@ function makePickerPage({ initialThinking = "low" } = {}) {
   const trigger = doc.querySelector("[data-test-id='bard-mode-menu-button']");
   const host = doc.getElementById("menu-host");
 
-  const state = { model: "everyday", thinking: initialThinking, open: false, thinkingOpen: false };
+  const state = { model: lazyThinking ? "auto" : "everyday", thinking: initialThinking, open: false, thinkingOpen: false };
 
   function renderMenu() {
     host.innerHTML = "";
@@ -43,6 +43,7 @@ function makePickerPage({ initialThinking = "low" } = {}) {
     // Mode menu (gem-menu #1): model rows + the thinking-submenu trigger.
     const modeMenu = doc.createElement("gem-menu");
     const models = [
+      { id: "a0", label: "Auto", sub: "Adapts to your needs", key: "auto" },
       { id: "a1", label: "Everyday help", sub: "4 Hydrogen", key: "everyday" },
       { id: "b2", label: "Deeper analysis", sub: "4 Neon", key: "neon" }
     ];
@@ -65,8 +66,8 @@ function makePickerPage({ initialThinking = "low" } = {}) {
     modeMenu.appendChild(trig);
     host.appendChild(modeMenu);
     // Thinking submenu (gem-menu #2): exactly 3 thinking rows, no model rows.
-    // Real Gemini keeps these readable in the DOM while the menu is open
-    // (capture s2 shows Low checked), so the post-select re-read can prove High.
+    // The inline picker mounts the rows only while the submenu is open.
+    if (lazyThinking && !state.thinkingOpen) return;
     const subMenu = doc.createElement("gem-menu");
     for (const lvl of ["low", "medium", "high"]) {
       const t = doc.createElement("gem-menu-item");
@@ -106,6 +107,16 @@ test("configureModelState is acceptable when Neon High is already selected", asy
   assert.equal(page.state.thinking, "high");
   assert.equal(result.status, "selected", JSON.stringify(result));
   assert.equal(geminiSiteAdapter.isAcceptableModelSelection(result), true, JSON.stringify(result));
+});
+
+test("configureModelState verifies Neon High from Auto after the submenu unmounts", async () => {
+  const { doc, state } = makePickerPage({ lazyThinking: true });
+  const result = await configureModelState(doc, { model_selection_timeout_ms: 1000 });
+  assert.equal(result.status, "selected", result.warning);
+  assert.equal(result.model_used, "Neon High");
+  assert.equal(state.model, "neon");
+  assert.equal(state.thinking, "high");
+  assert.equal(state.open, false);
 });
 
 function makeUploadPage() {
