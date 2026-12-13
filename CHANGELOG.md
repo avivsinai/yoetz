@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.112] - 2026-12-13
 ### Fixed
 - Gemini now opens the thinking submenu to verify Neon High and skips selecting High again when it is already checked. Browser recipe errors now include the model picker warning.
+
 
 ## [0.5.111] - 2026-12-13
 ### Fixed
