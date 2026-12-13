@@ -1,0 +1,5 @@
+name: chatgpt
+transports: [dev-browser, agent-browser, chrome-devtools-mcp, chrome-extension-native, manual]
+steps:
+  - action: open
+    args: ["https://chatgpt.com/"]

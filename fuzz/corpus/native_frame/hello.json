@@ -1,0 +1,1 @@
+{"protocol_version":1,"transport":"chrome-extension-native","request_id":"req_hello_terminal_ack","type":"hello","payload":{"capabilities":["unknown_future_capability","terminal_ack"]}}
