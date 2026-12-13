@@ -414,6 +414,18 @@ fn require_success(response: reqwest::Response, uri: &str) -> Result<reqwest::Re
     Ok(response)
 }
 
+fn validate_video_redirect(current: &Url, next: &Url) -> Result<()> {
+    let local_redirect = current.scheme() == "http"
+        && current.host_str().is_some_and(is_loopback_host)
+        && next.host_str().is_some_and(is_loopback_host);
+    if next.scheme() != "https" && !(next.scheme() == "http" && local_redirect) {
+        return Err(anyhow!(
+            "video download redirect requires HTTPS except between loopback URLs"
+        ));
+    }
+    Ok(())
+}
+
 async fn download_video(
     client: &Client,
     auth: &ProviderAuth,
@@ -434,27 +446,16 @@ async fn download_video(
         };
         if response.status().is_redirection() {
             if redirect == 5 {
-                return Err(anyhow!("video download exceeded 5 redirects"));
+                return Err(anyhow!("video download exceeded five redirects"));
             }
             let location = response
                 .headers()
                 .get(reqwest::header::LOCATION)
-                .ok_or_else(|| anyhow!("video download redirect has no Location header"))?
-                .to_str()
-                .context("video download Location is not valid UTF-8")?;
+                .ok_or_else(|| anyhow!("video download redirect has no Location"))?;
             let next = current
-                .join(location)
+                .join(location.to_str().context("non-UTF-8 video redirect")?)
                 .context("resolve video download redirect")?;
-            if next.scheme() != "https" {
-                #[cfg(not(test))]
-                return Err(anyhow!("video download redirect requires HTTPS"));
-                #[cfg(test)]
-                if next.scheme() != "http" || !next.host_str().is_some_and(is_loopback_host) {
-                    return Err(anyhow!(
-                        "video download redirect requires HTTPS (loopback HTTP is allowed in tests)"
-                    ));
-                }
-            }
+            validate_video_redirect(&current, &next)?;
             if !next.username().is_empty() || next.password().is_some() {
                 return Err(anyhow!(
                     "video download redirect must not contain credentials"
@@ -832,6 +833,17 @@ mod tests {
         assert!(format!("{error:#}").contains("requires HTTPS"), "{error:#}");
         assert!(!output.exists());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn remote_video_redirect_cannot_use_loopback_http() {
+        let current = Url::parse("https://generativelanguage.googleapis.com/video").unwrap();
+        let next = Url::parse("http://127.0.0.1/media").unwrap();
+        let error = validate_video_redirect(&current, &next).unwrap_err();
+        assert!(error.to_string().contains("requires HTTPS"));
+
+        let current = Url::parse("https://127.0.0.1/video").unwrap();
+        assert!(validate_video_redirect(&current, &next).is_err());
     }
 
     #[test]
