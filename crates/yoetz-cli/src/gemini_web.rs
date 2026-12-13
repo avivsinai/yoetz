@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn selector_error_names_instance_variable_instead_of_setup() {
         let error = recipe_ready_error(anyhow!(
-            "chrome-extension-native found multiple connected extension profiles"
+            "chrome-extension-native found multiple connected extension profiles; pass --profile-email=<chrome-profile-email> or --extension-instance-id=<id> (recipe callers can use --var profile_email=<chrome-profile-email> or --var extension_instance_id=<id>) so Yoetz can route the job safely. Connected instances: ext_work, ext_personal"
         ))
         .to_string();
         assert!(error.contains("--var extension_instance_id=<id>"));
