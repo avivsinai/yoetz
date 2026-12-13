@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+- Update `block-buffer`, `quinn-udp` and `rustix` in the dependency lockfile to address published denial-of-service and memory-safety advisories.
+
 ## [0.5.114] - 2026-12-13
 ### Fixed
 - Custom recipe files named `gemini-*` or `gemini_*` run their own steps instead of being treated as the built-in Gemini recipe. Gemini instance-selection errors now suggest `--var extension_instance_id=<id>` rather than extension setup.

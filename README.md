@@ -4,6 +4,7 @@
   <img src="assets/branding/yoetz-quorum-mark.svg" alt="Yoetz quorum mark" width="96" height="96">
 </p>
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/avivsinai/yoetz/badge)](https://scorecard.dev/viewer/?uri=github.com/avivsinai/yoetz)
 [![CI](https://github.com/avivsinai/yoetz/actions/workflows/ci.yml/badge.svg)](https://github.com/avivsinai/yoetz/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/avivsinai/yoetz)](https://github.com/avivsinai/yoetz/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
