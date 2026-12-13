@@ -262,7 +262,7 @@ pub(crate) async fn handle_ask(
             "gemini" => {
                 let auth = providers::resolve_provider_auth(config, provider)?;
                 let result = gemini::generate_content(
-                    &ctx.client,
+                    &ctx.gemini_client,
                     &auth,
                     &model_prompt,
                     model,
@@ -282,7 +282,9 @@ pub(crate) async fn handle_ask(
             }
             _ => {
                 let call = call_model(
+                    &ctx.config,
                     &ctx.litellm,
+                    &ctx.gemini_litellm,
                     ctx.timeout_duration,
                     &ctx.cursor_discovery,
                     &ctx.agy_discovery,
@@ -307,7 +309,9 @@ pub(crate) async fn handle_ask(
             .as_deref()
             .ok_or_else(|| anyhow!("model is required"))?;
         let result = call_model(
+            &ctx.config,
             &ctx.litellm,
+            &ctx.gemini_litellm,
             ctx.timeout_duration,
             &ctx.cursor_discovery,
             &ctx.agy_discovery,

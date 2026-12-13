@@ -111,7 +111,7 @@ async fn handle_generate_image(
                     .map(media_input_to_image_input_data)
                     .collect::<Result<Vec<_>>>()?;
                 let resp = ctx
-                    .litellm
+                    .gemini_litellm
                     .image_editing(ImageEditRequest {
                         model: model_spec,
                         prompt: prompt.clone(),
@@ -132,8 +132,12 @@ async fn handle_generate_image(
         }
     } else {
         let model_spec = build_model_spec(Some(&provider), &model, None)?;
-        let resp = ctx
-            .litellm
+        let litellm = if crate::uses_gemini_transport(&ctx.config, Some(&provider), &model_spec) {
+            &ctx.gemini_litellm
+        } else {
+            &ctx.litellm
+        };
+        let resp = litellm
             .image_generation(ImageRequest {
                 model: model_spec,
                 prompt: prompt.clone(),
@@ -288,7 +292,7 @@ async fn handle_generate_video(
             "gemini" => {
                 let auth = resolve_provider_auth(config, &provider)?;
                 let result = gemini::generate_video_veo(
-                    &ctx.client,
+                    &ctx.gemini_client,
                     &auth,
                     &prompt,
                     &model,
