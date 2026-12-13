@@ -1,0 +1,76 @@
+name: Agent review
+
+# Dispatch only after the selected agent has reviewed this exact commit and approved it.
+# This workflow refuses App and Dependabot PRs. Scorecard skips approved bot-authored changesets.
+on:
+  workflow_dispatch:
+    inputs:
+      reviewer:
+        description: Agent that completed the review
+        required: true
+        type: choice
+        options: [codex, claude]
+      pr:
+        description: Pull request number
+        required: true
+        type: number
+      head_sha:
+        description: Full commit SHA reviewed by the agent
+        required: true
+        type: string
+      summary:
+        description: Review verdict and verification performed
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  approve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a fresh owner dispatch on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          REVIEWER: ${{ inputs.reviewer }}
+          SUMMARY: ${{ inputs.summary }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_ACTOR" == "$GITHUB_REPOSITORY_OWNER" ]] || exit 1
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$REVIEWER" == codex || "$REVIEWER" == claude ]] || exit 1
+          [[ "$SUMMARY" =~ [^[:space:]] ]] || exit 1
+
+      - name: Mint a review token for this repository
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+
+      - name: Approve the reviewed commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          REVIEWER: ${{ inputs.reviewer }}
+          SUMMARY: ${{ inputs.summary }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          gh api "$endpoint" | jq -e --arg sha "$HEAD_SHA" '
+            .state == "open" and .head.sha == $sha and
+            .user.type == "User"
+          ' >/dev/null || {
+            echo "::error::Expected an open, user-authored PR at the reviewed commit."
+            exit 1
+          }
+          body=$(printf '%s\n\nReviewed by %s (agent reviewer) at %s' "$SUMMARY" "$REVIEWER" "$HEAD_SHA")
+          gh api "$endpoint/reviews" -X POST -f event=APPROVE \
+            -f commit_id="$HEAD_SHA" -f body="$body" |
+            jq -e --arg sha "$HEAD_SHA" '.state == "APPROVED" and .commit_id == $sha'
