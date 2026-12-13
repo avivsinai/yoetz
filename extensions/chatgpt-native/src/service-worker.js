@@ -947,6 +947,7 @@ async function completeModelSelection(job, tabId, attempt, options = {}, continu
     await failJob(job, "model_selection_failed", [
       `Requested ${adapter.displayName} model was not selected: ${modelSelection.status ?? "unknown"}`,
       modelSelection.failure_reason ? `reason: ${modelSelection.failure_reason}` : null,
+      modelSelection.warning ? `warning: ${modelSelection.warning}` : null,
       diagnosticSummary ? `diagnostics: ${diagnosticSummary}` : null
     ].filter(Boolean).join(". "), {
       phase: "model_selection",

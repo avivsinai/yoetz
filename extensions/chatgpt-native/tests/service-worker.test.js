@@ -2661,6 +2661,7 @@ test("service worker fails closed when Latest Pro selection fails", async () => 
     await eventually(() => port.messages.some((message) => message.type === "job_error"));
     const error = port.messages.find((message) => message.type === "job_error");
     assert.equal(error.payload.code, "model_selection_failed");
+    assert.match(error.payload.message, /ChatGPT model selector button not found/);
     assert.equal(error.payload.requested_model, "gpt-6-pro-chat");
     assert.equal(port.messages.some((message) => message.payload?.phase === "ready_for_file"), false);
   } finally {

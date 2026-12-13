@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 import {
+  configureModelState,
   readPickerState,
   readResponseFinality,
   extractResponseText,
@@ -135,4 +136,27 @@ test("attachment readers count the attached composer chip and the sent user-turn
   assert.equal(sendAcceptanceBaseline(attached).attachment_count, 1);
   const generating = load("gemini-conversation/g2-generating.html");
   assert.equal(uploadedFilesInLastUserTurn(generating), 1);
+});
+
+test("inline picker reads checked High after opening the submenu without selecting a radio", async () => {
+  const doc = load("gemini-picker/inline-mode.html");
+  const expanded = load("gemini-picker/inline-thinking.html");
+  const trigger = doc.querySelector("button[data-test-id='bard-mode-menu-button']");
+  assert.equal(readPickerState(doc).checked_thinking, null);
+  const submenu = doc.querySelector("gem-menu-item[aria-haspopup='true']");
+  const clicks = [];
+  doc.addEventListener("click", (event) => {
+    if (event.target.matches("[role=menuitemradio]")) clicks.push(event.target.textContent);
+  });
+  submenu.addEventListener("click", () => {
+    submenu.setAttribute("aria-expanded", "true");
+    submenu.after(expanded.getElementById(submenu.getAttribute("aria-controls")));
+  });
+  doc.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") trigger.setAttribute("aria-expanded", "false");
+  });
+  const result = await configureModelState(doc, { model_selection_timeout_ms: 1000 });
+  assert.deepEqual(clicks, [], "reading the checked level must not select it again");
+  assert.equal(result.status, "selected", result.warning);
+  assert.equal(result.model_used, "Neon High");
 });
