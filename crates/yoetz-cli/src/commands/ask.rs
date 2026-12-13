@@ -6,8 +6,8 @@ use crate::providers::{gemini, openai};
 use crate::{
     apply_capability_warnings, call_model, maybe_write_output, normalize_model_name_with_aliases,
     parse_media_input, parse_media_inputs, resolve_max_output_tokens_for_provider, resolve_prompt,
-    resolve_provider_for_model, resolve_registry_model_id, resolve_response_format,
-    validate_cursor_options, AppContext, AskArgs,
+    resolve_registry_model_id, resolve_response_format, select_provider, validate_cursor_options,
+    AppContext, AskArgs,
 };
 use crate::{budget, providers, registry};
 use std::env;
@@ -133,16 +133,17 @@ pub(crate) async fn handle_ask(
         .clone()
         .or(config.defaults.model.clone())
         .map(|m| normalize_model_name_with_aliases(&m, &config.aliases));
-    let provider_id = args.provider.clone().or(config.defaults.provider.clone());
     let registry_cache = registry::load_registry_with_auto_sync(&ctx.client, &ctx.config)
         .await
         .ok()
         .flatten();
     // Auto-resolve provider from registry (e.g. x-ai/grok-4 → openrouter)
-    let provider_id = provider_id.or_else(|| {
-        let model = model_id.as_deref()?;
-        resolve_provider_for_model(model, registry_cache.as_ref())
-    });
+    let provider_id = select_provider(
+        args.provider.as_deref(),
+        config.defaults.provider.as_deref(),
+        model_id.as_deref(),
+        registry_cache.as_ref(),
+    )?;
     let registry_model_id = resolve_registry_model_id(
         provider_id.as_deref(),
         model_id.as_deref(),

@@ -161,8 +161,13 @@ fn ask_maps_claude_success_and_safe_args() {
 }
 
 #[test]
-fn ask_routes_claude_prefix_without_effort() {
+fn claude_prefix_wins_over_a_configured_default_provider_and_sends_no_effort() {
     let fixture = ClaudeFixture::new();
+    fs::write(
+        &fixture.config_path,
+        "[registry]\nauto_sync_secs = 0\n\n[defaults]\nprovider = \"openrouter\"\n",
+    )
+    .unwrap();
     let output = fixture
         .command()
         .args([

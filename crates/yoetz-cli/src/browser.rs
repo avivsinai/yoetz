@@ -257,23 +257,30 @@ pub fn recipe_transports(
     builtin_recipe: Option<crate::web_recipe::BuiltinWebRecipe>,
 ) -> Vec<RecipeTransport> {
     recipe.transports.clone().unwrap_or_else(|| {
-        if builtin_recipe.is_some() {
-            // Chrome 147+ compat waterfall. chrome-devtools-mcp is primary
-            // because it is the only tier that works against a running
-            // logged-in Chrome 147 default profile (Playwright-based
-            // dev-browser hangs on `Target.setAutoAttach`, agent-browser
-            // inherits the same gating). dev-browser stays second-tier for
-            // Chrome ≤ 146 and Chrome for Testing. agent-browser stays
-            // third for cookie/profile managed flows. Manual is the final
-            // escape hatch.
-            vec![
-                RecipeTransport::ChromeDevtoolsMcp,
-                RecipeTransport::DevBrowser,
-                RecipeTransport::AgentBrowser,
-                RecipeTransport::Manual,
-            ]
-        } else {
-            vec![RecipeTransport::AgentBrowser]
+        match builtin_recipe {
+            // Gemini has no CDP/devtools driver: its only non-native path is
+            // the legacy agent-browser sequence, exactly as on main.
+            Some(crate::web_recipe::BuiltinWebRecipe::Gemini) => {
+                vec![RecipeTransport::AgentBrowser]
+            }
+            // ChatGPT and Claude: Chrome 147+ compat waterfall.
+            // chrome-devtools-mcp is primary because it is the only tier that
+            // works against a running logged-in Chrome 147 default profile
+            // (Playwright-based dev-browser hangs on `Target.setAutoAttach`,
+            // agent-browser inherits the same gating). dev-browser stays
+            // second-tier for Chrome ≤ 146 and Chrome for Testing.
+            // agent-browser stays third for cookie/profile managed flows.
+            // Manual is the final escape hatch.
+            Some(crate::web_recipe::BuiltinWebRecipe::Chatgpt)
+            | Some(crate::web_recipe::BuiltinWebRecipe::Claude) => {
+                vec![
+                    RecipeTransport::ChromeDevtoolsMcp,
+                    RecipeTransport::DevBrowser,
+                    RecipeTransport::AgentBrowser,
+                    RecipeTransport::Manual,
+                ]
+            }
+            None => vec![RecipeTransport::AgentBrowser],
         }
     })
 }

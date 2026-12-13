@@ -29,8 +29,11 @@ rejects them. `--model-strategy current` (ChatGPT only) leaves the picker
 untouched for picker-drift diagnosis; do not use it for routine runs.
 
 A recipe can also be a path (`--recipe ./my-recipes/custom.yaml`). The bundled
-`gemini` recipe is legacy: a minimal `agent-browser` sequence without the typed
-fail-closed contract.
+`gemini` recipe is native-extension-first: with a connected extension that
+advertises `gemini` it runs the fail-closed native driver. With no connected
+extension, the legacy `agent-browser` sequence runs as on main. A connected
+extension without Gemini support refuses on the default path and names
+`update --gemini` and `--transport agent-browser`. Gemini has no CDP driver.
 
 ## Transport selection
 
