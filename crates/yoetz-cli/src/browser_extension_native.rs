@@ -2915,22 +2915,7 @@ fn run_extension_recipe_with_reconnect(
                 // whole wait budget in silence. The cap is derived per run so a
                 // legitimately long attach/send budget is never preempted.
                 let remaining = overall_budget.saturating_sub(started.elapsed());
-                // yz-einval: on macOS, setsockopt(SO_RCVTIMEO) fails with EINVAL
-                // once the peer has fully closed and the socket has taken a
-                // reset. Treat that the same as a read-time disconnect so the
-                // reconnect path runs instead of surfacing a bare io error.
-                let timeout_error = stream
-                    .set_read_timeout(Some(remaining.min(inactivity_cap)))
-                    .err()
-                    .map(|error| anyhow::Error::new(error).context("set recipe read timeout"));
-                if let Some(error) = timeout_error {
-                    if !is_recipe_disconnect_error(&error) {
-                        return Err(error);
-                    }
-                    Err(error)
-                } else {
-                    read_json_frame(&mut stream)
-                }
+                read_recipe_frame(&mut stream, remaining.min(inactivity_cap))
             }
         };
         match read {
@@ -3140,6 +3125,28 @@ fn reconnect_recipe_stream(
         }
         thread::sleep(RECIPE_RECONNECT_INTERVAL);
     }
+}
+
+fn read_recipe_frame(stream: &mut SocketStream, timeout: Duration) -> Result<ProtocolEnvelope> {
+    if let Err(error) = stream.set_read_timeout(Some(timeout)) {
+        // Darwin may reject SO_RCVTIMEO after the bridge has closed even
+        // though its final frames are still queued. Drain only available
+        // bytes. This recipe owns its socket exclusively and never writes
+        // again after the initial request. An empty queue still reconnects.
+        #[cfg(target_os = "macos")]
+        if error.raw_os_error() == Some(libc::EINVAL) {
+            let SocketStream::Unix(socket) = stream;
+            socket
+                .set_nonblocking(true)
+                .context("drain closed recipe socket")?;
+            match read_json_frame(stream) {
+                Err(err) if is_socket_timeout(&err) => {}
+                result => return result,
+            }
+        }
+        return Err(error).context("set recipe read timeout");
+    }
+    read_json_frame(stream)
 }
 
 fn set_recipe_read_timeout(stream: &SocketStream, wait_timeout_ms: u64) -> Result<()> {
@@ -7570,6 +7577,28 @@ mod tests {
 
         server.join().unwrap();
         assert_eq!(result.response, "reconnected answer");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recipe_reads_queued_terminal_after_bridge_closes() {
+        let (client, mut bridge) = std::os::unix::net::UnixStream::pair().unwrap();
+        let complete = ProtocolEnvelope::new(
+            "job_complete",
+            Some("job_closed".to_string()),
+            Some("run_closed".to_string()),
+            json!({"is_final": true}),
+        );
+        write_json_frame(&mut bridge, &complete).unwrap();
+        drop(bridge);
+
+        let mut stream = SocketStream::Unix(client);
+        let terminal = read_recipe_frame(&mut stream, Duration::from_secs(1))
+            .expect("a complete terminal buffered before close must survive timeout setup");
+        assert_eq!(terminal.kind, "job_complete");
+        assert_eq!(terminal.job_id, complete.job_id);
+        let eof = read_recipe_frame(&mut stream, Duration::from_secs(1)).unwrap_err();
+        assert!(is_recipe_disconnect_error(&eof));
     }
 
     #[test]

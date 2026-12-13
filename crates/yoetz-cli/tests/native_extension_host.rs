@@ -160,7 +160,6 @@ fn native_host_deduplicates_terminals_and_capability_gates_acknowledgements() {
         .assert_absent("terminal_ack", "job_legacy", Duration::from_millis(500));
 
     host.send(legacy_terminal);
-    legacy_client.assert_no_frame();
     host.output
         .assert_absent("terminal_ack", "job_legacy", Duration::from_millis(500));
     host.stderr
@@ -244,7 +243,6 @@ fn native_host_deduplicates_terminals_and_capability_gates_acknowledgements() {
         "job_capable",
         json!({"message": "must be dropped", "sequence": 8}),
     ));
-    capable_client.assert_no_frame();
     assert_eq!(
         host.output.take("terminal_ack", "job_capable")["payload"]["sequence"],
         8
@@ -270,6 +268,10 @@ fn native_host_deduplicates_terminals_and_capability_gates_acknowledgements() {
         host.output.take("terminal_ack", "job_default_sequence")["payload"]["sequence"],
         0
     );
+
+    // Check after both duplicate envelopes were processed by the host.
+    legacy_client.assert_terminal_eof();
+    capable_client.assert_terminal_eof();
 }
 
 struct NativeHost {
@@ -308,7 +310,9 @@ impl NativeHost {
         let stderr = child.stderr.take().unwrap();
         let output = FrameInbox::from_reader(stdout);
         let stderr = LineInbox::from_reader(stderr);
-        wait_for_path(&socket_path);
+        // The socket file appears at bind, before listen. The host writes
+        // its startup status only after UnixListener::bind has returned.
+        wait_for_path(&token_path.with_file_name("chatgpt-native-status.json"));
         Self {
             child,
             stdin,
@@ -410,22 +414,15 @@ impl LocalClient {
         frame
     }
 
-    fn assert_no_frame(&self) {
-        self.stream
-            .set_read_timeout(Some(Duration::from_millis(500)))
-            .unwrap();
-        let result = try_read_frame(&mut &self.stream);
-        match result {
-            Ok(frame) => panic!("client received unexpected second terminal frame: {frame}"),
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::UnexpectedEof
-                ) => {}
-            Err(err) => panic!("unexpected client read error: {err}"),
-        }
+    fn assert_terminal_eof(&self) {
+        // Keep the original read deadline. Silence is not proof of a terminal
+        // reply, and setting a new timeout after peer close can fail on macOS.
+        let mut stream = &self.stream;
+        assert_eq!(
+            stream.read(&mut [0]).unwrap(),
+            0,
+            "unexpected data after terminal frame"
+        );
     }
 }
 
@@ -640,7 +637,7 @@ fn native_host_forwards_list_jobs_and_routes_the_reply() {
     assert_eq!(reply["payload"]["jobs"][0]["tab_id"], 12);
 
     // The listing is terminal for the control request: no further frames.
-    client.assert_no_frame();
+    client.assert_terminal_eof();
 }
 
 // Field 2026-10-08: `browser extension status` never showed sw_telemetry
@@ -667,7 +664,7 @@ fn native_host_forwards_sw_telemetry_and_routes_the_reply() {
     ));
     let reply = client.take("job_complete");
     assert_eq!(reply["payload"]["sw_start_count"], 3);
-    client.assert_no_frame();
+    client.assert_terminal_eof();
 }
 
 // yz-7iu: a `dump_conversation` control message must be accepted as the
@@ -734,5 +731,5 @@ fn native_host_forwards_dump_conversation_and_routes_the_reply() {
     );
 
     // The capture is terminal for the control request: no further frames.
-    client.assert_no_frame();
+    client.assert_terminal_eof();
 }

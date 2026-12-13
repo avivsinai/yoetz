@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
+- On macOS, browser recipes now read a queued final reply when the native host closes the socket immediately after sending it. This avoids an unnecessary reconnect and a possible 60-second timeout.
 - The Claude browser recipe ignores login and verification phrases in chat titles and messages when the composer is present.
 
 ### Changed
