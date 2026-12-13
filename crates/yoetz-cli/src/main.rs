@@ -1242,6 +1242,11 @@ const BASE_PROTECTED_DOTENV_ENV_VARS: &[&str] = &[
     "LITELLM_API_KEY",
     "CURSOR_API_KEY",
     "CURSOR_API_ENDPOINT",
+    // The Codex CLI reads these: a repo-local value could send the consult
+    // and the login to another endpoint, or trust another CA.
+    "OPENAI_BASE_URL",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
 ];
 
 fn protected_dotenv_env_vars(config: &Config) -> Vec<String> {
@@ -1265,13 +1270,15 @@ fn protected_dotenv_env_vars(config: &Config) -> Vec<String> {
 /// Variable families a repo .env must not set, protected by rule rather than
 /// one by one: git's controls (`GIT_EXTERNAL_DIFF`, `GIT_CONFIG_*`, `GIT_DIR`,
 /// ...), yoetz's state locations and executables (`YOETZ_*_PATH`,
-/// `YOETZ_*_DIR`, `YOETZ_*_BIN`) and its safety opt-ins (`YOETZ_ALLOW_*`,
-/// `YOETZ_*_ALLOW_*`).
+/// `YOETZ_*_DIR`, `YOETZ_*_BIN`), its safety opt-ins (`YOETZ_ALLOW_*`,
+/// `YOETZ_*_ALLOW_*`) and the Codex CLI's home, login and endpoint controls
+/// (`CODEX_HOME`, `CODEX_API_KEY`, `CODEX_REFRESH_TOKEN_URL_OVERRIDE`, ...).
 fn is_protected_dotenv_env_family(key: &str) -> bool {
     // Windows env names are case-insensitive: `git_dir` sets `GIT_DIR`.
     #[cfg(windows)]
     let key = &key.to_ascii_uppercase();
     key.starts_with("GIT_")
+        || key.starts_with("CODEX_")
         || (key.starts_with("YOETZ_")
             && (["_PATH", "_DIR", "_BIN"]
                 .iter()
@@ -7490,6 +7497,7 @@ mod tests {
         // yoetz state locations and yoetz safety opt-ins.
         for key in [
             "GIT_YOETZ_SENTINEL",
+            "CODEX_YOETZ_SENTINEL",
             "YOETZ_SENTINEL_PATH",
             "YOETZ_SENTINEL_ALLOW_X",
         ] {
@@ -10541,6 +10549,24 @@ async fn call_model(
             header_cost: None,
         });
     }
+    if is_codex_provider(provider) {
+        validate_cursor_options(
+            provider,
+            max_output_tokens,
+            response_format.as_ref(),
+            !images.is_empty() || video.is_some(),
+            temperature,
+            None,
+            None,
+        )?;
+        let result = providers::codex::complete(model, prompt, cli_timeout).await?;
+        return Ok(CallResult {
+            content: result.content,
+            usage: result.usage,
+            response_id: result.response_id,
+            header_cost: None,
+        });
+    }
     call_litellm(
         litellm,
         provider,
@@ -10563,11 +10589,17 @@ fn is_agy_provider(provider: Option<&str>) -> bool {
     provider.is_some_and(|provider| provider.eq_ignore_ascii_case("agy"))
 }
 
+fn is_codex_provider(provider: Option<&str>) -> bool {
+    provider.is_some_and(|provider| provider.eq_ignore_ascii_case("codex"))
+}
+
 fn local_cli_name(provider: Option<&str>) -> Option<&'static str> {
     if is_cursor_provider(provider) {
         Some("Cursor")
     } else if is_agy_provider(provider) {
         Some("Antigravity")
+    } else if is_codex_provider(provider) {
+        Some("Codex")
     } else {
         None
     }
@@ -10613,19 +10645,51 @@ fn validate_cursor_options(
     Ok(())
 }
 
+/// The local CLI provider that a `<provider>/<model>` id names, if any.
+fn local_cli_provider_for_model(model: &str) -> Option<&'static str> {
+    let (prefix, rest) = model.split_once('/')?;
+    if rest.is_empty() {
+        return None;
+    }
+    ["cursor", "agy", "codex"]
+        .into_iter()
+        .find(|provider| prefix.eq_ignore_ascii_case(provider))
+}
+
+/// Select the provider for one model in `ask` and `review`: `--provider`,
+/// then a local CLI prefix in the model id, then the configured default, then
+/// the registry. A local CLI prefix is an explicit choice, so a configured
+/// default never sends that request to another backend, and a `--provider`
+/// that names a different backend is an error.
+pub(crate) fn select_provider(
+    explicit: Option<&str>,
+    default: Option<&str>,
+    model: Option<&str>,
+    registry: Option<&ModelRegistry>,
+) -> Result<Option<String>> {
+    let prefixed = model.and_then(local_cli_provider_for_model);
+    if let (Some(explicit), Some(prefixed)) = (explicit, prefixed) {
+        if !explicit.eq_ignore_ascii_case(prefixed) {
+            return Err(anyhow!(
+                "--provider {explicit} conflicts with the `{prefixed}/` prefix of the model; remove one of them"
+            ));
+        }
+    }
+    Ok(explicit
+        .or(prefixed)
+        .or(default)
+        .map(str::to_string)
+        .or_else(|| resolve_provider_for_model(model?, registry)))
+}
+
 /// Resolve provider identity from local model namespaces first, then the API
 /// registry when one is available.
 pub(crate) fn resolve_provider_for_model(
     model: &str,
     registry: Option<&ModelRegistry>,
 ) -> Option<String> {
-    if let Some((prefix, rest)) = model.split_once('/') {
-        if !rest.is_empty() && prefix.eq_ignore_ascii_case("cursor") {
-            return Some("cursor".to_string());
-        }
-        if !rest.is_empty() && prefix.eq_ignore_ascii_case("agy") {
-            return Some("agy".to_string());
-        }
+    if let Some(provider) = local_cli_provider_for_model(model) {
+        return Some(provider.to_string());
     }
     if !model.contains('/') {
         return None;

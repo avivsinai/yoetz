@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- `ask` and `review`: a `cursor/` or `agy/` prefix in the model id now selects that local CLI even when the config sets `[defaults] provider`, as `council` already did. Before, the request went to the configured default provider. `--provider` with a different backend than the model prefix now fails before the call.
+### Added
+- New `codex` provider: `yoetz ask`, `review` and `council` can consult a model through an authenticated local Codex CLI, with no API key. Use `--provider codex --model gpt-6-astra:xhigh` or `codex/gpt-6-astra:xhigh` in a council. The optional `:<effort>` suffix sets the reasoning effort. `yoetz models list --provider codex` lists the models. The run is read-only in an empty temporary workspace with the shell, web search, apps, plugins and hooks off, and any tool event fails the consult. A repo `.env` can no longer set `CODEX_*` variables, `OPENAI_BASE_URL`, `SSL_CERT_FILE` or `SSL_CERT_DIR` for child tools.
 
 ## [0.5.110] - 2026-12-13
 ### Added
