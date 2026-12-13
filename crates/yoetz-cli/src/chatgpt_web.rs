@@ -3159,15 +3159,12 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine;
     use headless_chrome::{Browser, LaunchOptionsBuilder, Tab};
     use serde_json::Value;
     use serial_test::serial;
     use std::net::TcpListener;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::thread;
-    use std::time::Duration;
 
     #[test]
     fn stable_idle_threshold_floors_and_scales() {
@@ -4004,6 +4001,7 @@ mod tests {
       <section id="transcript"></section>
     </main>
     <script>
+      {
       const transcript = document.getElementById("transcript");
       const sendButton = document.querySelector("[data-testid='send-button']");
       const appendAssistantMessage = () => {
@@ -4046,6 +4044,7 @@ mod tests {
         tile.querySelector("[role='progressbar']").style.display = "none";
         tile.querySelector(".status").textContent = "Ready";
       };
+      }
     </script>
   </body>
 </html>
@@ -4079,11 +4078,31 @@ mod tests {
         }
         let browser = Browser::new(builder.build()?)?;
         let tab = browser.new_tab()?;
-        let html = fake_chatgpt_fixture_html();
-        let encoded = base64::engine::general_purpose::STANDARD.encode(html);
-        tab.navigate_to(&format!("data:text/html;base64,{encoded}"))?;
-        tab.wait_until_navigated()?;
-        tab.wait_for_element("#prompt-textarea")?;
+        load_fixture_document(&tab)?;
+        Ok((browser, tab))
+    }
+
+    fn load_fixture_document(tab: &Tab) -> anyhow::Result<()> {
+        let html = serde_json::to_string(fake_chatgpt_fixture_html())?;
+        tab.evaluate(
+            &format!("document.open(); document.write({html}); document.close();"),
+            true,
+        )?;
+        Ok(())
+    }
+
+    // The picker polls for stable DOM observations. Let Chrome run its own
+    // timers in order without sleeping through each alias and surface check.
+    fn launch_timed_fixture() -> anyhow::Result<(Browser, Arc<Tab>)> {
+        use headless_chrome::protocol::cdp::Emulation::{SetVirtualTimePolicy, VirtualTimePolicy};
+
+        let (browser, tab) = launch_fake_chatgpt_fixture()?;
+        tab.call_method(SetVirtualTimePolicy {
+            policy: VirtualTimePolicy::Advance,
+            budget: None,
+            max_virtual_time_task_starvation_count: None,
+            initial_virtual_time: None,
+        })?;
         Ok((browser, tab))
     }
 
@@ -4145,21 +4164,34 @@ mod tests {
     #[ignore = "requires Chrome"]
     #[serial]
     fn fake_chatgpt_fixture_send_and_poll_probes_follow_scripted_dom() -> anyhow::Result<()> {
-        let (_browser, tab) = launch_fake_chatgpt_fixture()?;
-
-        let sent = eval_fixture_function(&tab, &build_send_button_click_function())?;
+        let (_browser, tab) = launch_timed_fixture()?;
+        // Keep the 60 ms probe before the 150 ms completion, independent of CDP latency.
+        let observations = eval_fixture_function(
+            &tab,
+            &format!(
+                r#"async () => {{
+          const probe = {probe};
+          const sent = await ({send})();
+          await new Promise(resolve => setTimeout(resolve, 60));
+          const during = await probe();
+          await new Promise(resolve => setTimeout(resolve, 180));
+          return {{ sent, during, finished: await probe() }};
+        }}"#,
+                probe = build_chatgpt_dom_probe_function(),
+                send = build_send_button_click_function()
+            ),
+        )?;
+        let sent = &observations["sent"];
         assert_eq!(sent["status"], "sent");
         assert_eq!(sent["assistantCountBeforeSend"], 0);
 
-        thread::sleep(Duration::from_millis(60));
-        let during = eval_fixture_function(&tab, &build_chatgpt_dom_probe_function())?;
+        let during = &observations["during"];
         let during_raw = during.as_str().expect("dom probe string");
         assert!(during_raw.contains("send=disabled"));
         assert!(during_raw.contains("stop=1"));
         assert!(during_raw.contains("thinking=1"));
 
-        thread::sleep(Duration::from_millis(180));
-        let finished = eval_fixture_function(&tab, &build_chatgpt_dom_probe_function())?;
+        let finished = &observations["finished"];
         let finished_raw = finished.as_str().expect("dom probe string");
         assert!(finished_raw.contains("send=enabled"));
         assert!(finished_raw.contains("stop=0"));
@@ -4177,7 +4209,7 @@ mod tests {
     #[serial]
     fn fake_chatgpt_fixture_model_selection_and_send_preserve_surface_evidence(
     ) -> anyhow::Result<()> {
-        let (_browser, tab) = launch_fake_chatgpt_fixture()?;
+        let (_browser, tab) = launch_timed_fixture()?;
         tab.evaluate(
             r#"(() => {
               const group = document.createElement("div");
@@ -4239,7 +4271,7 @@ mod tests {
     #[serial]
     fn fake_chatgpt_fixture_current_strategy_preserves_implicit_surface_nulls() -> anyhow::Result<()>
     {
-        let (_browser, tab) = launch_fake_chatgpt_fixture()?;
+        let (_browser, tab) = launch_timed_fixture()?;
         tab.evaluate(
             r##"(() => {
               const pill = document.createElement("button");
@@ -4275,18 +4307,16 @@ mod tests {
     #[ignore = "requires Chrome"]
     #[serial]
     fn fake_chatgpt_fixture_preserves_versioned_pro_evidence() -> anyhow::Result<()> {
-        for shape in ["menu", "personal"] {
-            check_versioned_pro_picker_fixture(shape)?;
-        }
+        let (_browser, tab) = launch_timed_fixture()?;
+        check_versioned_pro_picker_fixture(&tab, "menu")?;
+        load_fixture_document(&tab)?;
+        check_versioned_pro_picker_fixture(&tab, "personal")?;
         Ok(())
     }
 
-    fn check_versioned_pro_picker_fixture(shape: &str) -> anyhow::Result<()> {
-        let (_browser, tab) = launch_fake_chatgpt_fixture()?;
-        tab.evaluate(&format!("window.fixturePickerShape = {shape:?};"), true)?;
-        tab.evaluate(
-            r##"(() => {
-              const personal = window.fixturePickerShape === "personal";
+    fn check_versioned_pro_picker_fixture(tab: &Arc<Tab>, shape: &str) -> anyhow::Result<()> {
+        let mount = r##"(shape) => {
+              const personal = shape === "personal";
               const form = document.querySelector("#chat-form");
               const pill = document.createElement("button");
               pill.type = "button";
@@ -4382,14 +4412,46 @@ mod tests {
               });
               form.appendChild(pill);
               return "mounted";
-            })()"##,
-            true,
-        )?;
+            }"##;
 
-        let selection = eval_fixture_function(
-            &tab,
-            &build_model_selection_function("gpt-6-pro-chat", ChatgptModelStrategy::Select),
+        // Batch the ordered interactions in Chrome. Each call still runs the
+        // real selector and send guard, with no CDP round trip per timer or alias.
+        let select = build_model_selection_function("gpt-6-pro-chat", ChatgptModelStrategy::Select);
+        let send = build_send_button_click_function_with_model_selection(false);
+        let before_pill_read = "  const currentPill = findCurrentModelPill();";
+        assert!(send.contains(before_pill_read));
+        let drifted_send = send.replacen(
+            before_pill_read,
+            &format!("  document.querySelector('.__composer-pill').textContent = driftedLabel;\n{before_pill_read}"),
+            1,
+        );
+        let observations = eval_fixture_function(
+            tab,
+            &format!(
+                r#"async () => {{
+          ({mount})({shape:?});
+          const select = {select};
+          const selection = await select();
+          const aliases = {{}};
+          for (const alias of ["Pro", "Latest Pro"]) {{
+            window.fixtureResetEffort(alias);
+            aliases[alias] = await select();
+          }}
+          const drift = {{}};
+          for (const driftedLabel of ["6.2 Pro", "7 Pro"]) {{
+            window.fixtureResetEffort(driftedLabel);
+            const mismatched = await select();
+            window.fixtureResetEffort();
+            // Change the pill after verification, immediately before the send guard reads it.
+            const refused = await ({drifted_send})();
+            drift[driftedLabel] = {{ mismatched, refused }};
+            window.fixtureResetEffort();
+          }}
+          return {{ selection, aliases, drift, verified: await select() }};
+        }}"#
+            ),
         )?;
+        let selection = &observations["selection"];
         assert_eq!(selection["status"], "selected", "{selection}");
         assert_eq!(selection["modelUsed"], "Latest Pro");
         assert_eq!(selection["pickerShape"], shape);
@@ -4398,28 +4460,19 @@ mod tests {
         assert_eq!(selection["closedPillText"], "6 Pro");
         assert_eq!(selection["postCloseFamilyStatus"], "verified");
         assert_eq!(selection["postCloseEffortStatus"], "verified");
-        assert!(selection_verified_six_pro(&selection));
+        assert!(selection_verified_six_pro(selection));
 
-        let select = build_model_selection_function("gpt-6-pro-chat", ChatgptModelStrategy::Select);
         for alias in ["Pro", "Latest Pro"] {
-            tab.evaluate(&format!("window.fixtureResetEffort({alias:?})"), true)?;
-            let compatible = eval_fixture_function(&tab, &select)?;
+            let compatible = &observations["aliases"][alias];
             assert_eq!(compatible["closedPillText"], alias);
             assert!(
-                selection_verified_six_pro(&compatible),
+                selection_verified_six_pro(compatible),
                 "{shape}: {compatible}"
             );
         }
 
-        let send = build_send_button_click_function_with_model_selection(false);
-        let before_pill_read = "  const currentPill = findCurrentModelPill();";
-        assert!(send.contains(before_pill_read));
         for drifted_label in ["6.2 Pro", "7 Pro"] {
-            let label = serde_json::to_string(drifted_label)?;
-            let change_pill =
-                format!("document.querySelector('.__composer-pill').textContent = {label};");
-            tab.evaluate(&format!("window.fixtureResetEffort({label})"), true)?;
-            let mismatched = eval_fixture_function(&tab, &select)?;
+            let mismatched = &observations["drift"][drifted_label]["mismatched"];
             assert_eq!(mismatched["closedPillText"], drifted_label);
             assert_eq!(
                 mismatched["status"], "selection-mismatch",
@@ -4430,15 +4483,7 @@ mod tests {
                 "{shape}: {mismatched}"
             );
 
-            tab.evaluate("window.fixtureResetEffort()", true)?;
-            // Simulate a page update after the real picker verification, just
-            // before the real send guard reads the closed composer pill.
-            let drifted_send = send.replacen(
-                before_pill_read,
-                &format!("  {change_pill}\n{before_pill_read}"),
-                1,
-            );
-            let refused = eval_fixture_function(&tab, &drifted_send)?;
+            let refused = &observations["drift"][drifted_label]["refused"];
             assert_eq!(refused["status"], "model-not-ready", "{refused}");
             assert_eq!(
                 refused["modelSelection"]["status"], "selected",
@@ -4448,35 +4493,39 @@ mod tests {
                 refused["modelSelection"]["currentClosedPillEffortStatus"], "unverified",
                 "{shape}: {refused}"
             );
-            tab.evaluate("window.fixtureResetEffort()", true)?;
         }
 
         // A later pass sees the generic Pro summary without clicking a tier.
-        let verified = eval_fixture_function(&tab, &select)?;
-        assert!(selection_verified_six_pro(&verified));
+        let verified = &observations["verified"];
+        assert!(selection_verified_six_pro(verified));
         let send_with_prior = build_send_button_click_function_with_model_selection_for(
             "gpt-6-pro-chat",
             ChatgptModelStrategy::Select,
             false,
-            selection_verified_six_pro(&verified),
+            selection_verified_six_pro(verified),
         );
-        tab.evaluate(
-            "document.querySelector('.__composer-pill').textContent = '7 Pro';",
-            true,
+        let prior = eval_fixture_function(
+            tab,
+            &format!(
+                r#"async () => {{
+          const send = {send_with_prior};
+          const pill = document.querySelector('.__composer-pill');
+          pill.textContent = '7 Pro';
+          const refused = await send();
+          pill.textContent = '6 Pro';
+          window.fixtureMarkUploadDone();
+          return {{ refused, sent: await send() }};
+        }}"#
+            ),
         )?;
-        let refused = eval_fixture_function(&tab, &send_with_prior)?;
+        let refused = &prior["refused"];
         assert_eq!(refused["status"], "model-not-ready", "{refused}");
         assert_eq!(
             refused["modelSelection"]["status"], "selection-mismatch",
             "{refused}"
         );
 
-        tab.evaluate(
-            "document.querySelector('.__composer-pill').textContent = '6 Pro';",
-            true,
-        )?;
-        tab.evaluate("window.fixtureMarkUploadDone()", true)?;
-        let sent = eval_fixture_function(&tab, &send_with_prior)?;
+        let sent = &prior["sent"];
         assert_eq!(sent["status"], "sent", "{sent}");
         let receipt = canonical_chatgpt_final_model_selection(&sent["finalModelSelection"]);
         validate_chatgpt_final_model_selection(&receipt, ChatgptModelStrategy::Select)?;

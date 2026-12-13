@@ -26,6 +26,22 @@ import {
   waitForSendAccepted
 } from "../src/chatgpt-dom.js";
 
+// Run the picker and its fixture on one clock, including hydration scheduled
+// before configureModelState. Yield between milliseconds so promise callbacks
+// can observe each timer before later deadlines fire. The test timeout is real.
+function pickerTest(name, run) {
+  test(name, { timeout: 5000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    function advance() {
+      t.mock.timers.tick(1);
+      timer = setImmediate(advance);
+    }
+    let timer = setImmediate(advance);
+    t.after(() => clearImmediate(timer));
+    await run();
+  });
+}
+
 class FakeElement {
   constructor(tagName, attrs = {}, text = "") {
     this.tagName = tagName.toUpperCase();
@@ -2815,7 +2831,7 @@ for (const testCase of [
     mainOpens: 0
   }
 ]) {
-  test(`ChatGPT model selection surface: ${testCase.name}`, async () => {
+  pickerTest(`ChatGPT model selection surface: ${testCase.name}`, async () => {
     const fixture = makeLatestPickerFixture({
       family: "Latest",
       effort: "Pro",
@@ -2849,7 +2865,7 @@ for (const testCase of [
 // the target family radio "GPT-6"; every leg verified, but model_used came
 // out "GPT-6 Pro" and the send-time proof gate (model_used === "Latest Pro")
 // refused the verified selection.
-test("ChatGPT model selection reports Latest Pro when the family radio reads GPT-6", async () => {
+pickerTest("ChatGPT model selection reports Latest Pro when the family radio reads GPT-6", async () => {
   const fixture = makeLatestPickerFixture({
     family: "GPT-6",
     effort: "Pro",
@@ -2865,7 +2881,7 @@ test("ChatGPT model selection reports Latest Pro when the family radio reads GPT
   assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
 });
 
-test("ChatGPT model selection prefers literal Latest over an earlier GPT-6 row", async () => {
+pickerTest("ChatGPT model selection prefers literal Latest over an earlier GPT-6 row", async () => {
   const fixture = makeLatestPickerFixture({
     family: "GPT-6",
     effort: "Pro",
@@ -2882,7 +2898,7 @@ test("ChatGPT model selection prefers literal Latest over an earlier GPT-6 row",
   assert.equal(fixture.familyClicks(), 1);
 });
 
-test("ChatGPT model selection rejects a family change after the effort move", async () => {
+pickerTest("ChatGPT model selection rejects a family change after the effort move", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "High",
@@ -2899,7 +2915,7 @@ test("ChatGPT model selection rejects a family change after the effort move", as
   assert.equal(result.family_label, "GPT-6");
 });
 
-test("ChatGPT post-close reread rejects a different automatic family", async () => {
+pickerTest("ChatGPT post-close reread rejects a different automatic family", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -2922,7 +2938,7 @@ test("ChatGPT post-close reread rejects a different automatic family", async () 
 });
 
 // The label is documented by OpenAI; the menu uses the synthetic picker fixture.
-test("ChatGPT selects the documented 6 Pro row under Latest and verifies the send proof", async () => {
+pickerTest("ChatGPT selects the documented 6 Pro row under Latest and verifies the send proof", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "High", proLabel: "6 Pro" });
   const selection = await configureModelState(fixture.doc, {
     pickerTimeoutMs: 200,
@@ -2941,7 +2957,7 @@ test("ChatGPT selects the documented 6 Pro row under Latest and verifies the sen
   assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, selection).ok, true);
 });
 
-test("ChatGPT accepts an explicit Latest Pro pill with a checked 6 Pro tier", async () => {
+pickerTest("ChatGPT accepts an explicit Latest Pro pill with a checked 6 Pro tier", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -2958,7 +2974,7 @@ test("ChatGPT accepts an explicit Latest Pro pill with a checked 6 Pro tier", as
 });
 
 for (const pillText of ["6.2 Pro", "7 Pro"]) {
-  test(`ChatGPT refuses ${pillText} on first close of a checked 6 Pro tier`, async () => {
+  pickerTest(`ChatGPT refuses ${pillText} on first close of a checked 6 Pro tier`, async () => {
     const fixture = makeLatestPickerFixture({
       family: "Latest",
       effort: "Pro",
@@ -2973,7 +2989,7 @@ for (const pillText of ["6.2 Pro", "7 Pro"]) {
     assert.equal(selection.status, "unavailable", `verified ${pillText} as 6 Pro`);
   });
 
-  test(`ChatGPT refuses ${pillText} drift just before send after selecting 6 Pro`, async () => {
+  pickerTest(`ChatGPT refuses ${pillText} drift just before send after selecting 6 Pro`, async () => {
     const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro", proLabel: "6 Pro" });
     const selection = await configureModelState(fixture.doc, {
       pickerTimeoutMs: 200, intervalMs: 5, settleMs: 5, actionSettleMs: 5
@@ -2988,7 +3004,7 @@ for (const pillText of ["6.2 Pro", "7 Pro"]) {
   });
 }
 
-test("ChatGPT does not treat 6.2 Pro as the documented Pro row", async () => {
+pickerTest("ChatGPT does not treat 6.2 Pro as the documented Pro row", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "High", proLabel: "6.2 Pro" });
   const selection = await configureModelState(fixture.doc, {
     pickerTimeoutMs: 200,
@@ -3002,7 +3018,7 @@ test("ChatGPT does not treat 6.2 Pro as the documented Pro row", async () => {
   assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, selection).ok, false);
 });
 
-test("ChatGPT model selection accepts an absent surface toggle only with Chat composer proof", async () => {
+pickerTest("ChatGPT model selection accepts an absent surface toggle only with Chat composer proof", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -3018,7 +3034,7 @@ test("ChatGPT model selection accepts an absent surface toggle only with Chat co
   assert.equal(fixture.mainOpens(), 2);
 });
 
-test("ChatGPT model selection does not use composer proof when the surface group is hidden", async () => {
+pickerTest("ChatGPT model selection does not use composer proof when the surface group is hidden", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro" });
   fixture.surface.group.hidden = true;
   fixture.composer.setAttribute("aria-label", "Chat with ChatGPT");
@@ -3035,7 +3051,7 @@ test("ChatGPT model selection does not use composer proof when the surface group
   assert.equal(fixture.mainOpens(), 0);
 });
 
-test("ChatGPT model selection does not hide a Work surface behind composer proof", async () => {
+pickerTest("ChatGPT model selection does not hide a Work surface behind composer proof", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -3055,7 +3071,7 @@ test("ChatGPT model selection does not hide a Work surface behind composer proof
   assert.equal(fixture.mainOpens(), 0);
 });
 
-test("ChatGPT model selection waits for late surface controls before implicit proof", async () => {
+pickerTest("ChatGPT model selection waits for late surface controls before implicit proof", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -3074,7 +3090,7 @@ test("ChatGPT model selection waits for late surface controls before implicit pr
   assert.equal(fixture.mainOpens(), 2);
 });
 
-test("ChatGPT model selection still fails closed when an absent surface toggle has no Chat proof", async () => {
+pickerTest("ChatGPT model selection still fails closed when an absent surface toggle has no Chat proof", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -3092,7 +3108,7 @@ test("ChatGPT model selection still fails closed when an absent surface toggle h
   assert.equal(fixture.mainOpens(), 0);
 });
 
-test("ChatGPT model selection accepts a layoutless surface wrapper with visible Chat and Work radios", async () => {
+pickerTest("ChatGPT model selection accepts a layoutless surface wrapper with visible Chat and Work radios", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro" });
   fixture.surface.group.attrs.zeroLayout = true;
 
@@ -3104,7 +3120,7 @@ test("ChatGPT model selection accepts a layoutless surface wrapper with visible 
   assert.equal(fixture.surface.work.getAttribute("aria-checked"), "false");
 });
 
-test("ChatGPT model selection accepts an interactive surface inside a pointer-events-none wrapper", async () => {
+pickerTest("ChatGPT model selection accepts an interactive surface inside a pointer-events-none wrapper", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro" });
   const interactive = new FakeElement("div", { style: "pointer-events:auto" }).append(fixture.surface.group);
   const wrapper = new FakeElement("div", { style: "pointer-events:none" }).append(interactive);
@@ -3117,7 +3133,7 @@ test("ChatGPT model selection accepts an interactive surface inside a pointer-ev
   assert.equal(result.model_used, "Latest Pro");
 });
 
-test("ChatGPT model selection ignores a hidden duplicate surface group", async () => {
+pickerTest("ChatGPT model selection ignores a hidden duplicate surface group", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro" });
   fixture.surface.group.hidden = true;
   const visible = appendChatSurfaceToggle(fixture.doc.body);
@@ -3179,7 +3195,7 @@ test("ChatGPT final surface guard rejects explicit Work without composer fallbac
   assert.equal(fixture.surface.chat.clicked, false);
 });
 
-test("ChatGPT final model proof rejects effort drift before send", async () => {
+pickerTest("ChatGPT final model proof rejects effort drift before send", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro" });
   const selection = await configureModelState(fixture.doc, {});
 
@@ -3243,7 +3259,7 @@ test("clickSend uses the real Chat surface guards before sending explicit Chat",
   assert.equal(send.clicked, true);
 });
 
-test("ChatGPT menu selection rejects a closed pill that does not confirm Pro", async () => {
+pickerTest("ChatGPT menu selection rejects a closed pill that does not confirm Pro", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "High",
@@ -3257,7 +3273,7 @@ test("ChatGPT menu selection rejects a closed pill that does not confirm Pro", a
   assert.equal(result.picker_close_verification.closed_pill_pro, false);
 });
 
-test("ChatGPT model selection rejects an incomplete visible group beside a complete group", async () => {
+pickerTest("ChatGPT model selection rejects an incomplete visible group beside a complete group", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro" });
   const incomplete = appendChatSurfaceToggle(fixture.doc.body);
   incomplete.chat.attrs.zeroLayout = true;
@@ -3286,7 +3302,7 @@ test("verifyChatSurface rejects a visible orphan surface toggle", async () => {
   assert.deepEqual(result.observed_values, ["chatgpt", "work"]);
 });
 
-test("ChatGPT model selection fails closed on contradictory visible surface groups", async () => {
+pickerTest("ChatGPT model selection fails closed on contradictory visible surface groups", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro" });
   appendChatSurfaceToggle(fixture.doc.body, { surface: "work" });
 
@@ -3300,7 +3316,7 @@ test("ChatGPT model selection fails closed on contradictory visible surface grou
   assert.equal(fixture.mainOpens(), 0);
 });
 
-test("ChatGPT model selection fails closed on duplicate visible Chat radios", async () => {
+pickerTest("ChatGPT model selection fails closed on duplicate visible Chat radios", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro" });
   fixture.surface.group.append(new FakeElement("button", {
     role: "radio",
@@ -3319,7 +3335,7 @@ test("ChatGPT model selection fails closed on duplicate visible Chat radios", as
   assert.equal(fixture.mainOpens(), 0);
 });
 
-test("ChatGPT model selection rejects zero-area surface radios", async () => {
+pickerTest("ChatGPT model selection rejects zero-area surface radios", async () => {
   const fixture = makeLatestPickerFixture({ family: "Latest", effort: "Pro" });
   fixture.surface.chat.attrs.zeroLayout = true;
 
@@ -3333,7 +3349,7 @@ test("ChatGPT model selection rejects zero-area surface radios", async () => {
   assert.equal(fixture.mainOpens(), 0);
 });
 
-test("ChatGPT model selection rejects implicit proof with any toggle evidence", async () => {
+pickerTest("ChatGPT model selection rejects implicit proof with any toggle evidence", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -3356,7 +3372,7 @@ test("ChatGPT model selection rejects implicit proof with any toggle evidence", 
   assert.equal(fixture.mainOpens(), 0);
 });
 
-test("ChatGPT model selection requires the exact implicit Chat composer label", async () => {
+pickerTest("ChatGPT model selection requires the exact implicit Chat composer label", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -3432,7 +3448,7 @@ for (const testCase of [
     effortClicks: 1
   }
 ]) {
-  test(`Latest picker: ${testCase.name}`, async () => {
+  pickerTest(`Latest picker: ${testCase.name}`, async () => {
     const fixture = makeLatestPickerFixture(testCase.options);
     const result = await configureModelState(fixture.doc, {});
 
@@ -3517,7 +3533,7 @@ test("resetModelSelectionState closes an opacity-0 leftover family menu", async 
   assert.equal(fixture.thinkingPill.getAttribute("data-state"), "closed");
 });
 
-test("hybrid simple-view slider with inline Latest/Sol/5.5 radios selects verified Pro", async () => {
+pickerTest("hybrid simple-view slider with inline Latest/Sol/5.5 radios selects verified Pro", async () => {
   const fixture = makeHybridSimpleViewFixture();
   const result = await configureModelState(fixture.doc, {});
   assert.equal(result.status, "selected", JSON.stringify(result));
@@ -3534,7 +3550,7 @@ test("hybrid simple-view slider with inline Latest/Sol/5.5 radios selects verifi
   assert.equal(findModelButton(fixture.doc), fixture.pill);
 });
 
-test("hybrid simple-view activates Select model before reading an inert family panel", async () => {
+pickerTest("hybrid simple-view activates Select model before reading an inert family panel", async () => {
   const fixture = makeHybridSimpleViewFixture({ familyViewInitiallyActive: false });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3548,7 +3564,7 @@ test("hybrid simple-view activates Select model before reading an inert family p
 // surface trust), family radios collapsed behind an aria-expanded "Select
 // model" toggle inside an inert advanced view, and the reveal animation's
 // opacity-0 wrapper never settles in background tabs.
-test("collapsed Select model view verifies Latest via expanded-toggle trust while the wrapper stays opacity-0", async () => {
+pickerTest("collapsed Select model view verifies Latest via expanded-toggle trust while the wrapper stays opacity-0", async () => {
   const fixture = makeHybridSimpleViewFixture({
     pillAriaControls: false,
     collapsedFamilyView: true,
@@ -3575,7 +3591,7 @@ test("collapsed Select model view verifies Latest via expanded-toggle trust whil
 // mid-animation, the pill has no aria-controls yet, the family radios are
 // still inert, so the freshly opened menu is not classifiable on the tick
 // the gesture checks it — and the gesture's trailing click toggles it closed.
-test("mid-animation unclassifiable menu is not toggled closed by the trailing click", async () => {
+pickerTest("mid-animation unclassifiable menu is not toggled closed by the trailing click", async () => {
   const fixture = makeHybridSimpleViewFixture({
     pillAriaControls: false,
     collapsedFamilyView: true,
@@ -3589,7 +3605,7 @@ test("mid-animation unclassifiable menu is not toggled closed by the trailing cl
   assert.equal(result.family_label, "Latest");
 });
 
-test("hidden tab with the shim present waits for hydration instead of node stability", async () => {
+pickerTest("hidden tab with the shim present waits for hydration instead of node stability", async () => {
   const fixture = makeHybridSimpleViewFixture({ pillAriaControls: false, collapsedFamilyView: true });
   fixture.doc.hidden = true;
   fixture.doc.documentElement.setAttribute("data-yoetz-shim", "1");
@@ -3601,7 +3617,7 @@ test("hidden tab with the shim present waits for hydration instead of node stabi
   assert.ok(Date.now() - startedAt >= 6000, "a stable skeleton pill must not short-circuit the hydration wait");
 });
 
-test("hidden tab waits for the shim's hydration flag before touching the page", async () => {
+pickerTest("hidden tab waits for the shim's hydration flag before touching the page", async () => {
   const fixture = makeHybridSimpleViewFixture({ pillAriaControls: false, collapsedFamilyView: true });
   fixture.doc.hidden = true;
   fixture.doc.documentElement.setAttribute("data-yoetz-shim", "1");
@@ -3613,7 +3629,7 @@ test("hidden tab waits for the shim's hydration flag before touching the page", 
   assert.ok(Date.now() - startedAt < 10000, "flagged hydration must not wait for the fallback budget");
 });
 
-test("hidden tab without a hydration flag falls back to node stability within its budget", async () => {
+pickerTest("hidden tab without a hydration flag falls back to node stability within its budget", async () => {
   const fixture = makeHybridSimpleViewFixture({ pillAriaControls: false, collapsedFamilyView: true });
   fixture.doc.hidden = true;
   const result = await configureModelState(fixture.doc, {
@@ -3628,7 +3644,7 @@ test("hidden tab without a hydration flag falls back to node stability within it
 // already expanded — the simple view (and the Select-model toggle inside it)
 // is inert+aria-hidden, the slider is the degenerate Instant control — so the
 // readable inline family radios are the only classification anchor.
-test("pre-expanded menu with an inert simple view classifies from the inline family radios", async () => {
+pickerTest("pre-expanded menu with an inert simple view classifies from the inline family radios", async () => {
   const fixture = makeHybridSimpleViewFixture({
     pillAriaControls: false,
     simpleViewInert: true,
@@ -3645,7 +3661,7 @@ test("pre-expanded menu with an inert simple view classifies from the inline fam
   assert.equal(result.failure_reason, "effort_control_not_found");
 });
 
-test("inline family radios beside a Faster/Smarter power slider never drag the power slider", async () => {
+pickerTest("inline family radios beside a Faster/Smarter power slider never drag the power slider", async () => {
   const fixture = makeHybridSimpleViewFixture({
     pillAriaControls: false,
     simpleViewInert: true,
@@ -3663,7 +3679,7 @@ test("inline family radios beside a Faster/Smarter power slider never drag the p
   assert.equal(fixture.sliderNow(), 1);
 });
 
-test("a stale display:none family menu does not suppress picker activation", async () => {
+pickerTest("a stale display:none family menu does not suppress picker activation", async () => {
   const fixture = makeHybridSimpleViewFixture({ leftoverHiddenFamilyMenu: true });
   const startedAt = Date.now();
   const result = await configureModelState(fixture.doc, {});
@@ -3673,7 +3689,7 @@ test("a stale display:none family menu does not suppress picker activation", asy
   assert.ok(Date.now() - startedAt < 10000, "activation must not burn the open-retry budget");
 });
 
-test("a retained opacity-0 bare family submenu neither suppresses activation nor classifies", async () => {
+pickerTest("a retained opacity-0 bare family submenu neither suppresses activation nor classifies", async () => {
   const fixture = makeHybridSimpleViewFixture({ leftoverBareFamilyMenu: true });
   const startedAt = Date.now();
   const result = await configureModelState(fixture.doc, {});
@@ -3683,7 +3699,7 @@ test("a retained opacity-0 bare family submenu neither suppresses activation nor
   assert.ok(Date.now() - startedAt < 10000);
 });
 
-test("a retained picker menu inside a display:none wrapper is not classified as open", async () => {
+pickerTest("a retained picker menu inside a display:none wrapper is not classified as open", async () => {
   const fixture = makeHybridSimpleViewFixture({ leftoverWrappedHiddenMenu: true });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3691,7 +3707,7 @@ test("a retained picker menu inside a display:none wrapper is not classified as 
   assert.equal(result.picker_close_verification.picker_surface_closed, true);
 });
 
-test("a family view that mounts before its effort controls waits instead of failing effort_control_not_found", async () => {
+pickerTest("a family view that mounts before its effort controls waits instead of failing effort_control_not_found", async () => {
   const fixture = makeHybridSimpleViewFixture({ advancedViewInitiallyEmpty: true });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3699,7 +3715,7 @@ test("a family view that mounts before its effort controls waits instead of fail
   assert.equal(result.model_used, "Latest Pro");
 });
 
-test("hidden-tab hydration gate never exceeds its total budget with the shim present", async () => {
+pickerTest("hidden-tab hydration gate never exceeds its total budget with the shim present", async () => {
   const fixture = makeHybridSimpleViewFixture({ pillAriaControls: false, collapsedFamilyView: true });
   fixture.doc.hidden = true;
   fixture.doc.documentElement.setAttribute("data-yoetz-shim", "1");
@@ -3712,7 +3728,7 @@ test("hidden-tab hydration gate never exceeds its total budget with the shim pre
   assert.ok(Date.now() - startedAt < 4000 + 2000, `gate + selection took ${Date.now() - startedAt}ms`);
 });
 
-test("collapsed Select model view tolerates a retained closed menu with a stale expanded toggle", async () => {
+pickerTest("collapsed Select model view tolerates a retained closed menu with a stale expanded toggle", async () => {
   const fixture = makeHybridSimpleViewFixture({
     pillAriaControls: false,
     collapsedFamilyView: true,
@@ -3726,7 +3742,7 @@ test("collapsed Select model view tolerates a retained closed menu with a stale 
   assert.equal(result.picker_close_verification.picker_surface_closed, true);
 });
 
-test("collapsed Select model view with GPT-5.5 checked clicks Latest and verifies Pro", async () => {
+pickerTest("collapsed Select model view with GPT-5.5 checked clicks Latest and verifies Pro", async () => {
   const fixture = makeHybridSimpleViewFixture({
     pillAriaControls: false,
     collapsedFamilyView: true,
@@ -3739,7 +3755,7 @@ test("collapsed Select model view with GPT-5.5 checked clicks Latest and verifie
   assert.equal(result.family_label, "Latest");
 });
 
-test("collapsed Select model view fails closed when the toggle never expands", async () => {
+pickerTest("collapsed Select model view fails closed when the toggle never expands", async () => {
   const fixture = makeHybridSimpleViewFixture({
     pillAriaControls: false,
     collapsedFamilyView: true,
@@ -3752,7 +3768,7 @@ test("collapsed Select model view fails closed when the toggle never expands", a
   assert.equal(result.family_status, "unverified");
 });
 
-test("thinking-effort list picker clicks Pro and verifies Latest from inline radios", async () => {
+pickerTest("thinking-effort list picker clicks Pro and verifies Latest from inline radios", async () => {
   const fixture = makeThinkingEffortListFixture();
   const result = await configureModelState(fixture.doc, {});
 
@@ -3766,7 +3782,7 @@ test("thinking-effort list picker clicks Pro and verifies Latest from inline rad
   assert.notEqual(result.failure_reason, "effort_slider_move_failed");
 });
 
-test("thinking-effort list picker already at Pro verifies without clicking", async () => {
+pickerTest("thinking-effort list picker already at Pro verifies without clicking", async () => {
   const fixture = makeThinkingEffortListFixture({ effort: "Pro" });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3774,7 +3790,7 @@ test("thinking-effort list picker already at Pro verifies without clicking", asy
   assert.equal(result.model_used, "Latest Pro");
 });
 
-test("thinking-effort list picker at opacity 0 verifies via aria-controls structural trust", async () => {
+pickerTest("thinking-effort list picker at opacity 0 verifies via aria-controls structural trust", async () => {
   const fixture = makeThinkingEffortListFixture({ opacity: "0" });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3783,7 +3799,7 @@ test("thinking-effort list picker at opacity 0 verifies via aria-controls struct
   assert.equal(result.model_used, "Latest Pro");
 });
 
-test("thinking-effort list picker fails closed when Pro is missing", async () => {
+pickerTest("thinking-effort list picker fails closed when Pro is missing", async () => {
   const fixture = makeThinkingEffortListFixture({ efforts: ["Medium", "High"] });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3793,7 +3809,7 @@ test("thinking-effort list picker fails closed when Pro is missing", async () =>
   assert.equal(result.effort_status, "unverified");
 });
 
-test("wedged empty menus are closed and reopened until items hydrate", async () => {
+pickerTest("wedged empty menus are closed and reopened until items hydrate", async () => {
   const fixture = makeThinkingEffortListFixture({ emptyMenuOpens: 2 });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3801,7 +3817,7 @@ test("wedged empty menus are closed and reopened until items hydrate", async () 
   assert.equal(result.model_used, "Latest Pro");
 });
 
-test("quota-locked effort ladder fails closed with effort_options_disabled and the limit reason", async () => {
+pickerTest("quota-locked effort ladder fails closed with effort_options_disabled and the limit reason", async () => {
   const fixture = makeThinkingEffortListFixture({
     effort: null,
     effortsDisabled: true,
@@ -3815,7 +3831,7 @@ test("quota-locked effort ladder fails closed with effort_options_disabled and t
   assert.match(result.warning, /Limit reached\. Try again after Oct 1, 2026\./);
 });
 
-test("quota-locked effort ladder without a tooltip still names the disabled state", async () => {
+pickerTest("quota-locked effort ladder without a tooltip still names the disabled state", async () => {
   const fixture = makeThinkingEffortListFixture({ effort: null, effortsDisabled: true });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3824,7 +3840,7 @@ test("quota-locked effort ladder without a tooltip still names the disabled stat
   assert.match(result.warning, /Pro effort is disabled/);
 });
 
-test("thinking-effort list picker with GPT-5.5 checked clicks Latest and verifies", async () => {
+pickerTest("thinking-effort list picker with GPT-5.5 checked clicks Latest and verifies", async () => {
   const fixture = makeThinkingEffortListFixture({ family: "GPT-5.5" });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3833,7 +3849,7 @@ test("thinking-effort list picker with GPT-5.5 checked clicks Latest and verifie
   assert.equal(result.model_used, "Latest Pro");
 });
 
-test("collapsed Select model view fails closed when only GPT-5.5 exists", async () => {
+pickerTest("collapsed Select model view fails closed when only GPT-5.5 exists", async () => {
   const fixture = makeHybridSimpleViewFixture({
     pillAriaControls: false,
     collapsedFamilyView: true,
@@ -3846,7 +3862,7 @@ test("collapsed Select model view fails closed when only GPT-5.5 exists", async 
   assert.equal(result.failure_reason, "model_family_not_found");
 });
 
-test("hybrid simple-view ignores a retained closed menu after Pro verification", async () => {
+pickerTest("hybrid simple-view ignores a retained closed menu after Pro verification", async () => {
   const fixture = makeHybridSimpleViewFixture({ retainMountedMenu: true });
   const result = await configureModelState(fixture.doc, {});
 
@@ -3856,7 +3872,7 @@ test("hybrid simple-view ignores a retained closed menu after Pro verification",
   assert.equal(modelSelectionDiagnostics(fixture.doc).picker_shape, null);
 });
 
-test("hybrid slider fails closed when the closed pill stays Thinking effort", async () => {
+pickerTest("hybrid slider fails closed when the closed pill stays Thinking effort", async () => {
   const fixture = makeHybridSimpleViewFixture({ relabelOnClose: false });
   const result = await configureModelState(fixture.doc, {});
   assert.equal(result.status, "unavailable");
@@ -3865,14 +3881,14 @@ test("hybrid slider fails closed when the closed pill stays Thinking effort", as
   assert.equal(result.closed_pill_effort_status, "unverified");
 });
 
-test("hybrid slider at max with a non-Pro label fails closed", async () => {
+pickerTest("hybrid slider at max with a non-Pro label fails closed", async () => {
   const fixture = makeHybridSimpleViewFixture({ sliderLabel: "Expert" });
   const result = await configureModelState(fixture.doc, {});
   assert.equal(result.status, "unavailable");
   assert.equal(result.failure_reason, "effort_slider_move_failed");
 });
 
-test("hybrid slider with GPT-5.5 checked clicks Latest and verifies Pro", async () => {
+pickerTest("hybrid slider with GPT-5.5 checked clicks Latest and verifies Pro", async () => {
   const fixture = makeHybridSimpleViewFixture({ family: "GPT-5.5" });
   const result = await configureModelState(fixture.doc, {});
   assert.equal(result.status, "selected", JSON.stringify(result));
@@ -3883,14 +3899,14 @@ test("hybrid slider with GPT-5.5 checked clicks Latest and verifies Pro", async 
   assert.equal(result.family_label, "Latest");
 });
 
-test("hybrid slider with GPT-5.5 checked fails closed", async () => {
+pickerTest("hybrid slider with GPT-5.5 checked fails closed", async () => {
   const fixture = makeHybridSimpleViewFixture({ family: "GPT-5.5", families: ["GPT-5.5"] });
   const result = await configureModelState(fixture.doc, {});
   assert.equal(result.status, "unavailable");
   assert.equal(result.failure_reason, "model_family_not_found");
 });
 
-test("menu picker with Sol checked switches to Latest and never stays on Sol", async () => {
+pickerTest("menu picker with Sol checked switches to Latest and never stays on Sol", async () => {
   const fixture = makeLatestPickerFixture({ family: "GPT-5.6 Sol", effort: "Pro" });
   const result = await configureModelState(fixture.doc, {});
   assert.equal(result.status, "selected", JSON.stringify(result));
@@ -3900,7 +3916,7 @@ test("menu picker with Sol checked switches to Latest and never stays on Sol", a
   assert.equal(fixture.familyClicks(), 1);
 });
 
-test("menu picker with only Sol visible fails closed and refuses the Sol fallback", async () => {
+pickerTest("menu picker with only Sol visible fails closed and refuses the Sol fallback", async () => {
   const fixture = makeLatestPickerFixture({ family: "GPT-5.6 Sol", effort: "Pro", families: ["GPT-5.6 Sol"] });
   const result = await configureModelState(fixture.doc, {});
   assert.equal(result.status, "unavailable");
@@ -3909,7 +3925,7 @@ test("menu picker with only Sol visible fails closed and refuses the Sol fallbac
   assert.equal(fixture.familyClicks(), 0);
 });
 
-test("opacity-0 hybrid surface classifies via structural aria-controls trust", async () => {
+pickerTest("opacity-0 hybrid surface classifies via structural aria-controls trust", async () => {
   const fixture = makeHybridSimpleViewFixture({ opacity: "0", startsOpen: true });
   const result = await configureModelState(fixture.doc, {});
   assert.equal(result.status, "selected", JSON.stringify(result));
@@ -3918,7 +3934,7 @@ test("opacity-0 hybrid surface classifies via structural aria-controls trust", a
   assert.equal(result.model_used, "Latest Pro");
 });
 
-test("Latest ignores a controlled picker below a closed ancestor", async () => {
+pickerTest("Latest ignores a controlled picker below a closed ancestor", async () => {
   const fixture = makeLatestSliderFixture({
     backgroundFrozen: true,
     closedAncestor: true,
@@ -3932,7 +3948,7 @@ test("Latest ignores a controlled picker below a closed ancestor", async () => {
   assert.deepEqual(fixture.keyAttempts(), []);
 });
 
-test("Latest picker closes a hover submenu before the final neutral click", async () => {
+pickerTest("Latest picker closes a hover submenu before the final neutral click", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -3953,7 +3969,7 @@ test("Latest picker closes a hover submenu before the final neutral click", asyn
   assert.equal(fixture.menusOpen(), 0);
 });
 
-test("Latest picker fails closed when no close path works", async () => {
+pickerTest("Latest picker fails closed when no close path works", async () => {
   const fixture = makeLatestPickerFixture({
     family: "Latest",
     effort: "Pro",
@@ -3975,7 +3991,7 @@ test("Latest picker fails closed when no close path works", async () => {
   assert.equal(fixture.menusOpen(), 2);
 });
 
-test("Latest picker fails loudly on the legacy model-switcher DOM", async () => {
+pickerTest("Latest picker fails loudly on the legacy model-switcher DOM", async () => {
   const composer = new FakeElement("textarea", { placeholder: "Ask anything" });
   const legacyButton = new FakeElement("button", {
     "data-testid": "model-switcher-dropdown-button",
@@ -3998,7 +4014,7 @@ test("Latest picker fails loudly on the legacy model-switcher DOM", async () => 
   assert.equal(legacyButton.events.includes("pointerdown"), false);
 });
 
-test("Latest Advanced picker moves the scoped effort slider with End", async () => {
+pickerTest("Latest Advanced picker moves the scoped effort slider with End", async () => {
   const fixture = makeLatestSliderFixture({ keyboardMode: "end" });
 
   const result = await configureModelState(fixture.doc, {});
@@ -4034,7 +4050,7 @@ for (const testCase of [
     initialPill: "6\nLight"
   }
 ]) {
-  test(`Latest Advanced picker: ${testCase.name}`, async () => {
+  pickerTest(`Latest Advanced picker: ${testCase.name}`, async () => {
     const fixture = makeLatestSliderFixture(testCase.options);
     assert.equal(fixture.pill.innerText, testCase.initialPill);
 
@@ -4046,7 +4062,7 @@ for (const testCase of [
   });
 }
 
-test("Latest Advanced picker accepts an already-Pro slider without moving (stale-snapshot regression)", async () => {
+pickerTest("Latest Advanced picker accepts an already-Pro slider without moving (stale-snapshot regression)", async () => {
   // Reproduces the 2026-08-25 live failure (dump: /tmp/amq-effort-slider-move-failed-diagnostics.txt):
   // the structural slider is already at 5/5 Pro on a fresh read, but the move
   // loop used to miss that state and report no movement method.
@@ -4072,7 +4088,7 @@ test("Latest Advanced picker accepts an already-Pro slider without moving (stale
   assert.equal(result.pill_text, "6\nPro");
 });
 
-test("Latest structural slider moves from below max to Pro and verifies (move-loop regression)", async () => {
+pickerTest("Latest structural slider moves from below max to Pro and verifies (move-loop regression)", async () => {
   // The 2026-08-25 live failure (dump: /tmp/amq-effort-slider-move-failed-diagnostics.txt) showed
   // effort_slider_move_failed while the final state verified Pro. This exercises the move
   // loop on the structural (backgroundFrozen) path starting below max: End must move the slider to
@@ -4095,7 +4111,7 @@ test("Latest structural slider moves from below max to Pro and verifies (move-lo
   assert.equal(result.pill_text, "6\nPro");
 });
 
-test("Latest Advanced picker accepts Pro at the Enterprise slider maximum", async () => {
+pickerTest("Latest Advanced picker accepts Pro at the Enterprise slider maximum", async () => {
   const fixture = makeLatestSliderFixture({
     keyboardMode: "end",
     levels: ["Instant", "Medium", "High", "Heavy", "Pro"]
@@ -4110,7 +4126,7 @@ test("Latest Advanced picker accepts Pro at the Enterprise slider maximum", asyn
   assert.equal(result.pill_text, "6\nPro");
 });
 
-test("Latest personal picker verifies Effort Pro without moving the power slider", async () => {
+pickerTest("Latest personal picker verifies Effort Pro without moving the power slider", async () => {
   const fixture = makePersonalPickerFixture();
 
   const result = await configureModelState(fixture.doc, {});
@@ -4134,7 +4150,7 @@ test("Latest personal picker verifies Effort Pro without moving the power slider
   assert.equal(fixture.pickerOpen(), false);
 });
 
-test("Latest personal picker trusts a Radix wrapper whose inner menu is open", async () => {
+pickerTest("Latest personal picker trusts a Radix wrapper whose inner menu is open", async () => {
   const fixture = makePersonalPickerFixture({ wrappedRadix: true, startsOpen: true });
 
   const result = await configureModelState(fixture.doc, { pickerTimeoutMs: 200, intervalMs: 25 });
@@ -4147,7 +4163,7 @@ test("Latest personal picker trusts a Radix wrapper whose inner menu is open", a
   assert.equal(fixture.sliderValue(), 2);
 });
 
-test("Latest personal picker classifies a visible simple picker", async () => {
+pickerTest("Latest personal picker classifies a visible simple picker", async () => {
   const fixture = makePersonalPickerFixture({ backgroundFrozen: false });
 
   const result = await configureModelState(fixture.doc, {});
@@ -4159,7 +4175,7 @@ test("Latest personal picker classifies a visible simple picker", async () => {
   assert.deepEqual(fixture.keyAttempts(), []);
 });
 
-test("Latest personal picker upgrades High effort via the Effort row", async () => {
+pickerTest("Latest personal picker upgrades High effort via the Effort row", async () => {
   const fixture = makePersonalPickerFixture({
     effort: "High",
     effortOptions: ["Standard", "High", "Pro"]
@@ -4211,7 +4227,7 @@ const versionedProPills = [
 
 for (const { name, shape, make, settledLabel } of versionedProPickers) {
   for (const { label, accepted } of versionedProPills) {
-    test(`versioned Pro ${name} ${accepted ? "accepts" : "rejects"} ${label} at first close`, async () => {
+    pickerTest(`versioned Pro ${name} ${accepted ? "accepts" : "rejects"} ${label} at first close`, async () => {
       const fixture = make(label);
       const selection = await configureModelState(fixture.doc, {});
 
@@ -4229,7 +4245,7 @@ for (const { name, shape, make, settledLabel } of versionedProPickers) {
     });
   }
 
-  test(`versioned Pro ${name} rejects pre-send disagreement`, async () => {
+  pickerTest(`versioned Pro ${name} rejects pre-send disagreement`, async () => {
     const fixture = make("6 Pro");
     const selection = await configureModelState(fixture.doc, {});
     assert.equal(selection.status, "selected", selection.failure_reason);
@@ -4249,7 +4265,7 @@ for (const { name, shape, make, settledLabel } of versionedProPickers) {
   });
 }
 
-test("Latest personal picker rejects an unknown Effort label", async () => {
+pickerTest("Latest personal picker rejects an unknown Effort label", async () => {
   const fixture = makePersonalPickerFixture({ effort: "Expert" });
 
   const result = await configureModelState(fixture.doc, {});
@@ -4262,7 +4278,7 @@ test("Latest personal picker rejects an unknown Effort label", async () => {
   assert.equal(fixture.pickerOpen(), false);
 });
 
-test("Latest personal picker ignores a retained closed menu sibling", async () => {
+pickerTest("Latest personal picker ignores a retained closed menu sibling", async () => {
   const fixture = makePersonalPickerFixture();
   const decoy = new FakeElement("div", {
     role: "menu",
@@ -4287,7 +4303,7 @@ test("Latest personal picker ignores a retained closed menu sibling", async () =
   assert.equal(modelSelectionDiagnostics(fixture.doc).picker_shape, null);
 });
 
-test("Latest personal picker does not rediscover a mounted closed Radix wrapper", async () => {
+pickerTest("Latest personal picker does not rediscover a mounted closed Radix wrapper", async () => {
   const fixture = makePersonalPickerFixture({
     wrappedRadix: true,
     retainMountedWrapper: true
@@ -4304,7 +4320,7 @@ test("Latest personal picker does not rediscover a mounted closed Radix wrapper"
   assert.equal(modelSelectionDiagnostics(fixture.doc).picker_shape, null);
 });
 
-test("Latest ignores a personal picker below a closed ancestor", async () => {
+pickerTest("Latest ignores a personal picker below a closed ancestor", async () => {
   const fixture = makePersonalPickerFixture({
     wrappedRadix: true,
     startsOpen: true,
@@ -4318,7 +4334,7 @@ test("Latest ignores a personal picker below a closed ancestor", async () => {
   assert.equal(fixture.keyAttempts().length, 0);
 });
 
-test("Latest Advanced picker waits for an expanded Radix surface to finish animating", async () => {
+pickerTest("Latest Advanced picker waits for an expanded Radix surface to finish animating", async () => {
   const fixture = makeLatestSliderFixture({ keyboardMode: "end", animatedReveal: true });
 
   const result = await configureModelState(fixture.doc, {
@@ -4333,7 +4349,7 @@ test("Latest Advanced picker waits for an expanded Radix surface to finish anima
   assert.equal(fixture.pickerOpen(), false);
 });
 
-test("Latest structurally trusts its controlled open picker in a frozen background tab", async () => {
+pickerTest("Latest structurally trusts its controlled open picker in a frozen background tab", async () => {
   const fixture = makeLatestSliderFixture({ keyboardMode: "end", animatedReveal: true, backgroundFrozen: true });
 
   const result = await configureModelState(fixture.doc, { pickerTimeoutMs: 200, intervalMs: 25 });
@@ -4364,7 +4380,7 @@ for (const testCase of [
     }
   }
 ]) {
-  test(`Latest family proof: ${testCase.name}`, async () => {
+  pickerTest(`Latest family proof: ${testCase.name}`, async () => {
     const fixture = makeLatestSliderFixture({
       animatedReveal: true,
       backgroundFrozen: true,
@@ -4381,7 +4397,7 @@ for (const testCase of [
   });
 }
 
-test("Latest fails closed when the family menu has no checked item", async () => {
+pickerTest("Latest fails closed when the family menu has no checked item", async () => {
   const fixture = makeLatestSliderFixture({
     animatedReveal: true,
     backgroundFrozen: true,
@@ -4525,7 +4541,7 @@ for (const testCase of [
     pill_text: "Pro"
   }
 ]) {
-  test(`closed-pill diagnostics: ${testCase.name}`, async () => {
+  pickerTest(`closed-pill diagnostics: ${testCase.name}`, async () => {
     const fixture = testCase.kind === "personal"
       ? makePersonalPickerFixture(testCase.options)
       : makeLatestSliderFixture({
@@ -4548,7 +4564,7 @@ for (const testCase of [
   });
 }
 
-test("Latest fails closed when the structural slider maximum has an unknown label", async () => {
+pickerTest("Latest fails closed when the structural slider maximum has an unknown label", async () => {
   const fixture = makeLatestSliderFixture({
     keyboardMode: "end",
     animatedReveal: true,
@@ -4565,7 +4581,7 @@ test("Latest fails closed when the structural slider maximum has an unknown labe
   assert.deepEqual(fixture.keyAttempts(), ["End", "ArrowRight", "ArrowRight", "ArrowRight", "ArrowRight", "ArrowRight"]);
 });
 
-test("Latest slider unknown ceiling is not rescued by the final fresh re-check (yz-7p3.4 guard)", async () => {
+pickerTest("Latest slider unknown ceiling is not rescued by the final fresh re-check (yz-7p3.4 guard)", async () => {
   // The final_fresh_recheck guard in moveEffortSliderToProTier must only rescue a
   // VERIFIED Pro tier. An unknown ceiling label ("Expert") must still fail closed, and the re-check must
   // NOT report it as verified.
@@ -4585,7 +4601,7 @@ test("Latest slider unknown ceiling is not rescued by the final fresh re-check (
   assert.equal(result.picker_effort_status, "unverified");
 });
 
-test("Latest fails closed on an unknown effort label", async () => {
+pickerTest("Latest fails closed on an unknown effort label", async () => {
   const fixture = makeLatestSliderFixture({
     keyboardMode: "end",
     backgroundFrozen: true,
@@ -4603,7 +4619,7 @@ test("Latest fails closed on an unknown effort label", async () => {
   assert.deepEqual(fixture.keyAttempts(), ["End", "ArrowRight", "ArrowRight", "ArrowRight", "ArrowRight", "ArrowRight"]);
 });
 
-test("Latest rejects an identical hidden picker without trigger ownership", async () => {
+pickerTest("Latest rejects an identical hidden picker without trigger ownership", async () => {
   const fixture = makeLatestSliderFixture({
     keyboardMode: "end",
     animatedReveal: true,
@@ -4618,7 +4634,7 @@ test("Latest rejects an identical hidden picker without trigger ownership", asyn
   assert.deepEqual(fixture.keyAttempts(), []);
 });
 
-test("Latest selects a non-Sol family from a structurally controlled submenu", async () => {
+pickerTest("Latest selects a non-Sol family from a structurally controlled submenu", async () => {
   const fixture = makeLatestSliderFixture({
     familyLabel: "GPT-5.5",
     keyboardMode: "end",
@@ -4634,7 +4650,7 @@ test("Latest selects a non-Sol family from a structurally controlled submenu", a
   assert.equal(fixture.familyClicks(), 1);
 });
 
-test("structural picker failures capture bounded failure-time descendant topology", async () => {
+pickerTest("structural picker failures capture bounded failure-time descendant topology", async () => {
   const fixture = makeLatestSliderFixture({
     animatedReveal: true,
     backgroundFrozen: true,
@@ -4679,7 +4695,7 @@ test("model selection diagnostics capture an invisible portaled Advanced surface
   assert.equal(diagnostics.mounted_picker_roles.dialogs.length, 1);
 });
 
-test("Latest Advanced picker accepts trailing punctuation in aria-valuetext", async () => {
+pickerTest("Latest Advanced picker accepts trailing punctuation in aria-valuetext", async () => {
   const fixture = makeLatestSliderFixture({ keyboardMode: "end", valueTextSuffix: "." });
 
   const result = await configureModelState(fixture.doc, {});
@@ -4689,7 +4705,7 @@ test("Latest Advanced picker accepts trailing punctuation in aria-valuetext", as
   assert.equal(result.effort_control.value_text, "Pro, 5 of 5.");
 });
 
-test("Latest Advanced picker falls through End to bounded ArrowRight steps", async () => {
+pickerTest("Latest Advanced picker falls through End to bounded ArrowRight steps", async () => {
   const fixture = makeLatestSliderFixture({ keyboardMode: "arrows" });
 
   const result = await configureModelState(fixture.doc, {});
@@ -4700,7 +4716,7 @@ test("Latest Advanced picker falls through End to bounded ArrowRight steps", asy
   assert.equal(fixture.pointerAttempts(), 0);
 });
 
-test("Latest Advanced picker uses a max-track pointer fallback after keyboard no-ops", async () => {
+pickerTest("Latest Advanced picker uses a max-track pointer fallback after keyboard no-ops", async () => {
   const fixture = makeLatestSliderFixture({ keyboardMode: "none", pointerMoves: true });
 
   const result = await configureModelState(fixture.doc, {});
@@ -4713,7 +4729,7 @@ test("Latest Advanced picker uses a max-track pointer fallback after keyboard no
   assert.equal(result.effort_control.value_now, 5);
 });
 
-test("Latest Advanced picker fails closed when neither keyboard nor pointer moves effort", async () => {
+pickerTest("Latest Advanced picker fails closed when neither keyboard nor pointer moves effort", async () => {
   const fixture = makeLatestSliderFixture({ keyboardMode: "none", pointerMoves: false });
 
   const result = await configureModelState(fixture.doc, {});
@@ -4727,7 +4743,7 @@ test("Latest Advanced picker fails closed when neither keyboard nor pointer move
   assert.equal(fixture.pickerOpen(), false);
 });
 
-test("Latest Advanced picker fails closed when the effort slider disappears after End", async () => {
+pickerTest("Latest Advanced picker fails closed when the effort slider disappears after End", async () => {
   const fixture = makeLatestSliderFixture({ sliderDisappearsOnEnd: true });
 
   const result = await configureModelState(fixture.doc, {});
@@ -4739,7 +4755,7 @@ test("Latest Advanced picker fails closed when the effort slider disappears afte
   assert.equal(fixture.pickerOpen(), false);
 });
 
-test("Latest Advanced picker rejects the Faster/Smarter master slider as effort", async () => {
+pickerTest("Latest Advanced picker rejects the Faster/Smarter master slider as effort", async () => {
   const fixture = makeLatestSliderFixture({ includeEffortSlider: false });
 
   const result = await configureModelState(fixture.doc, {});
@@ -4752,7 +4768,7 @@ test("Latest Advanced picker rejects the Faster/Smarter master slider as effort"
   assert.equal(fixture.pickerOpen(), false);
 });
 
-test("current model strategy waits briefly for the pill and reads it without picker clicks", async () => {
+pickerTest("current model strategy waits briefly for the pill and reads it without picker clicks", async () => {
   const composer = new FakeElement("textarea", { placeholder: "Ask anything" });
   const form = new FakeElement("form", { "data-testid": "composer" }, "").append(composer);
   const body = new FakeElement("body", {}, "Ask anything").append(form);
@@ -4777,7 +4793,7 @@ test("current model strategy waits briefly for the pill and reads it without pic
   assert.equal(pill.clicked, false);
 });
 
-test("current model strategy does not require a Chat surface control", async () => {
+pickerTest("current model strategy does not require a Chat surface control", async () => {
   const composer = new FakeElement("textarea", { placeholder: "Ask anything" });
   composer.setAttribute("aria-label", "Chat with ChatGPT");
   const form = new FakeElement("form", { "data-testid": "composer" }, "").append(composer);
@@ -5536,7 +5552,7 @@ function makeSplitViewPickerFixture({
 // click and fails closed with effort_control_absent. On main the settled
 // capture reads shape slider with empty effort rows -> effort_control_not_found.
 // Clearer refusal, not a fix: Pro selection on this account state is not solved.
-test("yz-3wi: Enterprise fresh chat with no effort control fails closed with effort_control_absent", async () => {
+pickerTest("yz-3wi: Enterprise fresh chat with no effort control fails closed with effort_control_absent", async () => {
   const fixture = makeSplitViewPickerFixture({
     noEffortControl: true,
     families: ["Latest", "GPT-6.2", "GPT-6", "GPT-5.6 Luna"]
@@ -5705,7 +5721,7 @@ test("yz-c1l: Composer mode group with Chat history look-alike fails closed", ()
   assert.equal(result.failure_reason, "chat_surface_control_not_found");
 });
 
-test("yz-c1l: split-view picker verifies Latest Pro end to end", async () => {
+pickerTest("yz-c1l: split-view picker verifies Latest Pro end to end", async () => {
   const fixture = makeSplitViewPickerFixture();
 
   const result = await configureModelState(fixture.doc, {});
@@ -5717,7 +5733,7 @@ test("yz-c1l: split-view picker verifies Latest Pro end to end", async () => {
   assert.ok(fixture.viewToggleClicks() >= 1, "family view reached via the view toggle");
 });
 
-test("yz-c1l: split-view picker moves a Medium effort slider to Pro after close+reopen to the effort view", async () => {
+pickerTest("yz-c1l: split-view picker moves a Medium effort slider to Pro after close+reopen to the effort view", async () => {
   const fixture = makeSplitViewPickerFixture({ sliderNow: 1 });
 
   const result = await configureModelState(fixture.doc, {});
@@ -5731,7 +5747,7 @@ test("yz-c1l: split-view picker moves a Medium effort slider to Pro after close+
 // Field runs 2026-10-09 (enterprise account, effort Medium): close + reopen
 // stayed in the family view, so the slider was still inert and the run failed
 // closed with effort_control_not_found before any upload.
-test("split-view picker that reopens into the family view returns to the effort view through the checked family radio", async () => {
+pickerTest("split-view picker that reopens into the family view returns to the effort view through the checked family radio", async () => {
   const fixture = makeSplitViewPickerFixture({ sliderNow: 1, rememberView: true });
 
   const result = await configureModelState(fixture.doc, {});
@@ -5745,7 +5761,7 @@ test("split-view picker that reopens into the family view returns to the effort 
 // Live 2026-10-17, a ChatGPT Enterprise workspace where Latest is GPT-5.6: the
 // closed pill reads "5.6 Pro". The version names no other listed family, so
 // the run must not fail closed with family_composer_pill_unverified.
-test("split-view picker accepts a 5.6 Pro closed pill for Latest through the post-close re-read", async () => {
+pickerTest("split-view picker accepts a 5.6 Pro closed pill for Latest through the post-close re-read", async () => {
   const fixture = makeSplitViewPickerFixture({ pillGeneration: "5.6" });
 
   const result = await configureModelState(fixture.doc, { pickerTimeoutMs: 100, picker_settle_ms: 5, intervalMs: 25 });
@@ -5769,7 +5785,7 @@ test("split-view picker accepts a 5.6 Pro closed pill for Latest through the pos
 // The reader returns a deprecated row with its note glued on (fixture
 // 2026-10-09-enterprise-family-view-medium.html); a pill naming that family
 // still fails closed.
-test("split-view picker rejects a 5.5 Pro closed pill that names a listed family with a row note", async () => {
+pickerTest("split-view picker rejects a 5.5 Pro closed pill that names a listed family with a row note", async () => {
   const fixture = makeSplitViewPickerFixture({
     pillGeneration: "5.5",
     families: ["Latest", "GPT-5.6 Sol", "GPT-5.5Leaving on October 14"]
@@ -5791,7 +5807,7 @@ const FAST_PICKER = { pickerTimeoutMs: 100, picker_settle_ms: 5, intervalMs: 25 
 
 // Enterprise trigger activation can report open on pointerdown while the
 // menu still mounts on the trailing click.
-test("split-view picker completes the click when pointerdown only opens the trigger", async () => {
+pickerTest("split-view picker completes the click when pointerdown only opens the trigger", async () => {
   const fixture = makeSplitViewPickerFixture({ mountOnClick: true });
 
   const result = await configureModelState(fixture.doc, FAST_PICKER);
@@ -5801,7 +5817,7 @@ test("split-view picker completes the click when pointerdown only opens the trig
   assert.equal(fixture.openCount(), 2, "initial selection and post-close re-read");
 });
 
-test("split-view Instant waits for the interactive view and moves its power slider to Pro", async () => {
+pickerTest("split-view Instant waits for the interactive view and moves its power slider to Pro", async () => {
   const fixture = makeSplitViewPickerFixture({
     sliderNow: 0,
     splitViewPower: true,
@@ -5822,7 +5838,7 @@ test("split-view Instant waits for the interactive view and moves its power slid
   assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
 });
 
-test("split-view picker keeps the automatic family when Latest resolves to 5.6 Pro", async () => {
+pickerTest("split-view picker keeps the automatic family when Latest resolves to 5.6 Pro", async () => {
   const fixture = makeSplitViewPickerFixture({
     families: ENTERPRISE_DEC_FAMILIES,
     sliderNow: 1,
@@ -5843,7 +5859,7 @@ test("split-view picker keeps the automatic family when Latest resolves to 5.6 P
 // 2026-12-11-personal-latest-6-pro-deeper-power-row.html): the picker was
 // already at Latest Pro, but the "Pro, 5 of 5." status moved one wrapper out of
 // the reader's reach and the run failed with effort_slider_move_failed.
-test("split-view picker reads Pro from the status node the Power row is described by", async () => {
+pickerTest("split-view picker reads Pro from the status node the Power row is described by", async () => {
   const fixture = makeSplitViewPickerFixture({
     families: ENTERPRISE_DEC_FAMILIES,
     splitViewPower: true,
@@ -5860,7 +5876,7 @@ test("split-view picker reads Pro from the status node the Power row is describe
   assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
 });
 
-test("split-view picker falls back to Latest's 5.6 Pro when no GPT-6 row is listed", async () => {
+pickerTest("split-view picker falls back to Latest's 5.6 Pro when no GPT-6 row is listed", async () => {
   const fixture = makeSplitViewPickerFixture({
     families: ["Latest", "GPT-6.2", "GPT-5.6Leaving on December 23"],
     sliderNow: 1,
@@ -5886,7 +5902,7 @@ test("split-view picker falls back to Latest's 5.6 Pro when no GPT-6 row is list
   }
 });
 
-test("yz-c1l: split-view picker with Sol checked clicks Latest in the family view", async () => {
+pickerTest("yz-c1l: split-view picker with Sol checked clicks Latest in the family view", async () => {
   const fixture = makeSplitViewPickerFixture({ family: "GPT-5.6 Sol" });
 
   const result = await configureModelState(fixture.doc, {});
@@ -5896,7 +5912,7 @@ test("yz-c1l: split-view picker with Sol checked clicks Latest in the family vie
   assert.equal(fixture.familyClicks(), 1);
 });
 
-test("yz-c1l: split-view picker with a Sol-only family fails closed", async () => {
+pickerTest("yz-c1l: split-view picker with a Sol-only family fails closed", async () => {
   const fixture = makeSplitViewPickerFixture({ family: "GPT-5.6 Sol", families: ["GPT-5.6 Sol"] });
 
   const result = await configureModelState(fixture.doc, {});
@@ -6906,7 +6922,7 @@ function matchesSimpleSelector(element, selector) {
 // readPicker) drives a quota-locked fixture to effort_options_disabled with
 // family verified — the field-observed behavior (enterprise account, the quota
 // lock is our oracle until Oct 1).
-test("Wave 2 driver: quota-locked fixture → effort_options_disabled, family verified", async () => {
+pickerTest("Wave 2 driver: quota-locked fixture → effort_options_disabled, family verified", async () => {
   const fixture = makeThinkingEffortListFixture({
     effort: null,
     effortsDisabled: true,
@@ -7000,7 +7016,7 @@ test("yz-ad7: user-turn increase during beforeClick is baseline, not acceptance"
 // the effort_options_disabled quota lock) threw a ReferenceError instead of
 // returning the structured refusal the caller reads quota state from. No test
 // reached this branch before, which is how it survived a review and CI.
-test("yz-2mf: post-close reverification failure returns a structured refusal, not a ReferenceError", async () => {
+pickerTest("yz-2mf: post-close reverification failure returns a structured refusal, not a ReferenceError", async () => {
   // Open 1 verifies Latest + Pro. The picker reopens for post-close
   // reverification without the family radios, so the family cannot be re-read
   // and reverifyModelSelectionAfterClose reports ok:false.
