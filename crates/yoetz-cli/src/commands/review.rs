@@ -5,8 +5,8 @@ use crate::{budget, registry};
 use crate::{
     build_review_diff_prompt, build_review_file_prompt, call_model, git_diff, maybe_write_output,
     normalize_model_name_with_aliases, read_text_file, resolve_max_output_tokens_for_provider,
-    resolve_provider_for_model, resolve_registry_model_id, resolve_response_format,
-    validate_cursor_options, AppContext, ReviewArgs, ReviewCommand, ReviewDiffArgs, ReviewFileArgs,
+    resolve_registry_model_id, resolve_response_format, select_provider, validate_cursor_options,
+    AppContext, ReviewArgs, ReviewCommand, ReviewDiffArgs, ReviewFileArgs,
 };
 use std::path::PathBuf;
 use yoetz_core::bundle::estimate_tokens;
@@ -51,12 +51,13 @@ async fn handle_review_diff(
         .ok()
         .flatten();
     // Auto-resolve provider from registry (e.g. x-ai/grok-4 → openrouter)
-    let provider = args
-        .provider
-        .clone()
-        .or(config.defaults.provider.clone())
-        .or_else(|| resolve_provider_for_model(&model, registry_cache.as_ref()))
-        .ok_or_else(|| anyhow!("provider is required"))?;
+    let provider = select_provider(
+        args.provider.as_deref(),
+        config.defaults.provider.as_deref(),
+        Some(&model),
+        registry_cache.as_ref(),
+    )?
+    .ok_or_else(|| anyhow!("provider is required"))?;
     let registry_id =
         resolve_registry_model_id(Some(&provider), Some(&model), registry_cache.as_ref());
     if let Some(ref reg_id) = registry_id {
@@ -262,12 +263,13 @@ async fn handle_review_file(
         .ok()
         .flatten();
     // Auto-resolve provider from registry (e.g. x-ai/grok-4 → openrouter)
-    let provider = args
-        .provider
-        .clone()
-        .or(config.defaults.provider.clone())
-        .or_else(|| resolve_provider_for_model(&model, registry_cache.as_ref()))
-        .ok_or_else(|| anyhow!("provider is required"))?;
+    let provider = select_provider(
+        args.provider.as_deref(),
+        config.defaults.provider.as_deref(),
+        Some(&model),
+        registry_cache.as_ref(),
+    )?
+    .ok_or_else(|| anyhow!("provider is required"))?;
     let registry_id =
         resolve_registry_model_id(Some(&provider), Some(&model), registry_cache.as_ref());
     if let Some(ref reg_id) = registry_id {

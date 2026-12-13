@@ -10613,19 +10613,51 @@ fn validate_cursor_options(
     Ok(())
 }
 
+/// The local CLI provider that a `<provider>/<model>` id names, if any.
+fn local_cli_provider_for_model(model: &str) -> Option<&'static str> {
+    let (prefix, rest) = model.split_once('/')?;
+    if rest.is_empty() {
+        return None;
+    }
+    ["cursor", "agy"]
+        .into_iter()
+        .find(|provider| prefix.eq_ignore_ascii_case(provider))
+}
+
+/// Select the provider for one model in `ask` and `review`: `--provider`,
+/// then a local CLI prefix in the model id, then the configured default, then
+/// the registry. A local CLI prefix is an explicit choice, so a configured
+/// default never sends that request to another backend, and a `--provider`
+/// that names a different backend is an error.
+pub(crate) fn select_provider(
+    explicit: Option<&str>,
+    default: Option<&str>,
+    model: Option<&str>,
+    registry: Option<&ModelRegistry>,
+) -> Result<Option<String>> {
+    let prefixed = model.and_then(local_cli_provider_for_model);
+    if let (Some(explicit), Some(prefixed)) = (explicit, prefixed) {
+        if !explicit.eq_ignore_ascii_case(prefixed) {
+            return Err(anyhow!(
+                "--provider {explicit} conflicts with the `{prefixed}/` prefix of the model; remove one of them"
+            ));
+        }
+    }
+    Ok(explicit
+        .or(prefixed)
+        .or(default)
+        .map(str::to_string)
+        .or_else(|| resolve_provider_for_model(model?, registry)))
+}
+
 /// Resolve provider identity from local model namespaces first, then the API
 /// registry when one is available.
 pub(crate) fn resolve_provider_for_model(
     model: &str,
     registry: Option<&ModelRegistry>,
 ) -> Option<String> {
-    if let Some((prefix, rest)) = model.split_once('/') {
-        if !rest.is_empty() && prefix.eq_ignore_ascii_case("cursor") {
-            return Some("cursor".to_string());
-        }
-        if !rest.is_empty() && prefix.eq_ignore_ascii_case("agy") {
-            return Some("agy".to_string());
-        }
+    if let Some(provider) = local_cli_provider_for_model(model) {
+        return Some(provider.to_string());
     }
     if !model.contains('/') {
         return None;
