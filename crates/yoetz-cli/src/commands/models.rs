@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 
 use crate::{fuzzy, providers};
@@ -16,6 +16,15 @@ pub(crate) async fn handle_models(
 ) -> Result<()> {
     match args.command {
         ModelsCommand::List(list_args) => {
+            if list_args
+                .provider
+                .as_deref()
+                .is_some_and(|provider| provider.eq_ignore_ascii_case("claude"))
+            {
+                return Err(anyhow!(
+                    "Claude Code CLI has no model listing; pass --model <model>[:<effort>]"
+                ));
+            }
             let local_cli_provider = list_args.provider.as_deref().and_then(|provider| {
                 if provider.eq_ignore_ascii_case("cursor") {
                     Some("cursor")

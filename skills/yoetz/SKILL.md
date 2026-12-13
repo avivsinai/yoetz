@@ -35,7 +35,7 @@ defaults and the rules that `--help` does not state.
   (`ask`, `council`, `review`). `--output-schema <path>` validates Yoetz's own
   result envelope before `--output-final <path>` is written. Do not mix them up.
 - Global `--timeout-secs` (default 180) bounds provider HTTP calls and local
-  CLI calls (Cursor, Antigravity, Codex).
+  CLI calls (Cursor, Antigravity, Codex, Claude Code).
 - Sessions live in `~/.yoetz/sessions/<id>/`. `ask --no-session` (or trusted
   config `[sessions] no_session = true`) writes no artifacts; its artifact
   paths are empty or null, so do not build paths from them. Trusted
@@ -142,6 +142,7 @@ approve it.
 | `openrouter` | `OPENROUTER_API_KEY`; use it for Anthropic and xAI models |
 | `litellm` | `LITELLM_API_KEY` plus `[providers.litellm] base_url` in `~/.config/yoetz/config.toml` |
 | `cursor` | an authenticated local `cursor-agent` (or `agent`); no key |
+| `claude` | an authenticated local `claude`; no API key |
 | `agy` | an authenticated local `agy`; no API key |
 | `codex` | an authenticated local `codex` (`codex login`); no API key |
 
@@ -167,6 +168,21 @@ Dollar cost is unknown. In a council, prefix the ID: `--models
 "cursor/$MODEL_ID,$OTHER_ID"`. Cursor rejects media, response schemas,
 `--max-output-tokens`, non-default temperature, and budget flags before the
 consult.
+
+**Claude Code (`claude`).** Use `claude/<model>[:<effort>]` or a bare model
+with `--provider claude`. Valid efforts are `low`, `medium`, `high`, `xhigh`,
+and `max`. Omit the suffix for the CLI default. There is no model listing.
+
+```bash
+yoetz ask -p "Review this" -f "src/*.rs" \
+  --provider claude --model fable:max --format json
+```
+
+Yoetz uses an empty temporary workspace and disables tools, project
+instructions, MCP, slash commands, session persistence, and permission prompts.
+The unsupported-options rules are the same as for Cursor. With
+`ANTHROPIC_API_KEY` set, Claude Code bills that key, not the subscription.
+Raise `--timeout-secs` for a high effort on a large bundle.
 
 **Antigravity (`agy`).** Use the exact installed model id. For example:
 

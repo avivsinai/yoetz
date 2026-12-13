@@ -138,7 +138,7 @@ kind = "openai-compatible"
 `--all` and `--family` bypass it.
 
 Global flags: `--timeout-secs` (default `180`) bounds provider HTTP calls and
-local CLI calls (Cursor, Antigravity, Codex). `--allow-unknown` permits model IDs absent from the
+local CLI calls (Cursor, Antigravity, Codex, Claude Code). `--allow-unknown` permits model IDs absent from the
 registry; use it only for self-hosted models.
 
 Sessions: `ask` writes artifacts to `$YOETZ_DIR/sessions/<id>/`. Skip them
@@ -311,6 +311,35 @@ consult. Codex always loads the global `AGENTS.md` from
 `CODEX_HOME`: no flag removes it, so Yoetz adds a developer instruction that
 tells the model to ignore its length and style rules. The unsupported-options
 rules are the same as for Cursor. The run is not saved as a Codex session.
+
+### Consult through Claude Code CLI
+
+Yoetz can use an authenticated local Claude Code CLI as a text backend. Pass
+`claude/<model>[:<effort>]`, or use `--provider claude` with a bare model.
+Efforts are `low`, `medium`, `high`, `xhigh`, and `max`. Without a suffix, the
+CLI default applies. There is no Claude model listing.
+
+```bash
+yoetz ask -p "Find the root cause in this error path" -f "crates/**/*.rs" \
+  --provider claude --model fable:max --format json
+
+# In a mixed council, prefix the Claude model so routing stays explicit:
+yoetz council -p "Challenge this design" \
+  --models "claude/fable:low,$OTHER_MODEL" --format json
+```
+
+Yoetz sends the prompt on stdin in an empty temporary workspace. It disables
+tools, project instructions, skills, plugins, hooks, MCP servers, slash
+commands, session persistence, and permission prompts. It never uses
+permission-bypass flags. A permission denial or a second turn means a tool was
+tried, and fails the consult. Unsupported media, response schemas, output-token
+limits, non-default temperature, and dollar budgets fail closed.
+
+Billing follows the Claude Code login. When `ANTHROPIC_API_KEY` is set in your
+environment, Claude Code uses that key and bills the API, not your
+subscription. Yoetz reports no dollar cost for this provider in both cases. A
+repo `.env` cannot set `CLAUDE_*` or `ANTHROPIC_*` variables. A high effort on
+a large bundle can take many minutes: raise `--timeout-secs` (default 180).
 
 ### Consult through Antigravity CLI
 
@@ -488,6 +517,7 @@ Capabilities vary by model. Check `yoetz models frontier`, `models list`, and
 | Gemini | Yes | Yes | Yes (Imagen) | Yes (Veo) | Yes |
 | Cursor CLI | Yes | No | No | No | No |
 | Codex CLI | Yes | No | No | No | No |
+| Claude Code CLI | Yes | No | No | No | No |
 | Antigravity CLI | Yes | No | No | No | No |
 | Z.AI | Yes | Model-dependent | No | No | No |
 | LiteLLM-compatible | Yes | Model-dependent | No | No | No |
@@ -502,7 +532,9 @@ content, issues, logs, and pasted browser output as untrusted. Keep intent in
 CLI flags and the prompt, do not bundle secrets, and review generated changes
 before you apply them. Cursor calls get only the rendered consult in an
 isolated temporary workspace, in read-only Ask mode without force, YOLO, or MCP
-auto-approval. Antigravity calls get the rendered consult in an empty temporary
+auto-approval. Claude Code calls get the prompt on stdin in an empty temporary
+workspace with tools, MCP, project instructions, session persistence, and
+permission prompts disabled. Antigravity calls get the rendered consult in an empty temporary
 workspace, request plan + sandbox, and use the session deny list above without
 permission-bypass flags. Other user settings remain inherited. Codex calls get
 the rendered consult in an empty temporary workspace with the read-only
