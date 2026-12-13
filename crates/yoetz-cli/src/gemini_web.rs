@@ -2,7 +2,7 @@
 //!
 //! Gemini checks and recipes require the native extension with Gemini support.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Error as AnyhowError, Result};
 
 use crate::web_recipe::WebConversation;
 
@@ -66,6 +66,26 @@ pub fn ensure_native_transport(transport: &str) -> Result<()> {
 )]
 pub struct GeminiTransportUnsupported(pub String);
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Gemini could not select one Chrome extension instance ({0}). Pass --var extension_instance_id=<id> to select the intended instance."
+)]
+pub struct GeminiInstanceSelection(pub String);
+
+pub fn recipe_ready_error(error: AnyhowError) -> AnyhowError {
+    let message = error.to_string();
+    if message.contains("multiple connected extension instances for") {
+        return error;
+    }
+    if message.contains("no connected extension instance matched")
+        || message.contains("multiple connected extension profiles")
+    {
+        GeminiInstanceSelection(message).into()
+    } else {
+        GeminiTransportUnsupported(message).into()
+    }
+}
+
 pub fn generate_run_id() -> String {
     crate::chatgpt_web::generate_run_id()
 }
@@ -86,6 +106,23 @@ mod tests {
         for raw in [id, &format!("https://gemini.google.com/app/{id}")] {
             assert_eq!(normalize_conversation(raw).unwrap().id, id);
         }
+    }
+
+    #[test]
+    fn selector_error_names_instance_variable_instead_of_setup() {
+        let error = recipe_ready_error(anyhow!(
+            "chrome-extension-native found multiple connected extension profiles; pass --profile-email=<chrome-profile-email> or --extension-instance-id=<id> (recipe callers can use --var profile_email=<chrome-profile-email> or --var extension_instance_id=<id>) so Yoetz can route the job safely. Connected instances: ext_work, ext_personal"
+        ))
+        .to_string();
+        assert!(error.contains("--var extension_instance_id=<id>"));
+        assert!(!error.contains("extension setup"));
+    }
+
+    #[test]
+    fn duplicate_selected_instance_keeps_reload_advice() {
+        let message = "chrome-extension-native found multiple connected extension instances for extension_instance_id=ext_work; reload duplicate extension profiles and retry";
+        let error = recipe_ready_error(anyhow!(message)).to_string();
+        assert_eq!(error, message);
     }
 
     #[test]

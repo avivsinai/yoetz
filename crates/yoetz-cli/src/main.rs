@@ -5678,7 +5678,7 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
                     selector,
                     web_recipe::BuiltinWebRecipe::Gemini,
                 )
-                .map_err(|err| gemini_web::GeminiTransportUnsupported(err.to_string()))?;
+                .map_err(gemini_web::recipe_ready_error)?;
                 if !ready {
                     bail!(gemini_web::GeminiTransportUnsupported(
                         "the selected extension does not advertise Gemini support".into(),
