@@ -1,11 +1,7 @@
 //! Gemini recipe contract and preflight policy.
 //!
-//! The Gemini web recipe is native-extension-first: when the connected
-//! extension advertises `gemini`, the DOM driver
-//! (`extensions/chatgpt-native/src/gemini-dom.js`, site adapter
-//! `src/sites/gemini.js`) runs and fails closed on proofs. Without it, the
-//! legacy agent-browser sequence in `recipes/gemini.yaml` runs as on main;
-//! Gemini has no CDP driver. `conversation=` and `--followup` are native-only.
+//! The native DOM driver (`extensions/chatgpt-native/src/gemini-dom.js`)
+//! verifies the model, upload, and final response. Gemini has no fallback.
 //! This module owns the spec, output shape and the model policy string shared
 //! with the extension payload.
 

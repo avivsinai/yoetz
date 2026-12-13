@@ -258,10 +258,8 @@ pub fn recipe_transports(
 ) -> Vec<RecipeTransport> {
     recipe.transports.clone().unwrap_or_else(|| {
         match builtin_recipe {
-            // Gemini has no CDP/devtools driver: its only non-native path is
-            // the legacy agent-browser sequence, exactly as on main.
             Some(crate::web_recipe::BuiltinWebRecipe::Gemini) => {
-                vec![RecipeTransport::AgentBrowser]
+                vec![RecipeTransport::ChromeExtensionNative]
             }
             // ChatGPT and Claude: Chrome 147+ compat waterfall.
             // chrome-devtools-mcp is primary because it is the only tier that

@@ -23,30 +23,31 @@ of truth for flags.
 |--------|--------|-----------|
 | `chatgpt` | GPT-6 family (labeled `Latest` or `GPT-6`), `Pro` or `6 Pro` effort tier, Chat surface; reports `model_used: "Latest Pro"` | Fail-closed: an unproven selection stops the run before upload/send |
 | `claude` | Fable 5, Effort Max | Fail-closed: the model radio and Max are re-read after every click |
+| `gemini` | Deeper analysis (4 Neon), High thinking | The native driver verifies both checked rows before upload |
 
 Do not pass `model`, `extended`, `effort`, or `thinking` overrides; the CLI
 rejects them. `--model-strategy current` (ChatGPT only) leaves the picker
 untouched for picker-drift diagnosis; do not use it for routine runs.
 
-A recipe can also be a path (`--recipe ./my-recipes/custom.yaml`). The bundled
-`gemini` recipe is native-extension-first: with a connected extension that
-advertises `gemini` it runs the fail-closed native driver. With no connected
-extension, the legacy `agent-browser` sequence runs as on main. A connected
-extension without Gemini support refuses on the default path and names
-`update --gemini` and `--transport agent-browser`. Gemini has no CDP driver.
+A recipe can also be a path (`--recipe ./my-recipes/custom.yaml`).
+
+The built-in `gemini` recipe requires a connected native extension with Gemini
+support. Use `yoetz browser extension setup --gemini` or
+`yoetz browser extension update --gemini`. Other transports and
+`--allow-cdp-fallback` are rejected before a tab opens.
 
 ## Transport selection
 
 1. **Native extension.** When `yoetz browser extension status --chatgpt` (or
-   `--claude`) reports `connected`, the matching built-in recipe uses
+   `--claude` or `--gemini`) reports `connected`, the matching built-in recipe uses
    `chrome-extension-native` as its only transport and fails closed. No Chrome
    remote-debugging approval is involved.
-2. **Extension-free order** (no connected extension):
+2. **Extension-free order** (ChatGPT and Claude only):
    `chrome-devtools-mcp` (built into yoetz, direct CDP) → `dev-browser` →
    `agent-browser` → manual upload. `dev-browser` and `agent-browser` are
    optional `npm install -g` fallbacks.
 
-Opt out of the native auto-select with `--transport <other>`, a pinned
+For ChatGPT and Claude, opt out of the native auto-select with `--transport <other>`, a pinned
 `transports:` list in the recipe yaml, or an explicit `--cdp`, `--browser-id`,
 or managed `--profile`. CDP fallback after a native failure needs both
 `--transport chrome-extension-native --allow-cdp-fallback`, and it applies only

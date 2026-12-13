@@ -415,13 +415,10 @@ selects Fable 5 with Effort Max; the `gemini` recipe selects "Deeper analysis"
 (4 Neon) with High thinking. All three fail closed: if Yoetz cannot prove the
 requested model is selected, it stops instead of downgrading.
 
-With a connected extension that advertises Gemini, the `gemini` recipe runs on
-`chrome-extension-native`. With no connected extension, the run falls back to
-the legacy `agent-browser` sequence; `--transport agent-browser` selects that
-sequence directly. A connected extension without Gemini support refuses on the
-default path and names `yoetz browser extension update --gemini` and
-`--transport agent-browser`. Gemini has no CDP driver. Its adapter ships in the
-same multi-site extension as ChatGPT and Claude.
+The `gemini` recipe requires a connected `chrome-extension-native` instance
+with Gemini support. Run `yoetz browser extension setup --gemini` to install
+the shared extension or `yoetz browser extension update --gemini` to update it.
+Gemini rejects other transports and `--allow-cdp-fallback` before opening a tab.
 
 ```bash
 yoetz browser check --format json
@@ -434,7 +431,7 @@ yoetz browser recipe --recipe gemini --bundle ~/.yoetz/sessions/<id>/<name>.md -
 
 ### Transports
 
-Recipes run over `chrome-devtools-mcp`, `dev-browser`, `agent-browser`, or
+ChatGPT and Claude run over `chrome-devtools-mcp`, `dev-browser`, `agent-browser`, or
 `chrome-extension-native`. The default is extension-free, unless the native
 extension reports `connected` for the site: then the recipe uses only
 `chrome-extension-native` and fails closed on error.

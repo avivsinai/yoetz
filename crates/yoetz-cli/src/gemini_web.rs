@@ -1,17 +1,6 @@
 //! Shared gemini.google.com contracts for the native-extension Gemini recipe.
 //!
-//! The Gemini web recipe is native-extension-first (design point 2, revised):
-//! when the shared extension is connected and advertises the `gemini` recipe
-//! capability, the run is driven by the native DOM driver and fails closed on
-//! model/upload/finality proofs. Without the extension (or with an explicit
-//! fallback) the legacy agent-browser sequence in `recipes/gemini.yaml` runs as
-//! it does on main. This module therefore carries no CDP/devtools DOM-script
-//! builders; `ensure_native_transport` is used only where Gemini has no other
-//! implementation (the `--gemini` browser auth check), and the rest is the URL /
-//! conversation-id / run-id contract shared with the extension payload and
-//! `browser_extension_native`. `conversation=` and `--followup` are
-//! native-extension-only and refuse with a typed error on other transports, as
-//! for Claude.
+//! Gemini checks and recipes require the native extension with Gemini support.
 
 use anyhow::{anyhow, bail, Result};
 
@@ -63,29 +52,19 @@ pub fn normalize_conversation(raw: &str) -> Result<WebConversation> {
     })
 }
 
-/// `browser check --gemini` runs only on `chrome-extension-native`: Gemini has
-/// no CDP auth-check driver, so a CDP transport fails closed with a typed
-/// refusal and update instructions. This is the browser auth check only — a
-/// fresh `yoetz browser recipe --recipe gemini` run without the extension uses
-/// the legacy agent-browser sequence.
 pub fn ensure_native_transport(transport: &str) -> Result<()> {
     if transport == "chrome-extension-native" {
         return Ok(());
     }
-    Err(anyhow!(GeminiTransportUnsupported {
-        transport: transport.to_string(),
-    }))
+    Err(GeminiTransportUnsupported(format!("requested `{transport}`")).into())
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "`browser check --gemini` requires the chrome-extension-native transport, not `{transport}`; \
-     Gemini has no CDP auth-check driver. Run `yoetz browser extension update --gemini` so the \
-     connected instance advertises Gemini support, then re-run the check."
+    "Gemini requires chrome-extension-native ({0}). Run `yoetz browser extension setup --gemini` \
+     or `yoetz browser extension update --gemini` and connect a Gemini-capable instance."
 )]
-pub struct GeminiTransportUnsupported {
-    transport: String,
-}
+pub struct GeminiTransportUnsupported(pub String);
 
 pub fn generate_run_id() -> String {
     crate::chatgpt_web::generate_run_id()
