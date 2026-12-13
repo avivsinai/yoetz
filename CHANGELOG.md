@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.115] - 2026-12-13
 ### Security
 - Update `block-buffer`, `quinn-udp` and `rustix` in the dependency lockfile to address published denial-of-service and memory-safety advisories.
+
 
 ## [0.5.114] - 2026-12-13
 ### Fixed
