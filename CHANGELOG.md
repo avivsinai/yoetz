@@ -10,7 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `ask` and `review`: a `cursor/` or `agy/` prefix in the model id now selects that local CLI even when the config sets `[defaults] provider`, as `council` already did. Before, the request went to the configured default provider. `--provider` with a different backend than the model prefix now fails before the call.
 ### Added
 - New `codex` provider: `yoetz ask`, `review` and `council` can consult a model through an authenticated local Codex CLI, with no API key. Use `--provider codex --model gpt-6-astra:xhigh` or `codex/gpt-6-astra:xhigh` in a council. The optional `:<effort>` suffix sets the reasoning effort. `yoetz models list --provider codex` lists the models. The run is read-only in an empty temporary workspace with the shell, web search, apps, plugins and hooks off, and any tool event fails the consult. A repo `.env` can no longer set `CODEX_*` variables, `OPENAI_BASE_URL`, `SSL_CERT_FILE` or `SSL_CERT_DIR` for child tools.
+
+## [0.5.110] - 2026-12-13
+### Added
 - Gemini web recipe (`yoetz browser recipe --recipe gemini --bundle <file>`) on the chrome-extension-native transport: selects "Deeper analysis" (4 Neon) with High thinking, uploads the bundle, sends, waits, and returns the final answer. Native-extension-first: with a connected Gemini-capable extension the native driver runs; with no connected extension the legacy agent-browser sequence runs as on main; a connected extension without Gemini support refuses and names update --gemini and --transport agent-browser (Gemini has no CDP driver; conversation=/followup are native-only). Selection, upload proof, and finality are fail-closed and re-read structurally. This first PR does not cover rate-limit/sign-out pages, other models, or Canvas/Deep Research tools. The native path is tested on captured pages; a live end-to-end run is not done yet.
+
 
 ## [0.5.109] - 2026-12-11
 ### Fixed
