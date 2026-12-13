@@ -26,6 +26,12 @@ use crate::web_recipe::BuiltinWebRecipe;
 use yoetz_core::output::{write_jsonl, OutputFormat};
 use yoetz_core::paths::home_dir;
 
+mod frame;
+#[cfg(test)]
+use frame::{read_frame, write_frame, MAX_FRAME_BYTES};
+pub use frame::{read_json_frame, write_json_frame, ProtocolEnvelope};
+use frame::{write_frame_with_limit, FrameTooLargeError};
+
 pub const TRANSPORT_NAME: &str = "chrome-extension-native";
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const NATIVE_JOB_COMMANDS_CAPABILITY: &str = "native_job_commands_v1";
@@ -47,9 +53,7 @@ const INSTANCE_SOCKET_BINDING_VERSION: u32 = 2;
 const EXTENSION_LIFECYCLE_LOCK_FILENAME: &str = "extension-lifecycle.lock";
 pub const CHROME_EXTENSIONS_URL: &str = "chrome://extensions/";
 pub const CHATGPT_EXTENSION_DIR_ENV: &str = "YOETZ_CHATGPT_NATIVE_EXTENSION_DIR";
-pub const MAX_CHROME_NATIVE_EXTENSION_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CHROME_NATIVE_HOST_MESSAGE_BYTES: usize = 1024 * 1024;
-pub const MAX_FRAME_BYTES: usize = MAX_CHROME_NATIVE_EXTENSION_MESSAGE_BYTES;
 // yz-w4s: upload caps. The chunk stream is not the bound (it carries 1 MiB
 // native-host frames). The bound is the service worker -> tab hop: each file
 // goes to the content script in ONE runtime message as base64, and Chrome caps
@@ -99,13 +103,6 @@ const MAX_UNIX_SOCKET_PATH_BYTES: usize = 100;
 
 fn default_extension_recipes() -> Vec<String> {
     vec!["chatgpt".to_string()]
-}
-
-#[derive(Debug, Error)]
-#[error("frame is too large: {len} bytes, max {max} bytes")]
-struct FrameTooLargeError {
-    len: usize,
-    max: usize,
 }
 
 #[derive(Debug, Error)]
@@ -486,25 +483,6 @@ pub(crate) struct ExtensionRecipeLease {
     paths: ExtensionPaths,
     instance: ExtensionInstanceStatus,
     recipe: BuiltinWebRecipe,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ProtocolEnvelope {
-    pub protocol_version: u32,
-    pub transport: String,
-    pub request_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub job_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub capability_token: Option<String>,
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(default)]
-    pub payload: Value,
 }
 
 impl ProtocolEnvelope {
@@ -5136,54 +5114,6 @@ fn emit_progress(format: OutputFormat, envelope: &ProtocolEnvelope) -> Result<()
             Ok(())
         }
     }
-}
-
-pub fn write_json_frame<W: Write>(writer: &mut W, value: &ProtocolEnvelope) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    write_frame(writer, &bytes)
-}
-
-pub fn read_json_frame<R: Read>(reader: &mut R) -> Result<ProtocolEnvelope> {
-    let bytes = read_frame(reader)?;
-    let envelope = serde_json::from_slice(&bytes)?;
-    Ok(envelope)
-}
-
-pub fn write_frame<W: Write>(writer: &mut W, bytes: &[u8]) -> Result<()> {
-    write_frame_with_limit(writer, bytes, MAX_FRAME_BYTES)
-}
-
-fn write_frame_with_limit<W: Write>(writer: &mut W, bytes: &[u8], max: usize) -> Result<()> {
-    if bytes.len() > max {
-        return Err(FrameTooLargeError {
-            len: bytes.len(),
-            max,
-        }
-        .into());
-    }
-    let len = u32::try_from(bytes.len()).context("frame length exceeds u32")?;
-    writer.write_all(&len.to_ne_bytes())?;
-    writer.write_all(bytes)?;
-    writer.flush()?;
-    Ok(())
-}
-
-pub fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>> {
-    let mut len_buf = [0_u8; 4];
-    reader.read_exact(&mut len_buf)?;
-    let len = u32::from_ne_bytes(len_buf) as usize;
-    if len > MAX_FRAME_BYTES {
-        let mut frame_body = reader.take(len as u64);
-        io::copy(&mut frame_body, &mut io::sink())?;
-        return Err(FrameTooLargeError {
-            len,
-            max: MAX_FRAME_BYTES,
-        }
-        .into());
-    }
-    let mut bytes = vec![0_u8; len];
-    reader.read_exact(&mut bytes)?;
-    Ok(bytes)
 }
 
 fn new_id(prefix: &str) -> String {
