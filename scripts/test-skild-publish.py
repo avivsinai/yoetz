@@ -15,6 +15,8 @@ npx() {
   printf 'fake skild:'
   printf ' %s' "$@"
   printf '\n'
+  [[ "$1" == --no-install ]] || return 1
+  shift
   [[ "$1" == skild && "$2" == publish ]] || return 1
   if [[ "$SKILD_MOCK_MODE" == denied ]]; then
     echo "Publisher access denied"
@@ -64,7 +66,7 @@ def check_publish(workflow, cwd, skill_names, mode):
     )
     expected = []
     for skill in sorted(skill_names):
-        cmd = f"fake skild: skild publish --dir skills/{skill}/ --name @avivsinai/{skill}"
+        cmd = f"fake skild: --no-install skild publish --dir skills/{skill}/ --name @avivsinai/{skill}"
         expected.append(f"{cmd} --alias {skill} --skill-version {VERSION}")
         if mode == "alias-busy":
             expected.append(f"{cmd} --skill-version {VERSION}")
