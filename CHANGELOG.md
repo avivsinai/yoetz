@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- The Claude browser recipe ignores login and verification phrases in chat titles and messages when the composer is present.
 
 ### Changed
 - The built-in Gemini browser recipe now requires the native Chrome extension. Run `yoetz browser extension setup --gemini` or `yoetz browser extension update --gemini`. The legacy agent-browser sequence has been removed.
