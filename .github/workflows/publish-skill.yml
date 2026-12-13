@@ -28,8 +28,18 @@ jobs:
         with:
           node-version: '24'
 
+      # Take the pinned tooling from the workflow's own commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: .github/skild
+          persist-credentials: false
+
       - name: Install skild
-        run: npm install -g skild
+        run: |
+          npm ci --prefix .workflow-tools/.github/skild --ignore-scripts
+          echo "$GITHUB_WORKSPACE/.workflow-tools/.github/skild/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Configure skild auth
         run: |
@@ -71,7 +81,7 @@ jobs:
               echo "⚠ Skipping alias for $SKILL: length ${#SKILL} outside 3..64"
             fi
 
-            if OUTPUT=$(npx skild publish \
+            if OUTPUT=$(npx --no-install skild publish \
               --dir "$dir" \
               --name "@avivsinai/$SKILL" \
               "${ALIAS_ARGS[@]}" \
@@ -84,7 +94,7 @@ jobs:
             elif echo "$OUTPUT" | grep -q "Alias already in use"; then
               echo "$OUTPUT"
               echo "⚠ Alias '$SKILL' taken — retrying without alias..."
-              if OUTPUT2=$(npx skild publish \
+              if OUTPUT2=$(npx --no-install skild publish \
                 --dir "$dir" \
                 --name "@avivsinai/$SKILL" \
                 --skill-version "$VERSION" 2>&1); then
