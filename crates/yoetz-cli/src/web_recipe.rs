@@ -10,6 +10,7 @@ pub enum BuiltinWebRecipe {
     #[default]
     Chatgpt,
     Claude,
+    Gemini,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,6 +33,8 @@ impl BuiltinWebRecipe {
             Some(Self::Chatgpt)
         } else if recipe_stem_matches(&stem, "claude") {
             Some(Self::Claude)
+        } else if recipe_stem_matches(&stem, "gemini") {
+            Some(Self::Gemini)
         } else {
             None
         }
@@ -41,6 +44,7 @@ impl BuiltinWebRecipe {
         match self {
             Self::Chatgpt => "chatgpt",
             Self::Claude => "claude",
+            Self::Gemini => "gemini",
         }
     }
 
@@ -48,6 +52,19 @@ impl BuiltinWebRecipe {
         match self {
             Self::Chatgpt => "ChatGPT",
             Self::Claude => "Claude",
+            Self::Gemini => "Gemini",
+        }
+    }
+
+    /// Whether this recipe has a CDP/devtools DOM driver. ChatGPT and Claude do;
+    /// Gemini does NOT — its only non-native path is the legacy agent-browser
+    /// sequence. Callers that select transports or build a CDP spec must branch
+    /// on this, not on `is_some()`, so a Gemini run never reaches the ChatGPT
+    /// CDP driver.
+    pub fn has_cdp_drivers(self) -> bool {
+        match self {
+            Self::Chatgpt | Self::Claude => true,
+            Self::Gemini => false,
         }
     }
 
@@ -56,6 +73,8 @@ impl BuiltinWebRecipe {
             Some(Self::Chatgpt)
         } else if value.eq_ignore_ascii_case("claude") {
             Some(Self::Claude)
+        } else if value.eq_ignore_ascii_case("gemini") {
+            Some(Self::Gemini)
         } else {
             None
         }

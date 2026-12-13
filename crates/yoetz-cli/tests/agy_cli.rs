@@ -830,3 +830,50 @@ fn ask_rejects_prompt_above_total_limit_before_running() {
     );
     assert!(!fixture.stdin_path.exists());
 }
+
+#[test]
+fn agy_model_prefix_wins_over_a_configured_default_provider() {
+    let fixture = AgyFixture::new();
+    fs::write(
+        &fixture.config_path,
+        "[registry]\nauto_sync_secs = 0\n\n[defaults]\nprovider = \"openrouter\"\n",
+    )
+    .unwrap();
+    let source = fixture.source_path.to_str().unwrap();
+    let commands: [&[&str]; 2] = [
+        &["ask", "--no-session", "--prompt", "answer"],
+        &["review", "file", "--path", source],
+    ];
+    for args in commands {
+        let output = fixture
+            .command()
+            .args(args)
+            .args(["--model", "agy/gemini-4-neon-xhigh"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(json_stdout(&output)["provider"], "agy", "{args:?}");
+    }
+}
+
+#[test]
+fn ask_rejects_a_provider_flag_that_conflicts_with_the_model_prefix() {
+    let fixture = AgyFixture::new();
+    let output = fixture
+        .command()
+        .args(["ask", "--no-session", "--provider", "openai"])
+        .args(["--model", "agy/gemini-4-neon-xhigh", "--prompt", "answer"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("conflicts with the `agy/` prefix"),
+        "stderr: {stderr}"
+    );
+    assert!(!fixture.args_path.exists());
+}

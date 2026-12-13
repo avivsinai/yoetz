@@ -196,3 +196,21 @@ fn lists_visible_codex_models() {
     assert_eq!(models[0]["id"], "gpt-6-astra");
     assert_eq!(models[0]["provider"], "codex");
 }
+
+#[test]
+fn codex_model_prefix_wins_over_a_configured_default_provider() {
+    let fixture = CodexFixture::new(ANSWER);
+    fs::write(
+        fixture.path("config.toml"),
+        "[registry]\nauto_sync_secs = 0\n\n[defaults]\nprovider = \"openrouter\"\n",
+    )
+    .unwrap();
+    let output = fixture.ask("codex/gpt-6-astra");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["provider"], "codex");
+}

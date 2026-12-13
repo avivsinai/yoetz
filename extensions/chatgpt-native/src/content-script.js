@@ -2,7 +2,8 @@ const activeJobs = new Map();
 const siteAdapterPromises = new Map();
 const siteAdapterModules = Object.freeze({
   chatgpt: "src/sites/chatgpt.js",
-  claude: "src/sites/claude.js"
+  claude: "src/sites/claude.js",
+  gemini: "src/sites/gemini.js"
 });
 // This literal is stamped by the release script. A content script already injected into an open
 // tab keeps its old source after an extension reload, so the live manifest version alone is not a
@@ -581,6 +582,12 @@ async function sendPrompt(job, prompt) {
     });
   } catch (error) {
     if (error?.code === "usage_credits_exhausted") {
+      throw error;
+    }
+    // A driver error that already carries a typed code AND a committed send is
+    // authoritative (e.g. Gemini send_upload_unproven): pass it through
+    // unchanged instead of masking it as send_acceptance_unknown.
+    if (error?.code && error?.send_committed === true) {
       throw error;
     }
     throw commandError(

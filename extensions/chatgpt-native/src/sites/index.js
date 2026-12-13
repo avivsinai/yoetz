@@ -1,9 +1,11 @@
 import { chatgptSiteAdapter } from "./chatgpt.js";
 import { claudeSiteAdapter } from "./claude.js";
+import { geminiSiteAdapter } from "./gemini.js";
 
 const adapters = new Map([
   [chatgptSiteAdapter.recipe, chatgptSiteAdapter],
-  [claudeSiteAdapter.recipe, claudeSiteAdapter]
+  [claudeSiteAdapter.recipe, claudeSiteAdapter],
+  [geminiSiteAdapter.recipe, geminiSiteAdapter]
 ]);
 
 export function advertisedRecipes() {

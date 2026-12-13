@@ -11,18 +11,18 @@ test("manifest is one multi-site transport package", () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.minimum_chrome_version, "120");
   assert.equal(manifest.name, "Yoetz Native Transport");
-  assert.deepEqual(manifest.host_permissions, ["https://chatgpt.com/*", "https://claude.ai/*"]);
+  assert.deepEqual(manifest.host_permissions, ["https://chatgpt.com/*", "https://claude.ai/*", "https://gemini.google.com/*"]);
   const shimScript = manifest.content_scripts[0];
   // claude.ai (live 2026-12-07): a hidden yoetz tab never runs
   // requestAnimationFrame, so the Base UI model menu never opens without the shim.
-  assert.deepEqual(shimScript.matches, ["https://chatgpt.com/*_yoetz=*", "https://claude.ai/*_yoetz=*"]);
+  assert.deepEqual(shimScript.matches, ["https://chatgpt.com/*_yoetz=*", "https://claude.ai/*_yoetz=*", "https://gemini.google.com/*_yoetz=*"]);
   assert.deepEqual(shimScript.js, ["src/page-visibility-shim.js"]);
   assert.equal(shimScript.run_at, "document_start");
   assert.equal(shimScript.world, "MAIN");
-  assert.deepEqual(manifest.content_scripts[1].matches, ["https://chatgpt.com/*", "https://claude.ai/*"]);
+  assert.deepEqual(manifest.content_scripts[1].matches, ["https://chatgpt.com/*", "https://claude.ai/*", "https://gemini.google.com/*"]);
   assert.deepEqual(
     manifest.web_accessible_resources[0].matches,
-    ["https://chatgpt.com/*", "https://claude.ai/*"]
+    ["https://chatgpt.com/*", "https://claude.ai/*", "https://gemini.google.com/*"]
   );
   assert.deepEqual(
     new Set(manifest.web_accessible_resources[0].resources),
@@ -33,9 +33,11 @@ test("manifest is one multi-site transport package", () => {
       "src/conversation-serializer.js",
       "src/capture-sanitizer.js",
       "src/claude-dom.js",
+      "src/gemini-dom.js",
       "src/sites/chatgpt.js",
       "src/sites/chatgpt-backend.js",
-      "src/sites/claude.js"
+      "src/sites/claude.js",
+      "src/sites/gemini.js"
     ])
   );
 });
