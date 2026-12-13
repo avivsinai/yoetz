@@ -380,9 +380,19 @@ test("every advertised site adapter implements the manual handoff context contra
   claudeRoot.body = { innerText: "Welcome to Claude" };
   assert.deepEqual(claudeSiteAdapter.dom.manualHandoffContext(claudeRoot), {
     authenticated: true,
-    title: "Claude",
-    text: "Welcome to Claude"
+    title: "",
+    text: ""
   });
+});
+
+test("Claude ignores login text in signed-in chats and still recognizes a login page", () => {
+  const { classifyManualHandoff, manualHandoffContext } = claudeSiteAdapter.dom;
+  const chat = new JSDOM(`<title>Login issue</title><aside><a>Sign in flow bug</a></aside>
+    <div data-testid="chat-input" contenteditable="true"></div>`).window.document;
+  assert.equal(classifyManualHandoff(manualHandoffContext(chat)), null, "chat text triggered a login handoff");
+
+  const login = new JSDOM("<button>Log in</button>").window.document;
+  assert.equal(classifyManualHandoff(manualHandoffContext(login))?.state, "login_required");
 });
 
 test("classifyWaitManualHandoff avoids prompt and response text false positives", () => {

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- The Claude browser recipe ignores login and verification phrases in chat titles and messages when the composer is present.
 
 ## [0.5.112] - 2026-12-13
 ### Fixed
