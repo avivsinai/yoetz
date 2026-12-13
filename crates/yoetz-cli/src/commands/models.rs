@@ -30,6 +30,8 @@ pub(crate) async fn handle_models(
                     Some("cursor")
                 } else if provider.eq_ignore_ascii_case("agy") {
                     Some("agy")
+                } else if provider.eq_ignore_ascii_case("codex") {
+                    Some("codex")
                 } else {
                     None
                 }
@@ -134,6 +136,7 @@ async fn local_cli_registry(ctx: &AppContext, provider: &str) -> Result<ModelReg
             .into_iter()
             .map(|model| model.id)
             .collect(),
+        "codex" => providers::codex::list_models(ctx.timeout_duration).await?,
         _ => unreachable!("local CLI provider is validated by the caller"),
     };
     let mut registry = ModelRegistry::default();

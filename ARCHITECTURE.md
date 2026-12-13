@@ -18,7 +18,8 @@ dispatch; `commands/` has one module per subcommand (`ask`, `council`, `review`,
 
 - `providers/` — the paths litellm-rust does not cover: OpenAI image and Gemini
   video specifics, and `cursor`, which runs `cursor-agent` in read-only Ask mode
-  inside a temporary yoetz-owned workspace.
+  inside a temporary yoetz-owned workspace. `agy`, `codex` and `claude` run
+  the Antigravity, Codex and Claude Code CLIs the same way, with their tools off.
 - `budget` — daily spend tracking; `registry` — runtime model resolution.
 - `browser` — recipe execution and transport selection.
 - `web_recipe`, `chatgpt_recipe`, `claude_recipe` — the typed recipe contracts;

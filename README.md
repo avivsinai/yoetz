@@ -138,7 +138,7 @@ kind = "openai-compatible"
 `--all` and `--family` bypass it.
 
 Global flags: `--timeout-secs` (default `180`) bounds provider HTTP calls and
-local CLI calls (Cursor, Antigravity, Claude Code). `--allow-unknown` permits model IDs absent from the
+local CLI calls (Cursor, Antigravity, Codex, Claude Code). `--allow-unknown` permits model IDs absent from the
 registry; use it only for self-hosted models.
 
 Sessions: `ask` writes artifacts to `$YOETZ_DIR/sessions/<id>/`. Skip them
@@ -278,6 +278,39 @@ yoetz council -p "Challenge this design" --models "cursor/$CURSOR_MODEL,$OTHER_M
 Through Yoetz, Cursor is text only: media, response schemas, explicit
 output-token limits, and dollar budgets fail closed. `--temperature` accepts
 only the default `0.1`.
+
+### Consult through Codex CLI
+
+Yoetz can use an authenticated local Codex CLI (`codex`) as a text backend, for
+example for a model that your ChatGPT plan offers in Codex. Run `codex login`
+once, then:
+
+```bash
+yoetz models list --provider codex --format json
+yoetz ask -p "Find the root cause in this error path" -f "crates/**/*.rs" \
+  --provider codex --model gpt-6-astra:xhigh --format json
+
+# In a mixed council, prefix the Codex model so routing stays explicit:
+yoetz council -p "Challenge this design" \
+  --models "codex/gpt-6-astra:xhigh,$OTHER_MODEL" --format json
+```
+
+The model id is `<model>[:<effort>]`. Without `:<effort>`, Codex uses the
+default reasoning effort of the model. Codex refuses a model or an effort that
+your account does not have.
+
+A high effort on a large bundle can take many minutes: raise `--timeout-secs`
+(default 180) as for Antigravity. The `ultra` effort delegates to sub-agents,
+which is a tool event, so that consult fails.
+
+Yoetz runs `codex exec` in an empty temporary workspace with the read-only
+sandbox, without your `config.toml` and rules, and with the shell, code mode,
+web search, apps, plugins, hooks, browser and computer tools off. Codex has no
+switch that removes every tool, so any tool event in the output fails the
+consult. Codex always loads the global `AGENTS.md` from
+`CODEX_HOME`: no flag removes it, so Yoetz adds a developer instruction that
+tells the model to ignore its length and style rules. The unsupported-options
+rules are the same as for Cursor. The run is not saved as a Codex session.
 
 ### Consult through Claude Code CLI
 
@@ -483,6 +516,7 @@ Capabilities vary by model. Check `yoetz models frontier`, `models list`, and
 | OpenAI | Yes | Yes | Yes | Yes (Sora) | No |
 | Gemini | Yes | Yes | Yes (Imagen) | Yes (Veo) | Yes |
 | Cursor CLI | Yes | No | No | No | No |
+| Codex CLI | Yes | No | No | No | No |
 | Claude Code CLI | Yes | No | No | No | No |
 | Antigravity CLI | Yes | No | No | No | No |
 | Z.AI | Yes | Model-dependent | No | No | No |
@@ -502,7 +536,10 @@ auto-approval. Claude Code calls get the prompt on stdin in an empty temporary
 workspace with tools, MCP, project instructions, session persistence, and
 permission prompts disabled. Antigravity calls get the rendered consult in an empty temporary
 workspace, request plan + sandbox, and use the session deny list above without
-permission-bypass flags. Other user settings remain inherited.
+permission-bypass flags. Other user settings remain inherited. Codex calls get
+the rendered consult in an empty temporary workspace with the read-only
+sandbox and no shell, and a tool event fails the consult. A repo `.env` cannot
+set `CODEX_*` variables, `OPENAI_BASE_URL` or `SSL_CERT_FILE`.
 
 Security policy: [SECURITY.md](SECURITY.md).
 

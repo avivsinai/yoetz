@@ -35,7 +35,7 @@ defaults and the rules that `--help` does not state.
   (`ask`, `council`, `review`). `--output-schema <path>` validates Yoetz's own
   result envelope before `--output-final <path>` is written. Do not mix them up.
 - Global `--timeout-secs` (default 180) bounds provider HTTP calls and local
-  CLI calls (Cursor, Antigravity, Claude Code).
+  CLI calls (Cursor, Antigravity, Codex, Claude Code).
 - Sessions live in `~/.yoetz/sessions/<id>/`. `ask --no-session` (or trusted
   config `[sessions] no_session = true`) writes no artifacts; its artifact
   paths are empty or null, so do not build paths from them. Trusted
@@ -144,6 +144,7 @@ approve it.
 | `cursor` | an authenticated local `cursor-agent` (or `agent`); no key |
 | `claude` | an authenticated local `claude`; no API key |
 | `agy` | an authenticated local `agy`; no API key |
+| `codex` | an authenticated local `codex` (`codex login`); no API key |
 
 Use the provider that matches the user's key: with only `OPENAI_API_KEY`, use
 `--provider openai` and an OpenAI-family ID.
@@ -221,6 +222,22 @@ gap.
 Use `agy/<model>` in a mixed council. The unsupported-options rules are the
 same as for Cursor. Antigravity saves conversations; no no-save option is
 documented.
+
+**Codex (`codex`).** Use a model id from `yoetz models list --provider codex`,
+with an optional `:<effort>` suffix for the reasoning effort:
+
+```bash
+yoetz ask -p "Review this" -f "src/*.rs" \
+  --provider codex --model gpt-6-astra:xhigh --format json
+```
+
+Use `codex/<model>[:<effort>]` in a mixed council. Yoetz runs `codex exec`
+read-only in an empty temporary workspace, without the user's `config.toml`,
+with the shell, code mode, web search, apps, plugins and hooks off. Any tool
+event is an error, so do not use the `ultra` effort (it delegates to
+sub-agents). Raise `--timeout-secs` for a high effort on a large bundle. Codex still loads the global `AGENTS.md`: Yoetz tells the model to ignore
+its length and style rules. The unsupported-options rules are the same as for
+Cursor. GPT Pro stays web-only: use the `chatgpt` browser recipe for it.
 
 ## Browser recipes (ChatGPT Pro, Claude, Gemini)
 

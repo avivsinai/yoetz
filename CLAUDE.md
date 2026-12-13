@@ -180,3 +180,12 @@ input is capped at 288 KiB (294,912 bytes). The largest verified real run is
 per-conversation limits are unknown. Sandbox can be unavailable, and
 direct `browser_*` controls have no documented permission action. Never pass
 Antigravity permission-bypass flags.
+
+The `codex` backend runs `codex exec` in an empty temporary workspace with the
+read-only sandbox, `--ignore-user-config`, `--ignore-rules` and `--ephemeral`,
+with the shell, code mode, web search, apps, plugins and hooks off. It cannot
+deny every tool by policy, so any tool event in the JSONL output fails the
+consult. A repo `.env` cannot set `CODEX_*` variables. Codex
+refuses an unknown `--disable` feature name: keep that list to stable features.
+The global `AGENTS.md` in `CODEX_HOME` is always loaded. Never pass Codex
+bypass flags, and never point `CODEX_HOME` at a copy of the user's login.

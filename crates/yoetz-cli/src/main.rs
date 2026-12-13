@@ -1271,13 +1271,15 @@ fn protected_dotenv_env_vars(config: &Config) -> Vec<String> {
 /// one by one: git's controls (`GIT_EXTERNAL_DIFF`, `GIT_CONFIG_*`, `GIT_DIR`,
 /// ...), yoetz's state locations and executables (`YOETZ_*_PATH`,
 /// `YOETZ_*_DIR`, `YOETZ_*_BIN`), its safety opt-ins (`YOETZ_ALLOW_*`,
-/// `YOETZ_*_ALLOW_*`) and the Claude Code CLI's config, login and endpoint
-/// controls (`CLAUDE_CONFIG_DIR`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, ...).
+/// `YOETZ_*_ALLOW_*`) and the config, home, login and endpoint controls of the
+/// Claude Code and Codex CLIs (`CLAUDE_CONFIG_DIR`, `ANTHROPIC_BASE_URL`,
+/// `CODEX_HOME`, `CODEX_REFRESH_TOKEN_URL_OVERRIDE`, ...).
 fn is_protected_dotenv_env_family(key: &str) -> bool {
     // Windows env names are case-insensitive: `git_dir` sets `GIT_DIR`.
     #[cfg(windows)]
     let key = &key.to_ascii_uppercase();
     key.starts_with("GIT_")
+        || key.starts_with("CODEX_")
         || key.starts_with("CLAUDE_")
         || key.starts_with("ANTHROPIC_")
         || (key.starts_with("YOETZ_")
@@ -7498,6 +7500,7 @@ mod tests {
         // yoetz state locations and yoetz safety opt-ins.
         for key in [
             "GIT_YOETZ_SENTINEL",
+            "CODEX_YOETZ_SENTINEL",
             "CLAUDE_YOETZ_SENTINEL",
             "ANTHROPIC_YOETZ_SENTINEL",
             "YOETZ_SENTINEL_PATH",
@@ -10551,6 +10554,24 @@ async fn call_model(
             header_cost: None,
         });
     }
+    if is_codex_provider(provider) {
+        validate_cursor_options(
+            provider,
+            max_output_tokens,
+            response_format.as_ref(),
+            !images.is_empty() || video.is_some(),
+            temperature,
+            None,
+            None,
+        )?;
+        let result = providers::codex::complete(model, prompt, cli_timeout).await?;
+        return Ok(CallResult {
+            content: result.content,
+            usage: result.usage,
+            response_id: result.response_id,
+            header_cost: None,
+        });
+    }
     if is_claude_provider(provider) {
         validate_cursor_options(
             provider,
@@ -10591,6 +10612,10 @@ fn is_agy_provider(provider: Option<&str>) -> bool {
     provider.is_some_and(|provider| provider.eq_ignore_ascii_case("agy"))
 }
 
+fn is_codex_provider(provider: Option<&str>) -> bool {
+    provider.is_some_and(|provider| provider.eq_ignore_ascii_case("codex"))
+}
+
 fn is_claude_provider(provider: Option<&str>) -> bool {
     provider.is_some_and(|provider| provider.eq_ignore_ascii_case("claude"))
 }
@@ -10600,6 +10625,8 @@ fn local_cli_name(provider: Option<&str>) -> Option<&'static str> {
         Some("Cursor")
     } else if is_agy_provider(provider) {
         Some("Antigravity")
+    } else if is_codex_provider(provider) {
+        Some("Codex")
     } else if is_claude_provider(provider) {
         Some("Claude Code")
     } else {
@@ -10653,7 +10680,7 @@ fn local_cli_provider_for_model(model: &str) -> Option<&'static str> {
     if rest.is_empty() {
         return None;
     }
-    ["cursor", "agy", "claude"]
+    ["cursor", "agy", "codex", "claude"]
         .into_iter()
         .find(|provider| prefix.eq_ignore_ascii_case(provider))
 }
