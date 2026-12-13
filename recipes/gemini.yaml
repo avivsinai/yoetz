@@ -1,20 +1,9 @@
 name: gemini
 # Typed contract for the native recipe: crates/yoetz-cli/src/gemini_recipe.rs.
 #
-# TRANSPORT: native-extension-first. When the shared chrome-extension-native
-# extension is connected and the selected instance advertises the `gemini`
-# recipe capability, the run is driven by the native DOM driver
-# (extensions/chatgpt-native/src/gemini-dom.js, site adapter src/sites/gemini.js)
-# and fails closed on model/upload/finality proofs. With no connected
-# extension, the legacy agent-browser sequence below runs as it does on main,
-# without the native contract. A connected extension without Gemini support
-# refuses on the default path and names `update --gemini` and
-# `--transport agent-browser`; that flag also selects the legacy sequence
-# directly (Gemini has no CDP driver). `conversation=` and `--followup`
-# are native-extension-only and refuse with a typed error on other transports,
-# as for the Claude recipe. Install/update the extension with
-# `yoetz browser extension setup --gemini` (the Gemini adapter ships in the same
-# multi-site extension).
+# Gemini requires chrome-extension-native and a connected instance that
+# advertises Gemini support. Run `yoetz browser extension setup --gemini`
+# or `yoetz browser extension update --gemini`. There is no fallback.
 #
 # Native model policy: "Deeper analysis" (4 Neon) with thinking level High.
 # Selection is fail-closed: the picker re-read proves the checked Neon model row
@@ -40,22 +29,4 @@ defaults:
   wait_timeout_ms: "5400000"
   wait_interval_ms: "30000"
 
-
-# Legacy agent-browser sequence (runs where it runs on main: no connected
-# Gemini-capable extension, or `--transport agent-browser`). The native recipe
-# short-circuits to run_gemini_recipe before these steps execute.
-steps:
-  - action: open
-    args: ["https://gemini.google.com/app"]
-  - action: wait
-    args: ["--load", "domcontentloaded"]
-  - action: snapshot
-    args: ["-i", "-c", "--json"]
-  - action: find
-    args: ["placeholder", "Enter a prompt", "fill", "{{bundle_text}}"]
-  - action: find
-    args: ["role", "button", "click", "--name", "Send"]
-  - action: wait
-    args: ["--load", "networkidle"]
-  - action: snapshot
-    args: ["-i", "-c", "--json"]
+steps: []

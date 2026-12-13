@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - The Claude browser recipe ignores login and verification phrases in chat titles and messages when the composer is present.
 
+### Changed
+- The built-in Gemini browser recipe now requires the native Chrome extension. Run `yoetz browser extension setup --gemini` or `yoetz browser extension update --gemini`. The legacy agent-browser sequence has been removed.
+
 ## [0.5.112] - 2026-12-13
 ### Fixed
 - Gemini now opens the thinking submenu to verify Neon High and skips selecting High again when it is already checked. Browser recipe errors now include the model picker warning.
