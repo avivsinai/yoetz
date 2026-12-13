@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.116] - 2026-12-13
 ### Security
 - Send Gemini API keys only in request headers over HTTPS, reject insecure remote base URLs, follow up to five HTTPS video redirects without forwarding the API key, and cap live-CDP script timeouts at Node's supported timer maximum.
+
 
 ## [0.5.115] - 2026-12-13
 ### Security
