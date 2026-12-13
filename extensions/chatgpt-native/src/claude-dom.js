@@ -122,8 +122,10 @@ export function classifyWaitManualHandoff({ url = "", title = "" } = {}) {
 }
 
 export function manualHandoffContext(root = document) {
+  // Conversation titles and answers can contain login or challenge wording.
+  if (findComposer(root)) return { authenticated: true, title: "", text: "" };
   return {
-    authenticated: Boolean(findComposer(root)),
+    authenticated: false,
     title: String(root.title ?? ""),
     text: getPageText(root)
   };
@@ -421,10 +423,11 @@ export async function ensureConversationLoaded(root = document, conversationId, 
     if (currentId === conversationId && findComposer(root)) {
       return { status: "loaded", conversation_id: conversationId, pathname: globalThis.location?.pathname ?? "" };
     }
+    const { title, text } = manualHandoffContext(root);
     const handoff = classifyManualHandoff({
       url: globalThis.location?.href,
-      title: root.title,
-      text: getPageText(root).slice(0, 500)
+      title,
+      text: text.slice(0, 500)
     });
     if (handoff) {
       throw commandError(handoff.state, handoff.message, {
@@ -1343,10 +1346,11 @@ async function waitForReadyComposer(root, timeoutMs) {
       send_committed: false
     });
   } catch (error) {
+    const { title, text } = manualHandoffContext(root);
     const handoff = classifyManualHandoff({
       url: globalThis.location?.href,
-      title: root.title,
-      text: getPageText(root).slice(0, 500)
+      title,
+      text: text.slice(0, 500)
     });
     if (handoff) {
       throw commandError(handoff.state, handoff.message, {
