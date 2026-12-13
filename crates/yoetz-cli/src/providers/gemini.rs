@@ -220,32 +220,7 @@ pub async fn generate_video_veo(
     // Maximum download size for video files (500 MiB).
     const MAX_VIDEO_DOWNLOAD_BYTES: usize = 500 * 1024 * 1024;
 
-    let bytes = match client
-        .get(&uri)
-        .header("x-goog-api-key", &auth.api_key)
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            let status = resp.status();
-            match require_success(resp, &uri) {
-                Ok(resp) => download_with_limit(resp, &uri, MAX_VIDEO_DOWNLOAD_BYTES).await?,
-                Err(error) if status.is_redirection() => {
-                    return Err(error).with_context(|| format!("download video from {uri}"));
-                }
-                Err(_) => {
-                    let resp = client.get(&uri).send().await?;
-                    let resp = require_success(resp, &uri)?;
-                    download_with_limit(resp, &uri, MAX_VIDEO_DOWNLOAD_BYTES).await?
-                }
-            }
-        }
-        Err(_) => {
-            let resp = client.get(&uri).send().await?;
-            let resp = require_success(resp, &uri)?;
-            download_with_limit(resp, &uri, MAX_VIDEO_DOWNLOAD_BYTES).await?
-        }
-    };
+    let bytes = download_video(client, auth, &uri, MAX_VIDEO_DOWNLOAD_BYTES).await?;
 
     std::fs::write(output_path, &bytes)
         .with_context(|| format!("write {}", output_path.display()))?;
@@ -439,6 +414,61 @@ fn require_success(response: reqwest::Response, uri: &str) -> Result<reqwest::Re
     Ok(response)
 }
 
+async fn download_video(
+    client: &Client,
+    auth: &ProviderAuth,
+    uri: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let mut current = Url::parse(uri).context("parse video download URL")?;
+    for redirect in 0..=5 {
+        let request = client.get(current.clone());
+        let response = if redirect == 0 {
+            request
+                .header("x-goog-api-key", &auth.api_key)
+                .send()
+                .await
+                .map_err(|error| error.without_url())?
+        } else {
+            request.send().await.map_err(|error| error.without_url())?
+        };
+        if response.status().is_redirection() {
+            if redirect == 5 {
+                return Err(anyhow!("video download exceeded 5 redirects"));
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .ok_or_else(|| anyhow!("video download redirect has no Location header"))?
+                .to_str()
+                .context("video download Location is not valid UTF-8")?;
+            let next = current
+                .join(location)
+                .context("resolve video download redirect")?;
+            if next.scheme() != "https" {
+                #[cfg(not(test))]
+                return Err(anyhow!("video download redirect requires HTTPS"));
+                #[cfg(test)]
+                if next.scheme() != "http" || !next.host_str().is_some_and(is_loopback_host) {
+                    return Err(anyhow!(
+                        "video download redirect requires HTTPS (loopback HTTP is allowed in tests)"
+                    ));
+                }
+            }
+            if !next.username().is_empty() || next.password().is_some() {
+                return Err(anyhow!(
+                    "video download redirect must not contain credentials"
+                ));
+            }
+            current = next;
+            continue;
+        }
+        let response = require_success(response, "video URL")?;
+        return download_with_limit(response, "video URL", max_bytes).await;
+    }
+    unreachable!("redirect loop always returns")
+}
+
 async fn download_with_limit(
     resp: reqwest::Response,
     url: &str,
@@ -456,7 +486,7 @@ async fn download_with_limit(
     }
     let mut buf = Vec::new();
     let mut stream = resp;
-    while let Some(chunk) = stream.chunk().await? {
+    while let Some(chunk) = stream.chunk().await.map_err(|error| error.without_url())? {
         if buf.len() + chunk.len() > max_bytes {
             return Err(anyhow!(
                 "download from {} aborted: exceeded {} byte limit",
@@ -648,66 +678,135 @@ mod tests {
         }
     }
 
+    fn read_fixture_request(stream: &mut std::net::TcpStream) -> String {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let mut expected_len = None;
+        loop {
+            let count = stream.read(&mut chunk).unwrap();
+            assert!(count > 0, "unexpected request EOF");
+            request.extend_from_slice(&chunk[..count]);
+            if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&request[..end]);
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                expected_len = Some(end + 4 + content_length);
+            }
+            if expected_len.is_some_and(|length| request.len() >= length) {
+                break;
+            }
+        }
+        String::from_utf8(request).unwrap()
+    }
+
+    fn fixture_response(request_count: usize, address: String, destination: String) -> String {
+        match request_count {
+            0 => r#"{"name":"operations/test"}"#.to_string(),
+            1 => format!(
+                r#"{{"done":true,"response":{{"generatedVideos":[{{"uri":"http://{address}/video"}}]}}}}"#
+            ),
+            _ => format!("REDIRECT:{destination}"),
+        }
+    }
+
     #[tokio::test]
-    async fn gemini_client_rejects_download_redirect_without_writing_output() {
+    async fn video_redirect_download_omits_gemini_credentials() {
         let destination = TcpListener::bind("127.0.0.1:0").unwrap();
         let destination_address = destination.local_addr().unwrap();
+        let destination_server = thread::spawn(move || {
+            let (mut stream, _) = destination.accept().unwrap();
+            let request = read_fixture_request(&mut stream);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\nexact-video-bytes").unwrap();
+            request
+        });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let mut requests = Vec::new();
             for index in 0..3 {
                 let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                let mut request = Vec::new();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                let mut chunk = [0_u8; 4096];
-                let mut expected_len = None;
-                loop {
-                    let count = stream.read(&mut chunk).unwrap();
-                    assert!(count > 0, "unexpected request EOF");
-                    request.extend_from_slice(&chunk[..count]);
-                    if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&request[..end]);
-                        let content_length = headers
-                            .lines()
-                            .find_map(|line| {
-                                line.to_ascii_lowercase()
-                                    .strip_prefix("content-length: ")
-                                    .and_then(|value| value.trim().parse::<usize>().ok())
-                            })
-                            .unwrap_or(0);
-                        expected_len = Some(end + 4 + content_length);
-                    }
-                    if expected_len.is_some_and(|length| request.len() >= length) {
-                        break;
-                    }
-                }
-                requests.push(String::from_utf8(request).unwrap());
-                let body = if index == 0 {
-                    r#"{"name":"operations/test"}"#.to_string()
-                } else if index == 1 {
+                let request = read_fixture_request(&mut stream);
+                requests.push(request);
+                let body = fixture_response(
+                    index,
+                    address.to_string(),
+                    format!("http://{destination_address}/media?signature=hidden"),
+                );
+                let response = if let Some(location) = body.strip_prefix("REDIRECT:") {
+                    format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                } else {
                     format!(
-                        r#"{{"done":true,"response":{{"generatedVideos":[{{"uri":"http://{address}/video"}}]}}}}"#
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
                     )
-                } else {
-                    String::new()
-                };
-                let response = if index >= 2 {
-                    format!("HTTP/1.1 302 Found\r\nLocation: http://{destination_address}/stolen\r\nContent-Length: 8\r\nConnection: close\r\n\r\nredirect")
-                } else {
-                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
                 };
                 stream.write_all(response.as_bytes()).unwrap();
             }
             requests
+        });
+        let client = build_client(Duration::from_secs(5)).unwrap();
+        let auth = ProviderAuth {
+            base_url: format!("http://{address}/v1beta"),
+            api_key: "dummy-test-key".to_string(),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("video.mp4");
+        generate_video_veo(
+            &client,
+            &auth,
+            "test",
+            "models/test",
+            &[],
+            None,
+            None,
+            None,
+            None,
+            &output,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"exact-video-bytes");
+        let requests = server.join().unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.contains("x-goog-api-key: dummy-test-key")));
+        let redirected = destination_server.join().unwrap();
+        assert!(!redirected.to_ascii_lowercase().contains("x-goog-api-key"));
+        assert!(!redirected.contains("dummy-test-key"));
+    }
+
+    #[tokio::test]
+    async fn video_redirect_download_rejects_non_loopback_http() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for index in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _request = read_fixture_request(&mut stream);
+                let body = fixture_response(
+                    index,
+                    address.to_string(),
+                    "http://example.com/media".to_string(),
+                );
+                let response = if let Some(location) = body.strip_prefix("REDIRECT:") {
+                    format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).unwrap();
+            }
         });
         let client = build_client(Duration::from_secs(5)).unwrap();
         let auth = ProviderAuth {
@@ -730,20 +829,9 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(format!("{error:#}").contains("302"));
-        assert!(!output.exists(), "redirect body must not be saved");
-        let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 3);
-        assert!(requests
-            .iter()
-            .all(|request| request.contains("x-goog-api-key: dummy-test-key")));
-        assert!(requests
-            .iter()
-            .all(|request| !request.lines().next().unwrap().contains("key=")));
-        destination.set_nonblocking(true).unwrap();
-        assert!(
-            matches!(destination.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-        );
+        assert!(format!("{error:#}").contains("requires HTTPS"), "{error:#}");
+        assert!(!output.exists());
+        server.join().unwrap();
     }
 
     #[test]
