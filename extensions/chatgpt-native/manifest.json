@@ -22,7 +22,8 @@
   ],
   "host_permissions": [
     "https://chatgpt.com/*",
-    "https://claude.ai/*"
+    "https://claude.ai/*",
+    "https://gemini.google.com/*"
   ],
   "background": {
     "service_worker": "src/service-worker.js",
@@ -32,7 +33,8 @@
     {
       "matches": [
         "https://chatgpt.com/*_yoetz=*",
-        "https://claude.ai/*_yoetz=*"
+        "https://claude.ai/*_yoetz=*",
+        "https://gemini.google.com/*_yoetz=*"
       ],
       "js": [
         "src/page-visibility-shim.js"
@@ -43,7 +45,8 @@
     {
       "matches": [
         "https://chatgpt.com/*",
-        "https://claude.ai/*"
+        "https://claude.ai/*",
+        "https://gemini.google.com/*"
       ],
       "js": [
         "src/content-script.js"
@@ -60,13 +63,16 @@
         "src/conversation-serializer.js",
         "src/capture-sanitizer.js",
         "src/claude-dom.js",
+        "src/gemini-dom.js",
         "src/sites/chatgpt.js",
         "src/sites/chatgpt-backend.js",
-        "src/sites/claude.js"
+        "src/sites/claude.js",
+        "src/sites/gemini.js"
       ],
       "matches": [
         "https://chatgpt.com/*",
-        "https://claude.ai/*"
+        "https://claude.ai/*",
+        "https://gemini.google.com/*"
       ]
     }
   ],

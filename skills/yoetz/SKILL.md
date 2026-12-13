@@ -206,10 +206,10 @@ Use `agy/<model>` in a mixed council. The unsupported-options rules are the
 same as for Cursor. Antigravity saves conversations; no no-save option is
 documented.
 
-## Browser recipes (ChatGPT Pro, Claude)
+## Browser recipes (ChatGPT Pro, Claude, Gemini)
 
-For web-only models, `yoetz browser recipe --recipe chatgpt|claude --bundle
-"$BUNDLE"` drives the user's logged-in Chrome. Full guide:
+For web-only models, `yoetz browser recipe --recipe chatgpt|claude|gemini
+--bundle "$BUNDLE"` drives the user's logged-in Chrome. Full guide:
 [references/browser.md](references/browser.md).
 
 - **Native extension first.** Set it up once with `yoetz browser extension
@@ -229,7 +229,16 @@ For web-only models, `yoetz browser recipe --recipe chatgpt|claude --bundle
   `--output-final`, and send stderr to a file.
 - **`rate_limited` is a hard stop.** Do not retry or probe; ask a human.
 - The recipes pin their own model (ChatGPT GPT-6 at `Pro`, reported as
-  `Latest Pro`; Claude Fable 5 at Max). Do not pass model overrides.
+  `Latest Pro`; Claude Fable 5 at Max; Gemini "Deeper analysis" 4 Neon at High
+  thinking). Do not pass model overrides.
+- The `gemini` recipe is native-extension-first: when the extension is
+  connected and advertises `gemini`, the native driver fails closed on
+  model/upload/finality proofs. With no connected extension, the legacy
+  agent-browser sequence in `recipes/gemini.yaml` runs as on main. A connected
+  extension without Gemini support refuses on the default path and names
+  `update --gemini` and `--transport agent-browser`. `conversation=` and
+  `--followup` are native-only with a typed refusal elsewhere. It shares the
+  ChatGPT/Claude extension package.
 - `effort_options_disabled` means the account's Pro quota is locked: stop and
   tell the user; do not retry in a loop.
 - `effort_control_absent` means Latest resolves to a model with no effort

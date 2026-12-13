@@ -349,15 +349,25 @@ yoetz ask -p "Return JSON only" -f src/lib.rs --format json --output-final resul
 
 Browser recipes use web-only model surfaces from the terminal. The `chatgpt`
 recipe selects the `Latest` family at the `Pro` tier; the `claude` recipe
-selects Fable 5 with Effort Max. Both fail closed: if Yoetz cannot prove the
-requested model is selected, it stops instead of downgrading. The bundled
-`gemini` recipe is a legacy `agent-browser` sequence without that contract.
+selects Fable 5 with Effort Max; the `gemini` recipe selects "Deeper analysis"
+(4 Neon) with High thinking. All three fail closed: if Yoetz cannot prove the
+requested model is selected, it stops instead of downgrading.
+
+With a connected extension that advertises Gemini, the `gemini` recipe runs on
+`chrome-extension-native`. With no connected extension, the run falls back to
+the legacy `agent-browser` sequence; `--transport agent-browser` selects that
+sequence directly. A connected extension without Gemini support refuses on the
+default path and names `yoetz browser extension update --gemini` and
+`--transport agent-browser`. Gemini has no CDP driver. Its adapter ships in the
+same multi-site extension as ChatGPT and Claude.
 
 ```bash
 yoetz browser check --format json
 yoetz browser recipe --recipe chatgpt --bundle ~/.yoetz/sessions/<id>/<name>.md --format json
 yoetz browser check --claude --format json
 yoetz browser recipe --recipe claude --bundle ~/.yoetz/sessions/<id>/<name>.md --format json
+yoetz browser check --gemini --format json
+yoetz browser recipe --recipe gemini --bundle ~/.yoetz/sessions/<id>/<name>.md --format json
 ```
 
 ### Transports
@@ -376,14 +386,17 @@ extension reports `connected` for the site: then the recipe uses only
 
 ### Native extension
 
-One extension package (Yoetz Native Transport) serves both sites. Pick the site
-with `--chatgpt` or `--claude`:
+One extension package (Yoetz Native Transport) serves all three sites. Pick the
+site with `--chatgpt`, `--claude`, or `--gemini`:
 
 ```bash
 yoetz browser extension setup --chatgpt --open-chrome
 yoetz browser extension doctor --chatgpt
 yoetz browser extension status --chatgpt --format json
 yoetz browser extension update --chatgpt
+# Gemini ships in the same package; scope the Gemini adapter with --gemini:
+yoetz browser extension update --gemini
+yoetz browser extension status --gemini --format json
 ```
 
 `setup` copies the packaged source to `$YOETZ_DIR/chatgpt-native-extension`.
