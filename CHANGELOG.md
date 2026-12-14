@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Publish skills with a pinned version of Skild and locked dependencies.
+- Document private vulnerability reporting and response targets in SECURITY.md.
 
 ## [0.5.116] - 2026-12-13
 ### Security
