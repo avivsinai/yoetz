@@ -1,0 +1,30 @@
+name: chatgpt
+# Authoritative contract note:
+# The shared ChatGPT recipe request/output contract now lives in
+# `crates/yoetz-cli/src/chatgpt_recipe.rs`. This YAML still defines the
+# generic agent-browser action sequence, but MCP/dev-browser consume the same
+# typed Rust contract even when they do not execute these steps literally.
+# The native extension is the same pinned multi-site "Yoetz Native Transport"
+# package used by the Claude recipe; this recipe selects its ChatGPT adapter.
+# Transport order when the native extension is missing or unhealthy:
+#   1. chrome-devtools-mcp — direct CDP client against running Chrome 147+
+#      (uses vendored `headless_chrome`; NOT a bridge to the chrome-devtools-mcp
+#      MCP server, despite the name — the module name is historical)
+#   2. dev-browser (fallback for Chrome <= 146 / Chrome for Testing)
+#   3. agent-browser (managed browser fallback)
+#   4. manual (last resort; upload the bundle yourself)
+#
+# When `yoetz browser extension status --chatgpt` reports `connected`, the
+# built-in recipe auto-selects `chrome-extension-native` as the only default
+# transport and fails closed. Use `--transport <other>` to opt out, or
+# `--transport chrome-extension-native --allow-cdp-fallback` to explicitly allow
+# CDP fallback after a native-extension failure.
+#
+# Conversation resume:
+#   Use `--var conversation=<id|url>` to continue a caller-owned ChatGPT
+#   conversation by id or by `https://chatgpt.com/c/<id>` URL. Conversation
+#   runs are supported only through `chrome-extension-native`; non-native
+#   transports and CDP fallback are rejected so Yoetz cannot silently switch to
+#   a transport that lacks conversation ownership checks. This is not context
+#   management: the caller decides whether to pass a saved conversation for a
+#   follow-up turn or omit it for a fresh run.

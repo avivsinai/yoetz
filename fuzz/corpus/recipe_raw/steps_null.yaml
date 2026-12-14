@@ -1,0 +1,6 @@
+name: x
+steps:
+  - action: open
+    args: ["https://chatgpt.com/"]
+  - null
+  - sleep_ms: 5

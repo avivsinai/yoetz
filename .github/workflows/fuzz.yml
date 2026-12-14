@@ -19,6 +19,8 @@ jobs:
       - run: cargo +nightly install cargo-fuzz --locked --version 0.13.2
       - run: cargo +nightly fuzz run --dev --sanitizer none recipe -- -max_total_time=60 -max_len=256
       - run: cargo +nightly fuzz run --dev --sanitizer none native_frame -- -max_total_time=60 -max_len=256
+      - run: cargo +nightly fuzz run --dev --sanitizer none recipe_raw -- -max_total_time=60 -max_len=8192
+      - run: cargo +nightly fuzz run --dev --sanitizer none native_frame_raw -- -max_total_time=60 -max_len=4096
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
