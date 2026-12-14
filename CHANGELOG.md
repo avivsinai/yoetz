@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Update litellm-rust to 0.5.7 for refreshed model pricing and context windows.
 
 ## [0.5.117] - 2026-12-14
 ### Changed
