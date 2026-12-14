@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Update litellm-rust to 0.5.8, which ignores model costs that overflow during price conversion.
+
 ## [0.5.118] - 2026-12-14
 ### Changed
 - Update litellm-rust to 0.5.7 for refreshed model pricing and context windows.
