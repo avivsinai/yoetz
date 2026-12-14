@@ -1,0 +1,6 @@
+name: x
+steps:
+  - action: fill
+    args: ["<<", "a: &a [*a]"]
+    sleep_ms: 18446744073709551615
+    timeout_ms: 3000

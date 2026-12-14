@@ -30,3 +30,17 @@ path = "fuzz_targets/native_frame.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "recipe_raw"
+path = "fuzz_targets/recipe_raw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "native_frame_raw"
+path = "fuzz_targets/native_frame_raw.rs"
+test = false
+doc = false
+bench = false
