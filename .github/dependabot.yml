@@ -10,6 +10,7 @@ updates:
     cooldown:
       default-days: 7
       semver-major-days: 14
+      exclude: ["litellm-rust"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
