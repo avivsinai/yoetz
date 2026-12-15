@@ -417,7 +417,9 @@ async function sendPrompt(job, prompt) {
     sendAcceptanceBaseline,
     uploadErrorText,
     verifyChatgptModelSelectionBeforeSend,
-    waitForSendAccepted
+    waitForSendAccepted,
+    retrySendAfterProUsageNotice,
+    proUsageNoticeOpen
   } = await domHelpers(job);
   assertJobOwnership(job, parseOwnedWindowName, ownershipOptionsForJob(job, "send", adapter));
   // side_effect_started tracks provider-visible job effects, not whether prompt
@@ -590,15 +592,34 @@ async function sendPrompt(job, prompt) {
     if (error?.code && error?.send_committed === true) {
       throw error;
     }
-    throw commandError(
-      "send_acceptance_unknown",
-      `${adapter.displayName} send click was committed, but Yoetz could not confirm ${adapter.displayName} accepted the prompt before timeout. If a response eventually appears, do not rerun automatically: ${String(error?.message ?? error)}`,
-      {
-        phase: "send",
-        side_effect_started: true,
-        send_committed: true
+    // yz-uv4 post-click recovery: the Pro usage notice may mount because of
+    // the click, not before it. Retry the send AT MOST ONCE, and only when
+    // the notice is open, no user turn was accepted, and the composer still
+    // holds the prompt. Otherwise keep the typed failure (with notice state).
+    if (typeof retrySendAfterProUsageNotice === "function") {
+      const retried = await retrySendAfterProUsageNotice(document, {
+        timeoutMs: Number(job.send_timeout_ms) || 120000,
+        requiredStableTicks: 2,
+        ...(expectedConversationId ? { expectedConversationId } : {})
+      });
+      if (retried) {
+        accepted = await waitForSendAccepted(document, baseline, {
+          timeoutMs: Number(job.send_timeout_ms) || 120000
+        });
       }
-    );
+    }
+    if (!accepted) {
+      throw commandError(
+        "send_acceptance_unknown",
+        `${adapter.displayName} send click was committed, but Yoetz could not confirm ${adapter.displayName} accepted the prompt before timeout. If a response eventually appears, do not rerun automatically: ${String(error?.message ?? error)}`,
+        {
+          phase: "send",
+          side_effect_started: true,
+          send_committed: true,
+          pro_usage_notice_open: typeof proUsageNoticeOpen === "function" ? proUsageNoticeOpen(document) : null
+        }
+      );
+    }
   }
   const submitted = sendAcceptanceBaseline(document);
   return {

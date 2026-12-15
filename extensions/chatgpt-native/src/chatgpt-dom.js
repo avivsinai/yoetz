@@ -2801,6 +2801,29 @@ function dispatchSyntheticEvent(element, type, constructorName, init = {}) {
 // present. Fails closed with a typed error if the notice stays open, so the
 // click never lands behind a modal. Effort is untouched (we never click
 // Adjust effort); the picker already verified Pro.
+// yz-uv4 post-click recovery: in run 2f28aa the send confirmation also
+// reported composer:null, so we cannot prove the notice mounted BEFORE the
+// click versus BECAUSE of it. If the click itself triggers the notice, the
+// pre-click dismissal is not enough. Call this only after a failed send
+// confirmation. It retries the send AT MOST ONCE, and only when ALL hold:
+// the notice is open, no user turn was accepted (user_count still 0), and the
+// composer still holds a non-empty draft (the prompt never submitted). In
+// every other case it returns null and the caller keeps its typed failure.
+export async function retrySendAfterProUsageNotice(root, options = {}) {
+  if (!proUsageNoticeOpen(root)) return null;
+  const composer = findComposer(root);
+  const draftChars = editableText(composer).length;
+  const userCount = findUserTurns(root).length;
+  if (userCount > 0 || draftChars === 0) {
+    // A turn was accepted, or the composer is empty (submitted) — do NOT
+    // re-click (duplicate-submission risk).
+    return null;
+  }
+  await dismissProUsageNoticeBeforeSend(root);
+  await clickSend(root, options);
+  return { retried: true };
+}
+
 async function dismissProUsageNoticeBeforeSend(root) {
   if (!proUsageNoticeOpen(root)) return;
   dismissProUsageNotice(root);
