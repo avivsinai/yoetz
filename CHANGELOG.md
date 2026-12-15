@@ -20,6 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - ChatGPT native transport: accept the 2026-12-15 GPT-6.3 Astra fresh-chat drift. "Ask ChatGPT" now proves the Chat surface on fresh pages through the existing implicit path (no toggle evidence, absence window, two stable polls; "Work with ChatGPT" still fails). The model picker targets the newest GPT-6+ versioned family row (GPT-6.3 Astra) — exact "Latest" keeps priority, but bare "GPT-6" no longer outranks a newer row; "Default" and "Older models" are never targets and GPT-5.x-only menus still fail closed. The effort reader also tolerates the new Pro status suffix ("Pro, 6 of 6. Consumes usage faster") so the inert Power slider still reads "Pro".
 
 
+## [0.5.121] - 2026-12-15
+### Fixed
+- Preserve Gemini's built-in endpoint and API key environment variable when a provider config overrides only one of them.
+- ChatGPT native transport: dismiss the one-time "Pro consumes usage faster" notice before send. The notice mounts as an open dialog right after the picker sets Pro and eats the send click, leaving the prompt in the composer with no turn. `clickSend` dismisses it with "Got it" (never "Adjust effort") after model configuration and before the irreversible click, and fails closed with a typed error if it stays open. Because the confirmation could not prove whether the notice mounted before or because of the click, a failed send confirmation now also retries the send at most once when the notice is open, no user turn was accepted, and the composer still holds the prompt; otherwise it keeps the typed failure and reports the notice state in its diagnostics (live run 20261215T120915Z_2f28aa).
+
+
+## [0.5.120] - 2026-12-15
+### Fixed
+- ChatGPT native transport: accept the 2026-12-15 GPT-6.3 Astra fresh-chat drift. "Ask ChatGPT" now proves the Chat surface on fresh pages through the existing implicit path (no toggle evidence, absence window, two stable polls; "Work with ChatGPT" still fails). The model picker targets the newest GPT-6+ versioned family row (GPT-6.3 Astra) — exact "Latest" keeps priority, but bare "GPT-6" no longer outranks a newer row; "Default" and "Older models" are never targets and GPT-5.x-only menus still fail closed. The effort reader also tolerates the new Pro status suffix ("Pro, 6 of 6. Consumes usage faster") so the inert Power slider still reads "Pro".
+
+
 ## [0.5.119] - 2026-12-14
 ### Fixed
 - Update litellm-rust to 0.5.8, which ignores model costs that overflow during price conversion.
