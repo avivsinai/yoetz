@@ -2631,6 +2631,47 @@ test("clickSend waits for a visible ChatGPT send control to become enabled", asy
   assert.equal(send.clicked, true);
 });
 
+// yz-uv4: the one-time "Pro consumes usage faster" notice mounts after the
+// picker sets Pro and would eat the send click. clickSend must dismiss it with
+// "Got it" (never "Adjust effort") before the irreversible click, and fail
+// closed if it stays open. Fails on main (no dismissal there).
+test("yz-uv4: clickSend dismisses the Pro usage notice with Got it before sending", async () => {
+  const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox" }, "Reply with exactly: ASTRA-OK");
+  const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
+  const adjustEffort = new FakeElement("button", {}, "Adjust effort");
+  const gotIt = new FakeElement("button", {}, "Got it");
+  const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
+    "Pro consumes usage faster\nPro thinks more to help with challenging tasks, so you may reach your usage limit sooner.")
+    .append(adjustEffort, gotIt);
+  const body = new FakeElement("body", {}).append(composer, send, dialog);
+  const doc = new FakeDocument(body);
+  // Got it dismisses the notice (Radix flips data-state on the next commit).
+  gotIt.onClick = () => { dialog.setAttribute("data-state", "closed"); };
+
+  await clickSend(doc, { timeoutMs: 250, intervalMs: 10 });
+
+  assert.equal(gotIt.clicked, true, "the notice must be dismissed with Got it");
+  assert.equal(adjustEffort.clicked ?? false, false, "Adjust effort must never be clicked");
+  assert.equal(send.clicked, true, "the send click lands after the notice is dismissed");
+});
+
+test("yz-uv4: clickSend fails closed when the Pro usage notice stays open", async () => {
+  const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox" }, "hi");
+  const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
+  const gotIt = new FakeElement("button", {}, "Got it");
+  const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
+    "Pro consumes usage faster").append(gotIt);
+  const body = new FakeElement("body", {}).append(composer, send, dialog);
+  const doc = new FakeDocument(body);
+  // Got it does NOT dismiss (defect): the notice stays open.
+
+  await assert.rejects(
+    () => clickSend(doc, { timeoutMs: 250, intervalMs: 10, minTimeoutMs: 0 }),
+    (error) => error.code === "pro_usage_notice_not_dismissed"
+  );
+  assert.equal(send.clicked ?? false, false, "the send click must not land behind the open modal");
+});
+
 test("clickSend runs the final guard before clicking the current send control", async () => {
   const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox" }, "Review this");
   const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
@@ -7032,7 +7073,13 @@ function matchesSimpleSelector(element, selector) {
     return attr("role") === "menu";
   }
   if (selector.includes('[role="dialog"]')) {
-    return attr("role") === "dialog";
+    if (attr("role") !== "dialog") return false;
+    // Honor a data-state qualifier (yz-uv4 Pro usage notice, yz-83b rate limit):
+    // [role=dialog][data-state=open] matches only while the dialog is open.
+    if (selector.includes('[data-state="open"]')) {
+      return attr("data-state") === "open";
+    }
+    return true;
   }
   if (selector.includes('[role="slider"]')) {
     return attr("role") === "slider";

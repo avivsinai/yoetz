@@ -392,6 +392,67 @@ export function rateLimitModalOpen(root = document) {
   return Boolean(dialog);
 }
 
+// yz-uv4: the one-time "Pro consumes usage faster" notice. It is a
+// [role=dialog][data-state=open] whose title text is "Pro consumes usage
+// faster", with "Adjust effort" / "Got it" / "Close dialog" controls. It
+// mounts right after the picker sets Pro and blocks the send click, leaving
+// the prompt in the composer with no turn (live run 20261215T120915Z_2f28aa).
+// Match the SCOPED dialog text only (never body.innerText — the sidebar can
+// carry the same words), and require the exact title so a different dialog
+// (share sheet, survey, rate limit) is never touched.
+function findProUsageNoticeDialog(root = document) {
+  const openDialogs = Array.from(
+    root?.querySelectorAll?.('[role="dialog"][data-state="open"]') ?? []
+  );
+  return openDialogs.find((dialog) => {
+    const text = normalizeText(dialog.innerText ?? dialog.textContent ?? '').toLowerCase();
+    return /pro consumes usage faster/.test(text);
+  }) ?? null;
+}
+
+// Read-only: is the Pro usage notice still open? Polled after the dismiss
+// gesture (Radix flips data-state on the next commit, never synchronously).
+export function proUsageNoticeOpen(root = document) {
+  return Boolean(findProUsageNoticeDialog(root));
+}
+
+// Dismiss the Pro usage notice with its "Got it" control. NEVER click
+// "Adjust effort" (that would change the just-verified Pro effort). Reuses
+// the yz-83b Got-it location strategy: button/[role=button] first, then the
+// deepest element whose own text is exactly "got it". Fail-closed: returns
+// null when there is no notice, no Got-it control, or the click throws; the
+// caller re-reads proUsageNoticeOpen() to confirm dismissal (the click is
+// never proof).
+export function dismissProUsageNotice(root = document) {
+  const dialog = findProUsageNoticeDialog(root);
+  if (!dialog) return null;
+  const buttonCandidates = Array.from(
+    dialog.querySelectorAll?.('button, [role="button"]') ?? []
+  );
+  let gotIt = buttonCandidates.find((btn) => {
+    const text = normalizeText(btn.innerText ?? btn.textContent ?? '').toLowerCase();
+    return text === 'got it' || text.startsWith('got it');
+  });
+  if (!gotIt) {
+    const allElements = Array.from(dialog.querySelectorAll?.('*') ?? []);
+    const matches = allElements.filter((el) => {
+      const ownText = normalizeText(el.innerText ?? el.textContent ?? '').toLowerCase().trim();
+      return ownText === 'got it';
+    });
+    gotIt = matches.length > 0 ? matches[matches.length - 1] : null;
+  }
+  if (!gotIt) return null;
+  try {
+    gotIt.click?.();
+  } catch {
+    return null;
+  }
+  return {
+    clicked: true,
+    control_text: normalizeText(gotIt.innerText ?? gotIt.textContent ?? '')
+  };
+}
+
 export function findComposer(root = document) {
   return firstVisible(root, [
     "#prompt-textarea",
@@ -2735,6 +2796,26 @@ function dispatchSyntheticEvent(element, type, constructorName, init = {}) {
   return element.dispatchEvent?.(event) ?? false;
 }
 
+// yz-uv4: if the Pro usage notice is open before the send click, dismiss it
+// with Got it and poll (bounded) until it is gone. No-op when no notice is
+// present. Fails closed with a typed error if the notice stays open, so the
+// click never lands behind a modal. Effort is untouched (we never click
+// Adjust effort); the picker already verified Pro.
+async function dismissProUsageNoticeBeforeSend(root) {
+  if (!proUsageNoticeOpen(root)) return;
+  dismissProUsageNotice(root);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if (!proUsageNoticeOpen(root)) return;
+    await sleep(100);
+  }
+  throw chatgptCommandError(
+    "pro_usage_notice_not_dismissed",
+    "ChatGPT 'Pro consumes usage faster' notice stayed open after the Got it click",
+    { phase: "send", side_effect_started: true, send_committed: false }
+  );
+}
+
 export async function clickSend(root, options = {}) {
   const requestedTimeoutMs = Number(options.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS);
   const minTimeoutMs = Number(options.minTimeoutMs ?? DEFAULT_SEND_MIN_TIMEOUT_MS);
@@ -2753,6 +2834,11 @@ export async function clickSend(root, options = {}) {
         assertExpectedConversationBeforeSendClick(root, options.expectedConversationId);
         await options.beforeClick?.();
         options.verifyBeforeClick?.();
+        // yz-uv4: the one-time "Pro consumes usage faster" notice mounts right
+        // after the picker sets Pro and would otherwise eat the send click.
+        // Dismiss it (Got it, never Adjust effort) after model configuration,
+        // before the irreversible click; fail closed if it stays open.
+        await dismissProUsageNoticeBeforeSend(root);
         assertExpectedConversationBeforeSendClick(root, options.expectedConversationId);
         const verifiedButton = findSendButtonControl(root, { requireEnabled: true });
         if (!verifiedButton) {
