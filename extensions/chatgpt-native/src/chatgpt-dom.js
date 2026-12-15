@@ -392,6 +392,67 @@ export function rateLimitModalOpen(root = document) {
   return Boolean(dialog);
 }
 
+// yz-uv4: the one-time "Pro consumes usage faster" notice. It is a
+// [role=dialog][data-state=open] whose title text is "Pro consumes usage
+// faster", with "Adjust effort" / "Got it" / "Close dialog" controls. It
+// mounts right after the picker sets Pro and blocks the send click, leaving
+// the prompt in the composer with no turn (live run 20261215T120915Z_2f28aa).
+// Match the SCOPED dialog text only (never body.innerText — the sidebar can
+// carry the same words), and require the exact title so a different dialog
+// (share sheet, survey, rate limit) is never touched.
+function findProUsageNoticeDialog(root = document) {
+  const openDialogs = Array.from(
+    root?.querySelectorAll?.('[role="dialog"][data-state="open"]') ?? []
+  );
+  return openDialogs.find((dialog) => {
+    const text = normalizeText(dialog.innerText ?? dialog.textContent ?? '').toLowerCase();
+    return /pro consumes usage faster/.test(text);
+  }) ?? null;
+}
+
+// Read-only: is the Pro usage notice still open? Polled after the dismiss
+// gesture (Radix flips data-state on the next commit, never synchronously).
+export function proUsageNoticeOpen(root = document) {
+  return Boolean(findProUsageNoticeDialog(root));
+}
+
+// Dismiss the Pro usage notice with its "Got it" control. NEVER click
+// "Adjust effort" (that would change the just-verified Pro effort). Reuses
+// the yz-83b Got-it location strategy: button/[role=button] first, then the
+// deepest element whose own text is exactly "got it". Fail-closed: returns
+// null when there is no notice, no Got-it control, or the click throws; the
+// caller re-reads proUsageNoticeOpen() to confirm dismissal (the click is
+// never proof).
+export function dismissProUsageNotice(root = document) {
+  const dialog = findProUsageNoticeDialog(root);
+  if (!dialog) return null;
+  const buttonCandidates = Array.from(
+    dialog.querySelectorAll?.('button, [role="button"]') ?? []
+  );
+  let gotIt = buttonCandidates.find((btn) => {
+    const text = normalizeText(btn.innerText ?? btn.textContent ?? '').toLowerCase();
+    return text === 'got it' || text.startsWith('got it');
+  });
+  if (!gotIt) {
+    const allElements = Array.from(dialog.querySelectorAll?.('*') ?? []);
+    const matches = allElements.filter((el) => {
+      const ownText = normalizeText(el.innerText ?? el.textContent ?? '').toLowerCase().trim();
+      return ownText === 'got it';
+    });
+    gotIt = matches.length > 0 ? matches[matches.length - 1] : null;
+  }
+  if (!gotIt) return null;
+  try {
+    gotIt.click?.();
+  } catch {
+    return null;
+  }
+  return {
+    clicked: true,
+    control_text: normalizeText(gotIt.innerText ?? gotIt.textContent ?? '')
+  };
+}
+
 export function findComposer(root = document) {
   return firstVisible(root, [
     "#prompt-textarea",
@@ -1179,18 +1240,21 @@ function observedSurfaceToggleValues(root) {
 }
 
 // Implicit Chat-surface proof (no Chat/Work toggle) rests on the composer
-// label. "Chat with ChatGPT" is the pre-drift label. "Ask ChatGPT" also rides
-// a fresh page that shows the Composer mode toggle, so it proves Chat only on
-// a conversation page, which renders no toggle (live 2026-10-17; the Work
-// composer reads "Work with ChatGPT"). The receipt validators accept both.
+// label. "Chat with ChatGPT" is the pre-drift label. "Ask ChatGPT" proves
+// Chat on a conversation page and, since the GPT-6.3 Astra drift, on a fresh
+// page too: live 2026-12-15 a fresh chat renders NO Chat/Work toggle and its
+// composer reads "Ask ChatGPT" (run 20261215T110359Z_eb5134, yz-89b). The
+// fresh-page proof still goes only through this implicit path: no surface
+// evidence for MIN_IMPLICIT_SURFACE_ABSENCE_MS and 2 stable observations.
+// "Work with ChatGPT" still fails. If a toggle is present, the controls path
+// stays the only proof. The receipt validators accept both labels.
 const CHAT_SURFACE_COMPOSER_ARIA_LABELS = new Set(["Chat with ChatGPT"]);
 const CHAT_CONVERSATION_COMPOSER_ARIA_LABEL = "Ask ChatGPT";
 
 function isChatSurfaceComposerAria(root, composer) {
   const label = composer?.getAttribute?.("aria-label");
   return CHAT_SURFACE_COMPOSER_ARIA_LABELS.has(label)
-    || (label === CHAT_CONVERSATION_COMPOSER_ARIA_LABEL
-      && conversationIdFromPathname(root?.defaultView?.location?.pathname) !== null);
+    || label === CHAT_CONVERSATION_COMPOSER_ARIA_LABEL;
 }
 
 function implicitChatSurfaceProof(root, observedValues) {
@@ -1511,7 +1575,7 @@ async function revealFamily(root, r, options = {}) {
 // Pro selection on this account state is NOT solved; yz-3wi stays open.
 function isEnterpriseNoEffortControlState(r) {
   if (r?.shape !== "slider") return false;
-  if (!familyIsLatest(r?.family?.label) || r?.family?.checkedCount !== 1) return false;
+  if (!familyIsLatest(r?.family?.label, r?.family?.options) || r?.family?.checkedCount !== 1) return false;
   if (r?.effort?.disabled) return false;
   if (r?.effort?.control) return false;
   if ((r?.effort?.options ?? []).length > 0) return false;
@@ -1629,7 +1693,7 @@ async function selectLatestChatProModel(root, options = {}) {
   // Keep ChatGPT's automatic family. Moving effort to Pro is sufficient;
   // ChatGPT resolves that effort to a model which supports it.
   const targetOption = (family) => family.latestOption;
-  const familyIsTarget = (family) => family.checkedCount === 1 && familyIsLatest(family.label)
+  const familyIsTarget = (family) => family.checkedCount === 1 && familyIsLatest(family.label, family.options)
     && (!targetOption(family) || familyOptionName(family.label) === familyOptionName(textOf(targetOption(family))));
   const familyOk = familyIsTarget(r.family);
   if (!familyOk) {
@@ -2193,7 +2257,7 @@ async function reverifyModelSelectionAfterClose(root, modelButton, initialEffort
   const familySubmenu = await revealFamily(root, r, options);
   r = read(root, { familySurface: familySubmenu });
   const familyStatus = r.family.checkedCount === 1
-    && familyIsLatest(r.family.label)
+    && familyIsLatest(r.family.label, r.family.options)
     && familyOptionName(r.family.label) === establishedFamily
     ? "verified"
     : "unverified";
@@ -2454,7 +2518,7 @@ function pillHasModelFamilyToken(pillText) {
 function closedPillFamilyStatus(pillText, familyLabel, familyOptions, selectionSlug = null) {
   if (pillConfirmsFamilyLabel(pillText, familyLabel)) return "verified";
   if (!pillHasModelFamilyToken(pillText)) return "skipped";
-  const otherFamilies = (familyOptions ?? []).filter((option) => !familyIsLatest(option));
+  const otherFamilies = (familyOptions ?? []).filter((option) => !familyIsLatest(option, familyOptions));
   // Literal "Latest" only: a versioned target ("GPT-6") contradicts any other version.
   if (foldedModelText(familyLabel) !== "latest" || otherFamilies.length === 0) return "unverified";
   if (!pillNamesOtherListedFamily(pillText, familyOptions)) return "skipped";
@@ -2462,7 +2526,7 @@ function closedPillFamilyStatus(pillText, familyLabel, familyOptions, selectionS
 }
 
 function pillNamesOtherListedFamily(pillText, familyOptions) {
-  return (familyOptions ?? []).some((option) => !familyIsLatest(option)
+  return (familyOptions ?? []).some((option) => !familyIsLatest(option, familyOptions)
     && pillConfirmsFamilyLabel(pillText, familyOptionName(option)));
 }
 
@@ -2623,7 +2687,7 @@ function clickSliderTrackMax(slider) {
 // picker_effort_status ← isChatProEffortLabel(read.effort.label).
 function selectionFailure(base, modelButton, readValue, availableFamilies, warning, failureReason, options = {}) {
   const shape = readValue?.shape ?? null;
-  const pickerFamily = Boolean(shape) && familyIsLatest(readValue?.family?.label) ? "verified" : "unverified";
+  const pickerFamily = Boolean(shape) && familyIsLatest(readValue?.family?.label, readValue?.family?.options) ? "verified" : "unverified";
   const pickerEffort = Boolean(shape) && !readValue?.effort?.disabled && isChatProEffortLabel(readValue?.effort?.label) ? "verified" : "unverified";
   const pillText = modelControlLabel(modelButton);
   const closedPill = options.closedPill
@@ -2732,6 +2796,49 @@ function dispatchSyntheticEvent(element, type, constructorName, init = {}) {
   return element.dispatchEvent?.(event) ?? false;
 }
 
+// yz-uv4: if the Pro usage notice is open before the send click, dismiss it
+// with Got it and poll (bounded) until it is gone. No-op when no notice is
+// present. Fails closed with a typed error if the notice stays open, so the
+// click never lands behind a modal. Effort is untouched (we never click
+// Adjust effort); the picker already verified Pro.
+// yz-uv4 post-click recovery: in run 2f28aa the send confirmation also
+// reported composer:null, so we cannot prove the notice mounted BEFORE the
+// click versus BECAUSE of it. If the click itself triggers the notice, the
+// pre-click dismissal is not enough. Call this only after a failed send
+// confirmation. It retries the send AT MOST ONCE, and only when ALL hold:
+// the notice is open, no user turn was accepted (user_count still 0), and the
+// composer still holds a non-empty draft (the prompt never submitted). In
+// every other case it returns null and the caller keeps its typed failure.
+export async function retrySendAfterProUsageNotice(root, options = {}) {
+  if (!proUsageNoticeOpen(root)) return null;
+  const composer = findComposer(root);
+  const draftChars = editableText(composer).length;
+  const userCount = findUserTurns(root).length;
+  if (userCount > 0 || draftChars === 0) {
+    // A turn was accepted, or the composer is empty (submitted) — do NOT
+    // re-click (duplicate-submission risk).
+    return null;
+  }
+  await dismissProUsageNoticeBeforeSend(root);
+  await clickSend(root, options);
+  return { retried: true };
+}
+
+async function dismissProUsageNoticeBeforeSend(root) {
+  if (!proUsageNoticeOpen(root)) return;
+  dismissProUsageNotice(root);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if (!proUsageNoticeOpen(root)) return;
+    await sleep(100);
+  }
+  throw chatgptCommandError(
+    "pro_usage_notice_not_dismissed",
+    "ChatGPT 'Pro consumes usage faster' notice stayed open after the Got it click",
+    { phase: "send", side_effect_started: true, send_committed: false }
+  );
+}
+
 export async function clickSend(root, options = {}) {
   const requestedTimeoutMs = Number(options.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS);
   const minTimeoutMs = Number(options.minTimeoutMs ?? DEFAULT_SEND_MIN_TIMEOUT_MS);
@@ -2750,6 +2857,11 @@ export async function clickSend(root, options = {}) {
         assertExpectedConversationBeforeSendClick(root, options.expectedConversationId);
         await options.beforeClick?.();
         options.verifyBeforeClick?.();
+        // yz-uv4: the one-time "Pro consumes usage faster" notice mounts right
+        // after the picker sets Pro and would otherwise eat the send click.
+        // Dismiss it (Got it, never Adjust effort) after model configuration,
+        // before the irreversible click; fail closed if it stays open.
+        await dismissProUsageNoticeBeforeSend(root);
         assertExpectedConversationBeforeSendClick(root, options.expectedConversationId);
         const verifiedButton = findSendButtonControl(root, { requireEnabled: true });
         if (!verifiedButton) {
@@ -4646,9 +4758,9 @@ export function modelSelectionDiagnostics(root = document) {
   return {
     requested_model: CHATGPT_LATEST_CHAT_PRO_MODEL,
     current_model_label: modelControlLabel(modelButton),
-    current_matches_requested: Boolean(familyIsLatest(state?.family_label) && effortIsChatProTier(state)),
+    current_matches_requested: Boolean(familyIsLatest(state?.family_label, state?.family_label_candidates) && effortIsChatProTier(state)),
     surface_groups: chatSurfaceDiagnostics(root),
-    family_status: familyIsLatest(state?.family_label) ? "verified" : "unverified",
+    family_status: familyIsLatest(state?.family_label, state?.family_label_candidates) ? "verified" : "unverified",
     effort_status: effortIsChatProTier(state) ? "verified" : "unverified",
     family_label: state?.family_label ?? null,
     picker_shape: state?.shape ?? null,

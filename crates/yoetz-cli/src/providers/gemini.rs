@@ -85,7 +85,6 @@ pub async fn generate_content(
     video: Option<&MediaInput>,
     temperature: f32,
     max_output_tokens: Option<usize>,
-    response_format: Option<Value>,
 ) -> Result<GeminiTextResult> {
     validate_base_url(&auth.base_url)?;
     let mut parts = Vec::with_capacity(images.len() + 2);
@@ -101,22 +100,6 @@ pub async fn generate_content(
     let mut gen_config = serde_json::json!({ "temperature": temperature });
     if let Some(max) = max_output_tokens {
         gen_config["maxOutputTokens"] = serde_json::json!(max);
-    }
-    if let Some(format) = response_format {
-        match format.get("type").and_then(Value::as_str) {
-            Some("json_object") => {
-                gen_config["responseMimeType"] = Value::String("application/json".to_string());
-            }
-            Some("json_schema") => {
-                let schema = format
-                    .pointer("/json_schema/schema")
-                    .cloned()
-                    .ok_or_else(|| anyhow!("Gemini response schema is missing"))?;
-                gen_config["responseMimeType"] = Value::String("application/json".to_string());
-                gen_config["responseJsonSchema"] = schema;
-            }
-            _ => return Err(anyhow!("unsupported Gemini response format")),
-        }
     }
     let body = serde_json::json!({
         "contents": [{ "role": "user", "parts": parts }],
@@ -527,6 +510,9 @@ pub(crate) fn extract_text(resp: &Value) -> Result<String> {
             {
                 let mut text = String::new();
                 for part in parts {
+                    if part.get("thought").and_then(|v| v.as_bool()) == Some(true) {
+                        continue;
+                    }
                     if let Some(piece) = part.get("text").and_then(|v| v.as_str()) {
                         text.push_str(piece);
                     }
@@ -561,7 +547,8 @@ pub(crate) fn extract_text(resp: &Value) -> Result<String> {
         .filter(|reason| {
             matches!(
                 *reason,
-                "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII" | "OTHER"
+                "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII"
+                    | "OTHER" | "ESCALATION"
             )
         })
     {

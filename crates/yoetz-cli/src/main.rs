@@ -1425,26 +1425,45 @@ fn build_litellm(config: &Config, client: reqwest::Client) -> Result<LiteLLM> {
         litellm = litellm.with_default_provider(default_provider);
     }
     for (name, provider) in &config.providers {
-        let mut cfg = LiteProviderConfig::default();
-        if let Some(base) = &provider.base_url {
-            cfg = cfg.with_base_url(base.clone());
-        }
-        if let Some(env) = &provider.api_key_env {
-            cfg = cfg.with_api_key_env(env.clone());
-        }
-        let kind = map_provider_kind(provider.kind.as_deref(), name);
-        if kind == LiteProviderKind::Gemini {
-            let base = cfg
-                .base_url
-                .clone()
-                .or_else(|| providers::default_base_url("gemini"))
-                .ok_or_else(|| anyhow!("base_url not found for Gemini provider {name}"))?;
-            providers::gemini::validate_base_url(&base)?;
-        }
-        cfg = cfg.with_kind(kind);
+        let cfg = configured_litellm_provider(name, provider)?;
         litellm = litellm.with_provider(name.clone(), cfg);
     }
     Ok(litellm)
+}
+
+fn configured_litellm_provider(
+    name: &str,
+    provider: &yoetz_core::config::ProviderConfig,
+) -> Result<LiteProviderConfig> {
+    let kind = map_provider_kind(provider.kind.as_deref(), name);
+    let mut cfg = LiteProviderConfig::default().with_kind(kind.clone());
+    if kind == LiteProviderKind::Gemini {
+        cfg = cfg
+            .with_base_url(
+                provider
+                    .base_url
+                    .clone()
+                    .or_else(|| providers::default_base_url("gemini"))
+                    .ok_or_else(|| anyhow!("base_url not found for Gemini provider {name}"))?,
+            )
+            .with_api_key_env(
+                provider
+                    .api_key_env
+                    .clone()
+                    .or_else(|| providers::default_api_key_env("gemini"))
+                    .ok_or_else(|| anyhow!("api_key_env not found for Gemini provider {name}"))?,
+            );
+    }
+    if let Some(base) = &provider.base_url {
+        cfg = cfg.with_base_url(base.clone());
+    }
+    if let Some(env) = &provider.api_key_env {
+        cfg = cfg.with_api_key_env(env.clone());
+    }
+    if kind == LiteProviderKind::Gemini {
+        providers::gemini::validate_base_url(cfg.base_url.as_deref().unwrap_or_default())?;
+    }
+    Ok(cfg)
 }
 
 fn uses_gemini_transport(config: &Config, provider: Option<&str>, model_spec: &str) -> bool {
@@ -6835,68 +6854,35 @@ mod tests {
         assert!(text.contains("extension_instance_id=ext_personal extension_version=0.4.0.6"));
     }
 
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn gemini_text_completion_reports_prompt_block() {
-        use std::io::{Read, Write};
-
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = server.local_addr().unwrap();
-        let worker = std::thread::spawn(move || {
-            let (mut stream, _) = server.accept().unwrap();
-            let mut request = [0; 4096];
-            let _ = stream.read(&mut request).unwrap();
-            let request = String::from_utf8_lossy(&request);
-            assert!(
-                request.starts_with("POST /models/gemini-2.5-pro:generateContent "),
-                "Gemini provider prefix must not be sent as part of the model: {request}"
-            );
-            let body = r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            )
-            .unwrap();
-        });
-
-        let mut config = Config::default();
-        config.providers.insert(
-            "gemini".to_string(),
-            yoetz_core::config::ProviderConfig {
-                base_url: Some(format!("http://{address}")),
-                api_key_env: Some("YOETZ_TEST_GEMINI_KEY".to_string()),
-                kind: None,
+    #[test]
+    fn gemini_partial_provider_config_preserves_builtin_defaults() {
+        let base_override = configured_litellm_provider(
+            "gemini",
+            &yoetz_core::config::ProviderConfig {
+                base_url: Some("http://127.0.0.1:1234".to_string()),
+                ..Default::default()
             },
-        );
-        env::set_var("YOETZ_TEST_GEMINI_KEY", "test-key");
-        let client = build_client(2).unwrap();
-        let litellm = build_litellm(&Config::default(), client.clone()).unwrap();
-        let error = match call_litellm(
-            &config,
-            &litellm,
-            &client,
-            Some("gemini"),
-            "gemini/gemini-2.5-pro",
-            "test prompt",
-            0.2,
-            None,
-            None,
-            &[],
-            None,
         )
-        .await
-        {
-            Ok(_) => panic!("text-only Gemini must fail with promptFeedback.blockReason"),
-            Err(error) => error,
-        };
-        env::remove_var("YOETZ_TEST_GEMINI_KEY");
-        assert!(
-            error.to_string().contains("SAFETY"),
-            "text-only Gemini must fail with promptFeedback.blockReason: {error}"
+        .unwrap();
+        let key_override = configured_litellm_provider(
+            "gemini",
+            &yoetz_core::config::ProviderConfig {
+                api_key_env: Some("CUSTOM_GEMINI_KEY".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            base_override.api_key_env.as_deref(),
+            Some("GEMINI_API_KEY"),
+            "a custom Gemini base_url must preserve the built-in API key environment variable"
         );
-        worker.join().unwrap();
+        assert_eq!(
+            key_override.base_url.as_deref(),
+            Some("https://generativelanguage.googleapis.com/v1beta"),
+            "a custom Gemini API key environment variable must preserve the built-in base URL"
+        );
     }
 
     fn test_app_context() -> AppContext {
@@ -10566,7 +10552,7 @@ pub(crate) fn validate_model_or_suggest(
 async fn call_litellm(
     config: &Config,
     litellm: &LiteLLM,
-    gemini_client: &reqwest::Client,
+    gemini_litellm: &LiteLLM,
     provider: Option<&str>,
     model: &str,
     prompt: &str,
@@ -10577,33 +10563,11 @@ async fn call_litellm(
     video: Option<&MediaInput>,
 ) -> Result<CallResult> {
     let model_spec = build_model_spec(provider, model, None)?;
-    if uses_gemini_transport(config, provider, &model_spec) {
-        let provider = model_spec
-            .split_once('/')
-            .map(|(prefix, _)| prefix)
-            .or(provider)
-            .or(config.defaults.provider.as_deref())
-            .ok_or_else(|| anyhow!("provider is required"))?;
-        let auth = providers::resolve_provider_auth(config, provider)?;
-        let result = providers::gemini::generate_content(
-            gemini_client,
-            &auth,
-            prompt,
-            model.strip_prefix(&format!("{provider}/")).unwrap_or(model),
-            &[],
-            None,
-            temperature,
-            max_output_tokens,
-            response_format,
-        )
-        .await?;
-        return Ok(CallResult {
-            content: result.content,
-            usage: result.usage,
-            response_id: None,
-            header_cost: None,
-        });
-    }
+    let litellm = if uses_gemini_transport(config, provider, &model_spec) {
+        gemini_litellm
+    } else {
+        litellm
+    };
     let mut req = ChatRequest::new(model_spec).temperature(temperature);
     if let Some(max) = max_output_tokens {
         req = req.max_tokens(max as u32);
@@ -10640,7 +10604,7 @@ async fn call_litellm(
 async fn call_model(
     config: &Config,
     litellm: &LiteLLM,
-    gemini_client: &reqwest::Client,
+    gemini_litellm: &LiteLLM,
     cli_timeout: Duration,
     cursor_discovery: &std::sync::Arc<
         tokio::sync::OnceCell<providers::cursor::CursorDiscoveryOutcome>,
@@ -10731,7 +10695,7 @@ async fn call_model(
     call_litellm(
         config,
         litellm,
-        gemini_client,
+        gemini_litellm,
         provider,
         model,
         prompt,

@@ -8,7 +8,7 @@ const siteAdapterModules = Object.freeze({
 // This literal is stamped by the release script. A content script already injected into an open
 // tab keeps its old source after an extension reload, so the live manifest version alone is not a
 // reliable freshness check.
-const CONTENT_SCRIPT_BUILD = "0.5.119";
+const CONTENT_SCRIPT_BUILD = "0.5.121";
 const NATIVE_JOB_COMMANDS_CAPABILITY = "native_job_commands_v1";
 const CHATGPT_CLICK_BOUND_SEND_RECEIPT_CAPABILITY = "chatgpt_click_bound_send_receipt_v1";
 const CONTENT_SCRIPT_INSTANCE_ID = `cs_${cryptoRandomId()}`;
@@ -417,7 +417,9 @@ async function sendPrompt(job, prompt) {
     sendAcceptanceBaseline,
     uploadErrorText,
     verifyChatgptModelSelectionBeforeSend,
-    waitForSendAccepted
+    waitForSendAccepted,
+    retrySendAfterProUsageNotice,
+    proUsageNoticeOpen
   } = await domHelpers(job);
   assertJobOwnership(job, parseOwnedWindowName, ownershipOptionsForJob(job, "send", adapter));
   // side_effect_started tracks provider-visible job effects, not whether prompt
@@ -590,15 +592,33 @@ async function sendPrompt(job, prompt) {
     if (error?.code && error?.send_committed === true) {
       throw error;
     }
-    throw commandError(
-      "send_acceptance_unknown",
-      `${adapter.displayName} send click was committed, but Yoetz could not confirm ${adapter.displayName} accepted the prompt before timeout. If a response eventually appears, do not rerun automatically: ${String(error?.message ?? error)}`,
-      {
-        phase: "send",
-        side_effect_started: true,
-        send_committed: true
+    // yz-uv4 post-click recovery: the Pro usage notice may mount because of
+    // the click, not before it. Retry the send AT MOST ONCE, and only when
+    // the notice is open, no user turn was accepted, and the composer still
+    // holds the prompt. Otherwise keep the typed failure (with notice state).
+    if (typeof retrySendAfterProUsageNotice === "function") {
+      // Pass the SAME clickOptions so verifyBeforeClick re-proves Pro and the
+      // Chat surface at the moment of the retry click (and re-captures the
+      // baseline), exactly as the first click did.
+      const retried = await retrySendAfterProUsageNotice(document, clickOptions);
+      if (retried) {
+        accepted = await waitForSendAccepted(document, baseline, {
+          timeoutMs: Number(job.send_timeout_ms) || 120000
+        });
       }
-    );
+    }
+    if (!accepted) {
+      throw commandError(
+        "send_acceptance_unknown",
+        `${adapter.displayName} send click was committed, but Yoetz could not confirm ${adapter.displayName} accepted the prompt before timeout. If a response eventually appears, do not rerun automatically: ${String(error?.message ?? error)}`,
+        {
+          phase: "send",
+          side_effect_started: true,
+          send_committed: true,
+          pro_usage_notice_open: typeof proUsageNoticeOpen === "function" ? proUsageNoticeOpen(document) : null
+        }
+      );
+    }
   }
   const submitted = sendAcceptanceBaseline(document);
   return {
