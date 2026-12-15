@@ -1425,26 +1425,45 @@ fn build_litellm(config: &Config, client: reqwest::Client) -> Result<LiteLLM> {
         litellm = litellm.with_default_provider(default_provider);
     }
     for (name, provider) in &config.providers {
-        let mut cfg = LiteProviderConfig::default();
-        if let Some(base) = &provider.base_url {
-            cfg = cfg.with_base_url(base.clone());
-        }
-        if let Some(env) = &provider.api_key_env {
-            cfg = cfg.with_api_key_env(env.clone());
-        }
-        let kind = map_provider_kind(provider.kind.as_deref(), name);
-        if kind == LiteProviderKind::Gemini {
-            let base = cfg
-                .base_url
-                .clone()
-                .or_else(|| providers::default_base_url("gemini"))
-                .ok_or_else(|| anyhow!("base_url not found for Gemini provider {name}"))?;
-            providers::gemini::validate_base_url(&base)?;
-        }
-        cfg = cfg.with_kind(kind);
+        let cfg = configured_litellm_provider(name, provider)?;
         litellm = litellm.with_provider(name.clone(), cfg);
     }
     Ok(litellm)
+}
+
+fn configured_litellm_provider(
+    name: &str,
+    provider: &yoetz_core::config::ProviderConfig,
+) -> Result<LiteProviderConfig> {
+    let kind = map_provider_kind(provider.kind.as_deref(), name);
+    let mut cfg = LiteProviderConfig::default().with_kind(kind.clone());
+    if kind == LiteProviderKind::Gemini {
+        cfg = cfg
+            .with_base_url(
+                provider
+                    .base_url
+                    .clone()
+                    .or_else(|| providers::default_base_url("gemini"))
+                    .ok_or_else(|| anyhow!("base_url not found for Gemini provider {name}"))?,
+            )
+            .with_api_key_env(
+                provider
+                    .api_key_env
+                    .clone()
+                    .or_else(|| providers::default_api_key_env("gemini"))
+                    .ok_or_else(|| anyhow!("api_key_env not found for Gemini provider {name}"))?,
+            );
+    }
+    if let Some(base) = &provider.base_url {
+        cfg = cfg.with_base_url(base.clone());
+    }
+    if let Some(env) = &provider.api_key_env {
+        cfg = cfg.with_api_key_env(env.clone());
+    }
+    if kind == LiteProviderKind::Gemini {
+        providers::gemini::validate_base_url(cfg.base_url.as_deref().unwrap_or_default())?;
+    }
+    Ok(cfg)
 }
 
 fn uses_gemini_transport(config: &Config, provider: Option<&str>, model_spec: &str) -> bool {
@@ -6833,6 +6852,37 @@ mod tests {
 
         assert!(text.contains("extension_instance_id=ext_work extension_version=0.5.0.1"));
         assert!(text.contains("extension_instance_id=ext_personal extension_version=0.4.0.6"));
+    }
+
+    #[test]
+    fn gemini_partial_provider_config_preserves_builtin_defaults() {
+        let base_override = configured_litellm_provider(
+            "gemini",
+            &yoetz_core::config::ProviderConfig {
+                base_url: Some("http://127.0.0.1:1234".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let key_override = configured_litellm_provider(
+            "gemini",
+            &yoetz_core::config::ProviderConfig {
+                api_key_env: Some("CUSTOM_GEMINI_KEY".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            base_override.api_key_env.as_deref(),
+            Some("GEMINI_API_KEY"),
+            "a custom Gemini base_url must preserve the built-in API key environment variable"
+        );
+        assert_eq!(
+            key_override.base_url.as_deref(),
+            Some("https://generativelanguage.googleapis.com/v1beta"),
+            "a custom Gemini API key environment variable must preserve the built-in base URL"
+        );
     }
 
     fn test_app_context() -> AppContext {
