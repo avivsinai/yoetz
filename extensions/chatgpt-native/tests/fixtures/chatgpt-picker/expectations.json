@@ -286,7 +286,7 @@
       "latest": true
     },
     "effort": {
-      "label": null,
+      "label": "Pro",
       "disabled": false,
       "kind": "slider",
       "options": []
@@ -296,9 +296,9 @@
     },
     "_provenance": "Live capture 2026-12-15 via yoetz browser extension dump-picker --run-id 20261215T110359Z_eb5134 (fresh https://chatgpt.com/ chat, personal account, instance ext_937d13fd52980082ed530899, extension 0.5.119.1); serialized by src/picker-serializer.js. Run 20261215T110359Z_eb5134 failed closed with chat_surface_control_not_found before model selection.",
     "_notes": [
-      "2026-12-15 drift (GPT-6.3 Astra): the family rows are now 'Default' (checked, data-model-selected), 'GPT-6.3 Astra', 'GPT-6.2 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna Older models'. No 'Latest' and no bare 'GPT-6' row on a fresh chat.",
-      "The Power slider is inert/aria-disabled with status 'Pro, 6 of 6. Consumes usage faster' — same shape as 2026-12-11-personal-latest-6-pro-deeper-power-row.html, so the effort path still reads it.",
-      "'Default' must never be selected as the family target; the target is the highest ^GPT-<version>( <codename>)?$ row (here GPT-6.3 Astra)."
+      "2026-12-15 drift (GPT-6.3 Astra): the family rows are 'Default' (checked, data-model-selected), 'GPT-6.3 Astra', 'GPT-6.2 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna', and a separate 'Older models' row. No 'Latest' and no bare 'GPT-6' row on a fresh chat.",
+      "The Power slider is inert/aria-disabled with status 'Pro, 6 of 6. Consumes usage faster'. The trailing sentence after the ordinal (' Consumes usage faster', no final period) broke SLIDER_VALUE_TEXT / the status parse; the reader now tolerates it and reads effort.label 'Pro'.",
+      "'Default' must never be selected as the family target; the target is the highest ^GPT-<version>( <codename>)?$ row with major >= 6 (here GPT-6.3 Astra)."
     ]
   }
 }

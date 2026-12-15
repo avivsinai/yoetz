@@ -2890,8 +2890,8 @@ pickerTest("yz-89b: ChatGPT model selection picks the newest versioned family, n
   const fixture = makeLatestPickerFixture({
     family: "Default",
     effort: "Pro",
-    proLabel: "6 Pro",
-    families: ["Default", "GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6.1 Terra", "GPT-6 Luna Older models"]
+    proLabel: "Pro",
+    families: ["Default", "GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6.1 Terra", "GPT-6 Luna"]
   });
 
   const result = await configureModelState(fixture.doc, {});
@@ -2900,7 +2900,47 @@ pickerTest("yz-89b: ChatGPT model selection picks the newest versioned family, n
   assert.equal(result.model_used, "Latest Pro");
   assert.equal(result.family_label, "GPT-6.3 Astra");
   assert.equal(fixture.familyClicks(), 1, "exactly one family click, on the newest row");
+  // Item 6: the codename pill "6.3 Astra Pro" must verify BOTH family and
+  // effort, and "6.3 Astra" must not be read as naming another listed family
+  // (the "6" token against "GPT-6 Luna").
+  assert.equal(result.closed_pill_text, "6.3 Astra Pro");
+  assert.equal(result.closed_pill_family_status, "verified");
+  assert.equal(result.closed_pill_effort_status, "verified");
   assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
+});
+
+// Review item 3: a checked OLDEST row ("GPT-6 Luna") must not self-verify; the
+// driver clicks the newest (GPT-6.3 Astra) even though Luna is checked. Bare
+// "GPT-6" no longer has priority over a newer versioned row.
+pickerTest("yz-89b: checked oldest family still selects the newest versioned row", async () => {
+  const fixture = makeLatestPickerFixture({
+    family: "GPT-6 Luna",
+    effort: "Pro",
+    proLabel: "Pro",
+    families: ["Default", "GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6.1 Terra", "GPT-6 Luna"]
+  });
+
+  const result = await configureModelState(fixture.doc, {});
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.model_used, "Latest Pro");
+  assert.equal(result.family_label, "GPT-6.3 Astra");
+  assert.equal(fixture.familyClicks(), 1, "one click, moving Luna -> Astra");
+});
+
+pickerTest("yz-89b: bare GPT-6 does not outrank a newer versioned family", async () => {
+  const fixture = makeLatestPickerFixture({
+    family: "GPT-6",
+    effort: "Pro",
+    proLabel: "Pro",
+    families: ["GPT-6", "GPT-6.3 Astra"]
+  });
+
+  const result = await configureModelState(fixture.doc, {});
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.family_label, "GPT-6.3 Astra");
+  assert.equal(fixture.familyClicks(), 1);
 });
 
 pickerTest("yz-89b: no versioned family row fails closed instead of clicking Default", async () => {
@@ -4926,9 +4966,13 @@ function makeLatestPickerFixture({
     // Live probe 2026-09-05: the Latest pin shows a "6 Pro" pill (generation
     // number + effort, no family token — corroborates effort only).
     // Live 2026-10-08: the fresh-chat "GPT-6" family shows a bare "Pro" pill.
-    // 2026-12-15 Astra: versioned GPT families and the automatic "Default"
-    // row also show a bare "Pro" pill (no family token).
-    const label = currentFamily === "GPT-5.6 Sol" || currentFamily === "Default" || /^GPT-\d/.test(currentFamily) ? pillEffort
+    // 2026-12-15 Astra: a versioned family pill carries its codename
+    // ("6.3 Astra" before Pro, "6.3 Astra Pro" after); the automatic "Default"
+    // row and bare "GPT-6" show a bare "Pro" pill (no family token).
+    const codename = currentFamily.match(/^GPT-\d+(?:\.\d+)?\s+(.+)$/);
+    const label = codename
+      ? `${currentFamily.match(/^GPT-(\d+(?:\.\d+)?)/)[1]} ${codename[1]}${currentEffort === "Pro" ? " Pro" : ""}`
+      : currentFamily === "GPT-5.6 Sol" || currentFamily === "Default" || /^GPT-\d/.test(currentFamily) ? pillEffort
       : currentFamily === "Latest" ? `6\n${pillEffort}`
       : `5.5\n${pillEffort}`;
     const displayedLabel = pillLabelAfterSelection && currentEffort === "Pro"

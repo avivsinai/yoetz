@@ -34,7 +34,6 @@ const CHATGPT_SOL_FAMILY_LABEL = "GPT-5.6 Sol";
 // "GPT-6 Luna". Exact labels would select the OLDEST row or fail closed, so
 // the target is now the newest GPT versioned row; "Default" and "Older
 // models" are never targets. "Latest" stays the exact conversation-page match.
-const CHATGPT_TARGET_FAMILY_LABELS = ["Latest", "GPT-6"];
 const GPT_FAMILY_ROW_PATTERN = /^GPT-(\d+(?:\.\d+)?)(\s+\S+)?$/;
 
 /**
@@ -110,33 +109,51 @@ function familyIsSol(value) {
   return foldedModelText(value) === foldedModelText(CHATGPT_SOL_FAMILY_LABEL);
 }
 
-// Newest versioned GPT family row among candidate labels, or null. Rows must
-// match ^GPT-(\d+(\.\d+)?)( <codename>)?$ after whitespace folding; "Default",
-// "Older models" and every non-GPT row never parse, so they are never picked.
-// Only GPT-6-or-newer rows are family targets. Older GPT-5.x families (Sol,
-// 5.5, ...) are never selected even when they are the only versioned rows:
-// a Sol-only menu must keep failing closed, not fall back to the newest old
-// model. Returns the newest GPT-6+ row label, or null.
+// Parse a versioned GPT family row: ^GPT-(\d+(\.\d+)?)( <codename>)?$ after
+// whitespace folding. Returns { major, minor } or null. "Default", "Older
+// models" and every non-GPT row never parse. Versions compare as integers
+// (major, then minor) so 6.10 > 6.3 — never as Number("6.10") < Number("6.3").
+function parseGptFamilyRow(value) {
+  const match = normalizeText(value).replace(/\s+/g, " ").trim().match(GPT_FAMILY_ROW_PATTERN);
+  if (!match) return null;
+  const [major, minor = "0"] = match[1].split(".");
+  return { major: Number(major), minor: Number(minor) };
+}
+
+// A selectable family target row: a versioned GPT row at major >= 6. GPT-5.x
+// families (Sol, 5.5, ...) are never targets, so a Sol-only menu fails closed
+// instead of falling back to the newest old model.
+function isGptFamilyTargetRow(value) {
+  const parsed = parseGptFamilyRow(value);
+  return parsed !== null && parsed.major >= 6;
+}
+
+// Newest GPT-6+ family row among candidate labels, or null.
 function newestGptFamilyLabel(candidates) {
   let best = null;
   let bestVersion = null;
   for (const candidate of candidates ?? []) {
-    const match = normalizeText(candidate).replace(/\s+/g, " ").trim().match(GPT_FAMILY_ROW_PATTERN);
-    if (!match) continue;
-    const version = Number(match[1]);
-    if (version < 6) continue;
-    if (bestVersion === null || version > bestVersion) {
+    const parsed = parseGptFamilyRow(candidate);
+    if (!parsed || parsed.major < 6) continue;
+    if (bestVersion === null
+      || parsed.major > bestVersion.major
+      || (parsed.major === bestVersion.major && parsed.minor > bestVersion.minor)) {
       best = candidate;
-      bestVersion = version;
+      bestVersion = parsed;
     }
   }
   return best;
 }
 
+// "Latest" is the exact conversation-page target. Otherwise the target is the
+// newest GPT-6+ row among the sibling family options. With no candidates there
+// is no sibling context, so ONLY the exact "Latest" matches — a bare versioned
+// label alone (e.g. "GPT-6 Luna", the oldest) must NOT self-verify as latest.
 function familyIsLatest(value, candidates = null) {
   const folded = foldedModelText(value);
-  if (CHATGPT_TARGET_FAMILY_LABELS.some((label) => folded === foldedModelText(label))) return true;
-  const newest = newestGptFamilyLabel(candidates ?? [value]);
+  if (folded === "latest") return true;
+  if (!candidates) return false;
+  const newest = newestGptFamilyLabel(candidates);
   return newest !== null && foldedModelText(newest) === folded;
 }
 
@@ -270,7 +287,9 @@ function sliderLooksLikePowerControl(slider, surface) {
   return false;
 }
 
-const SLIDER_VALUE_TEXT = /^[A-Z][A-Za-z ]{1,24},\s*\d+\s+of\s+\d+\s*\.?$/;
+// Live 2026-12-15 (Astra): "Pro, 6 of 6. Consumes usage faster" — allow the
+// trailing sentence after the ordinal, not just the bare "Pro, 5 of 5." form.
+const SLIDER_VALUE_TEXT = /^[A-Z][A-Za-z ]{1,24},\s*\d+\s+of\s+\d+\s*\.?(?:\s+[A-Z][^.]*\.?)?$/;
 
 // The Power row names its live value through aria-describedby ("Pro, 5 of
 // 5."). That link holds wherever ChatGPT puts the status node (2026-12-11: in
@@ -309,7 +328,9 @@ function sliderEffortSnapshot(slider, surface = null) {
   if (!slider) return null;
   const valueText = normalizeText(slider.getAttribute?.("aria-valuetext") ?? "");
   const nearbyLabel = valueText || effortLabelNearSlider(slider, surface);
-  const match = nearbyLabel.match(/^([A-Z][A-Za-z ]{1,24}),\s*(\d+)\s+of\s+(\d+)\s*\.?\s*$/);
+  // Live 2026-12-15 (Astra): the Pro status reads "Pro, 6 of 6. Consumes usage
+  // faster" — the trailing sentence after the ordinal must not break the parse.
+  const match = nearbyLabel.match(/^([A-Z][A-Za-z ]{1,24}),\s*(\d+)\s+of\s+(\d+)\s*\.?(?:\s+[A-Z][^.]*\.?)?\s*$/);
   const now = Number(slider.getAttribute?.("aria-valuenow"));
   const min = Number(slider.getAttribute?.("aria-valuemin"));
   const max = Number(slider.getAttribute?.("aria-valuemax"));
@@ -474,7 +495,10 @@ function isMainModelMenu(menu) {
 }
 
 function findFamilySubmenu(root, mainMenu) {
-  return visibleMenus(root).find((menu) => menu !== mainMenu && familyMenuRadios(menu).some((item) => familyIsLatest(textOf(item)))) ?? null;
+  // Locate-only: any GPT-6+ row marks a family submenu. This must NOT use
+  // familyIsLatest (which needs sibling context); it only FINDS the submenu,
+  // and the driver clicks only family.latestOption.
+  return visibleMenus(root).find((menu) => menu !== mainMenu && familyMenuRadios(menu).some((item) => isGptFamilyTargetRow(textOf(item)))) ?? null;
 }
 
 function looksLikeLegacyAdvancedPicker(surface) {
@@ -1000,7 +1024,6 @@ export function readPicker(root, { pill = null, leftoverTriggers = [], familySur
     // and "Older models" never parse as a family row, so they are not picked.
     const newestGptLabel = newestGptFamilyLabel(familyOptions);
     const latestOption = familyRadios.find((item) => foldedModelText(optionLabel(item)) === "latest")
-      ?? familyRadios.find((item) => foldedModelText(optionLabel(item)) === "gpt-6")
       ?? familyRadios.find((item) => newestGptLabel !== null
         && normalizeText(optionLabel(item)).replace(/\s+/g, " ").trim()
           === normalizeText(newestGptLabel).replace(/\s+/g, " ").trim())

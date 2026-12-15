@@ -4649,9 +4649,9 @@ export function modelSelectionDiagnostics(root = document) {
   return {
     requested_model: CHATGPT_LATEST_CHAT_PRO_MODEL,
     current_model_label: modelControlLabel(modelButton),
-    current_matches_requested: Boolean(familyIsLatest(state?.family_label) && effortIsChatProTier(state)),
+    current_matches_requested: Boolean(familyIsLatest(state?.family_label, state?.family_label_candidates) && effortIsChatProTier(state)),
     surface_groups: chatSurfaceDiagnostics(root),
-    family_status: familyIsLatest(state?.family_label) ? "verified" : "unverified",
+    family_status: familyIsLatest(state?.family_label, state?.family_label_candidates) ? "verified" : "unverified",
     effort_status: effortIsChatProTier(state) ? "verified" : "unverified",
     family_label: state?.family_label ?? null,
     picker_shape: state?.shape ?? null,

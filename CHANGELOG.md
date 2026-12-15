@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
-- ChatGPT native transport: accept the 2026-12-15 GPT-6.3 Astra fresh-chat drift. "Ask ChatGPT" now proves the Chat surface on fresh pages through the existing implicit path (no toggle evidence, absence window, two stable polls; "Work with ChatGPT" still fails), and the model picker targets the newest versioned GPT family row (GPT-6.3 Astra) instead of only exact "Latest"/"GPT-6" — never "Default" or "Older models", and GPT-5.x-only menus still fail closed.
+- ChatGPT native transport: accept the 2026-12-15 GPT-6.3 Astra fresh-chat drift. "Ask ChatGPT" now proves the Chat surface on fresh pages through the existing implicit path (no toggle evidence, absence window, two stable polls; "Work with ChatGPT" still fails). The model picker targets the newest GPT-6+ versioned family row (GPT-6.3 Astra) — exact "Latest" keeps priority, but bare "GPT-6" no longer outranks a newer row; "Default" and "Older models" are never targets and GPT-5.x-only menus still fail closed. The effort reader also tolerates the new Pro status suffix ("Pro, 6 of 6. Consumes usage faster") so the inert Power slider still reads "Pro".
 
 ## [0.5.119] - 2026-12-14
 ### Fixed
