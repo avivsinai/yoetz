@@ -578,25 +578,23 @@ async function sendPrompt(job, prompt) {
   }
   await clickSend(document, clickOptions);
   let accepted;
+  // At most ONE notice recovery per job, across the immediate post-click path
+  // and the catch-path fallback (otherwise a notice that re-opens could drive
+  // up to 3 clicks).
+  let noticeRetried = false;
   // yz-uv4 post-click recovery, checked IMMEDIATELY after the click: the Pro
   // usage notice mounts because of the click and eats it. Poll up to ~3 s for
-  // the notice and recover at once (dismiss -> re-read -> re-send at most
-  // once) instead of waiting the full send timeout. Returns null fast when no
-  // notice appears, so the normal confirmation path is unchanged.
+  // the notice (leaving early if the send is accepted or the response starts
+  // generating) and recover at once (dismiss -> re-read -> re-send at most
+  // once), then fall through to the normal confirmation below.
   if (typeof retrySendAfterProUsageNotice === "function") {
     const retried = await retrySendAfterProUsageNotice(document, clickOptions, baseline);
-    if (retried) {
-      accepted = await waitForSendAccepted(document, baseline, {
-        timeoutMs: Number(job.send_timeout_ms) || 120000
-      });
-    }
+    if (retried) noticeRetried = true;
   }
   try {
-    if (!accepted) {
-      accepted = await waitForSendAccepted(document, baseline, {
-        timeoutMs: Number(job.send_timeout_ms) || 120000
-      });
-    }
+    accepted = await waitForSendAccepted(document, baseline, {
+      timeoutMs: Number(job.send_timeout_ms) || 120000
+    });
   } catch (error) {
     if (error?.code === "usage_credits_exhausted") {
       throw error;
@@ -611,8 +609,9 @@ async function sendPrompt(job, prompt) {
     // the click, not before it. Retry the send AT MOST ONCE, and only when
     // the notice is open, no user turn was accepted, and the composer still
     // holds the prompt. Otherwise keep the typed failure (with notice state).
-    if (typeof retrySendAfterProUsageNotice === "function") {
-      // Fallback (the immediate post-click check above is the primary path).
+    if (!noticeRetried && typeof retrySendAfterProUsageNotice === "function") {
+      // Fallback (the immediate post-click check above is the primary path);
+      // skipped when a recovery already ran, so at most one retry per job.
       // Pass the SAME clickOptions so verifyBeforeClick re-proves Pro and the
       // Chat surface at the moment of the retry click, and the pre-click
       // baseline so a resumed conversation's earlier turns do not block it.

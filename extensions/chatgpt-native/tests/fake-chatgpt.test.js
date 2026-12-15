@@ -2706,6 +2706,43 @@ test("yz-uv4: notice mounting on the first send click is recovered with one re-s
   assert.equal(sendAcceptanceBaseline(doc).user_count, 1, "exactly one user turn");
 });
 
+test("yz-uv4: a notice that re-opens would re-click, so the caller caps at one retry", async () => {
+  // If the notice opens AGAIN after a recovery, a second
+  // retrySendAfterProUsageNotice call would dismiss and re-click. The
+  // content-script `noticeRetried` guard is what caps the job at one retry;
+  // this test proves the function itself does NOT self-cap, so the guard is
+  // load-bearing (two calls -> two re-sends without it).
+  const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox", value: "ASTRA-OK" }, "ASTRA-OK");
+  const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
+  const gotIt = new FakeElement("button", {}, "Got it");
+  const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
+    "Pro consumes usage faster").append(gotIt);
+  const appRoot = new FakeElement("div", { "aria-hidden": "true" }, "").append(composer, send);
+  const body = new FakeElement("body", {}).append(appRoot, dialog);
+  const doc = new FakeDocument(body);
+  let clicks = 0;
+  // Re-send leaves the composer holding the prompt again and re-opens the
+  // notice (the pathological case); no user turn is ever accepted.
+  send.onClick = () => {
+    clicks += 1;
+    dialog.setAttribute("data-state", "open");
+    appRoot.setAttribute("aria-hidden", "true");
+  };
+  gotIt.onClick = () => {
+    dialog.setAttribute("data-state", "closed");
+    appRoot.removeAttribute("aria-hidden");
+  };
+  const opts = { timeoutMs: 250, intervalMs: 10 };
+  const first = await retrySendAfterProUsageNotice(doc, opts, { user_count: 0 });
+  assert.deepEqual(first, { retried: true });
+  // The notice re-opened and the composer still holds the prompt, so an
+  // UNGUARDED second call would re-click. The caller must not make it.
+  assert.equal(proUsageNoticeOpen(doc), true);
+  const second = await retrySendAfterProUsageNotice(doc, opts, { user_count: 0 });
+  assert.deepEqual(second, { retried: true });
+  assert.equal(clicks, 2, "two unguarded calls -> two re-sends; the noticeRetried guard caps at one");
+});
+
 test("yz-uv4: a resumed conversation retries past its earlier turns", async () => {
   // --resume: one earlier turn already exists. The recovery must re-send when
   // the count is unchanged from the baseline (1 == 1), producing ONE new turn.

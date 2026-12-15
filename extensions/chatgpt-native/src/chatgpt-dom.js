@@ -2806,9 +2806,10 @@ function dispatchSyntheticEvent(element, type, constructorName, init = {}) {
 // click versus BECAUSE of it. If the click itself triggers the notice, the
 // pre-click dismissal is not enough. Call this only after a failed send
 // confirmation. It retries the send AT MOST ONCE, and only when ALL hold:
-// the notice is open, no user turn was accepted (user_count still 0), and the
-// composer still holds a non-empty draft (the prompt never submitted). In
-// every other case it returns null and the caller keeps its typed failure.
+// the notice is open, no NEW user turn was accepted (the count is unchanged
+// from the pre-click baseline), and the composer still holds a non-empty draft
+// (the prompt never submitted). In every other case it returns null and the
+// caller keeps its typed failure.
 export async function retrySendAfterProUsageNotice(root, options = {}, baseline = null) {
   // The notice is a Radix modal portal: while it is open it sets
   // aria-hidden="true" on the app root, so isVisible() rejects the composer
@@ -2818,8 +2819,16 @@ export async function retrySendAfterProUsageNotice(root, options = {}, baseline 
   //
   // Poll briefly for the notice to appear (it mounts because of the click),
   // then go to recovery at once instead of waiting the full send timeout.
+  // Leave the poll as soon as the send is accepted (a new user turn) or the
+  // response starts generating, so a normal send is not delayed by the full 3 s.
+  const baselineUserCount = baseline && Number.isFinite(baseline.user_count)
+    ? baseline.user_count
+    : 0;
+  const baselineGenerating = baseline?.is_generating === true;
   const appearDeadline = Date.now() + 3000;
   while (!proUsageNoticeOpen(root) && Date.now() < appearDeadline) {
+    if (findUserTurns(root).length > baselineUserCount) return null;
+    if (!baselineGenerating && isResponseGenerating(root)) return null;
     await sleep(100);
   }
   if (!proUsageNoticeOpen(root)) return null;
@@ -2843,9 +2852,6 @@ export async function retrySendAfterProUsageNotice(root, options = {}, baseline 
   //    conversation's earlier turns do not block the retry) and the composer
   //    still holds the prompt.
   const userCount = findUserTurns(root).length;
-  const baselineUserCount = baseline && Number.isFinite(baseline.user_count)
-    ? baseline.user_count
-    : 0;
   const draftChars = editableText(findComposer(root)).length;
   if (userCount !== baselineUserCount || draftChars === 0) {
     // A new turn was accepted, or the composer is empty (submitted) — do NOT
