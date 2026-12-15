@@ -578,10 +578,25 @@ async function sendPrompt(job, prompt) {
   }
   await clickSend(document, clickOptions);
   let accepted;
+  // yz-uv4 post-click recovery, checked IMMEDIATELY after the click: the Pro
+  // usage notice mounts because of the click and eats it. Poll up to ~3 s for
+  // the notice and recover at once (dismiss -> re-read -> re-send at most
+  // once) instead of waiting the full send timeout. Returns null fast when no
+  // notice appears, so the normal confirmation path is unchanged.
+  if (typeof retrySendAfterProUsageNotice === "function") {
+    const retried = await retrySendAfterProUsageNotice(document, clickOptions, baseline);
+    if (retried) {
+      accepted = await waitForSendAccepted(document, baseline, {
+        timeoutMs: Number(job.send_timeout_ms) || 120000
+      });
+    }
+  }
   try {
-    accepted = await waitForSendAccepted(document, baseline, {
-      timeoutMs: Number(job.send_timeout_ms) || 120000
-    });
+    if (!accepted) {
+      accepted = await waitForSendAccepted(document, baseline, {
+        timeoutMs: Number(job.send_timeout_ms) || 120000
+      });
+    }
   } catch (error) {
     if (error?.code === "usage_credits_exhausted") {
       throw error;
@@ -597,10 +612,11 @@ async function sendPrompt(job, prompt) {
     // the notice is open, no user turn was accepted, and the composer still
     // holds the prompt. Otherwise keep the typed failure (with notice state).
     if (typeof retrySendAfterProUsageNotice === "function") {
+      // Fallback (the immediate post-click check above is the primary path).
       // Pass the SAME clickOptions so verifyBeforeClick re-proves Pro and the
-      // Chat surface at the moment of the retry click (and re-captures the
-      // baseline), exactly as the first click did.
-      const retried = await retrySendAfterProUsageNotice(document, clickOptions);
+      // Chat surface at the moment of the retry click, and the pre-click
+      // baseline so a resumed conversation's earlier turns do not block it.
+      const retried = await retrySendAfterProUsageNotice(document, clickOptions, baseline);
       if (retried) {
         accepted = await waitForSendAccepted(document, baseline, {
           timeoutMs: Number(job.send_timeout_ms) || 120000

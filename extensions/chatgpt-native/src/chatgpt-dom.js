@@ -2809,7 +2809,7 @@ function dispatchSyntheticEvent(element, type, constructorName, init = {}) {
 // the notice is open, no user turn was accepted (user_count still 0), and the
 // composer still holds a non-empty draft (the prompt never submitted). In
 // every other case it returns null and the caller keeps its typed failure.
-export async function retrySendAfterProUsageNotice(root, options = {}) {
+export async function retrySendAfterProUsageNotice(root, options = {}, baseline = null) {
   // The notice is a Radix modal portal: while it is open it sets
   // aria-hidden="true" on the app root, so isVisible() rejects the composer
   // and the user turns (findComposer returns null, findUserTurns returns []),
@@ -2825,16 +2825,30 @@ export async function retrySendAfterProUsageNotice(root, options = {}) {
   if (!proUsageNoticeOpen(root)) return null;
 
   // a) Dismiss with Got it and poll until the notice is closed (aria-hidden
-  //    removed). Fail closed if it stays open.
-  await dismissProUsageNoticeBeforeSend(root);
+  //    removed). A click has already happened by this point, so a persistent
+  //    notice fails closed with send_committed:true ("do not rerun" guidance).
+  try {
+    await dismissProUsageNoticeBeforeSend(root);
+  } catch (error) {
+    if (error && typeof error === "object") {
+      error.send_committed = true;
+      error.side_effect_started = true;
+    }
+    throw error;
+  }
 
   // b) Now that the modal is gone, read user_count and the draft with the
-  //    normal visible lookups. Re-send only if no user turn was accepted and
-  //    the composer still holds the prompt.
+  //    normal visible lookups. Re-send only if NO NEW user turn was accepted
+  //    (the count is unchanged from the pre-click baseline, so a resumed
+  //    conversation's earlier turns do not block the retry) and the composer
+  //    still holds the prompt.
   const userCount = findUserTurns(root).length;
+  const baselineUserCount = baseline && Number.isFinite(baseline.user_count)
+    ? baseline.user_count
+    : 0;
   const draftChars = editableText(findComposer(root)).length;
-  if (userCount > 0 || draftChars === 0) {
-    // A turn was accepted, or the composer is empty (submitted) — do NOT
+  if (userCount !== baselineUserCount || draftChars === 0) {
+    // A new turn was accepted, or the composer is empty (submitted) — do NOT
     // re-click (duplicate-submission risk).
     return null;
   }

@@ -2696,12 +2696,45 @@ test("yz-uv4: notice mounting on the first send click is recovered with one re-s
     appRoot.removeAttribute("aria-hidden"); // Radix clears hideOthers on close
   };
 
-  const result = await retrySendAfterProUsageNotice(doc, { timeoutMs: 250, intervalMs: 10 });
+  // Pre-click baseline: no user turns yet.
+  const baseline = sendAcceptanceBaseline(doc);
+  const result = await retrySendAfterProUsageNotice(doc, { timeoutMs: 250, intervalMs: 10 }, baseline);
   assert.deepEqual(result, { retried: true });
   assert.equal(clicks, 1, "exactly one re-send");
   assert.equal(gotIt.clicked, true);
   assert.equal(adjustEffort.clicked ?? false, false);
   assert.equal(sendAcceptanceBaseline(doc).user_count, 1, "exactly one user turn");
+});
+
+test("yz-uv4: a resumed conversation retries past its earlier turns", async () => {
+  // --resume: one earlier turn already exists. The recovery must re-send when
+  // the count is unchanged from the baseline (1 == 1), producing ONE new turn.
+  const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox", value: "ASTRA-OK" }, "ASTRA-OK");
+  const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
+  const gotIt = new FakeElement("button", {}, "Got it");
+  const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
+    "Pro consumes usage faster").append(gotIt);
+  const earlierTurn = new FakeElement("article", { "data-message-author-role": "user" }, "earlier");
+  const appRoot = new FakeElement("div", { "aria-hidden": "true" }, "").append(composer, send, earlierTurn);
+  const body = new FakeElement("body", {}).append(appRoot, dialog);
+  const doc = new FakeDocument(body);
+  const baseline = { user_count: 1 };
+  let clicks = 0;
+  send.onClick = () => {
+    clicks += 1;
+    composer.value = "";
+    composer.innerText = "";
+    composer.textContent = "";
+    appRoot.append(new FakeElement("article", { "data-message-author-role": "user" }, "ASTRA-OK"));
+  };
+  gotIt.onClick = () => {
+    dialog.setAttribute("data-state", "closed");
+    appRoot.removeAttribute("aria-hidden");
+  };
+  const result = await retrySendAfterProUsageNotice(doc, { timeoutMs: 250, intervalMs: 10 }, baseline);
+  assert.deepEqual(result, { retried: true }, "earlier turns must not block the retry");
+  assert.equal(clicks, 1, "exactly one re-send");
+  assert.equal(sendAcceptanceBaseline(doc).user_count, 2, "one earlier + one new turn");
 });
 
 test("yz-uv4: recovery refuses to re-send when a user turn already exists", async () => {
@@ -2720,7 +2753,8 @@ test("yz-uv4: recovery refuses to re-send when a user turn already exists", asyn
     dialog.setAttribute("data-state", "closed");
     appRoot.removeAttribute("aria-hidden");
   };
-  const result = await retrySendAfterProUsageNotice(doc, { timeoutMs: 250, intervalMs: 10 });
+  // Baseline 0: the turn that appeared is a NEW acceptance, so do not re-send.
+  const result = await retrySendAfterProUsageNotice(doc, { timeoutMs: 250, intervalMs: 10 }, { user_count: 0 });
   assert.equal(result, null, "no re-send once a turn exists (duplicate-submission guard)");
   assert.equal(send.clicked ?? false, false);
 });
