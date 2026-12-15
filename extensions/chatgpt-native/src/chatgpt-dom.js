@@ -1179,18 +1179,21 @@ function observedSurfaceToggleValues(root) {
 }
 
 // Implicit Chat-surface proof (no Chat/Work toggle) rests on the composer
-// label. "Chat with ChatGPT" is the pre-drift label. "Ask ChatGPT" also rides
-// a fresh page that shows the Composer mode toggle, so it proves Chat only on
-// a conversation page, which renders no toggle (live 2026-10-17; the Work
-// composer reads "Work with ChatGPT"). The receipt validators accept both.
+// label. "Chat with ChatGPT" is the pre-drift label. "Ask ChatGPT" proves
+// Chat on a conversation page and, since the GPT-6.3 Astra drift, on a fresh
+// page too: live 2026-12-15 a fresh chat renders NO Chat/Work toggle and its
+// composer reads "Ask ChatGPT" (run 20261215T110359Z_eb5134, yz-89b). The
+// fresh-page proof still goes only through this implicit path: no surface
+// evidence for MIN_IMPLICIT_SURFACE_ABSENCE_MS and 2 stable observations.
+// "Work with ChatGPT" still fails. If a toggle is present, the controls path
+// stays the only proof. The receipt validators accept both labels.
 const CHAT_SURFACE_COMPOSER_ARIA_LABELS = new Set(["Chat with ChatGPT"]);
 const CHAT_CONVERSATION_COMPOSER_ARIA_LABEL = "Ask ChatGPT";
 
 function isChatSurfaceComposerAria(root, composer) {
   const label = composer?.getAttribute?.("aria-label");
   return CHAT_SURFACE_COMPOSER_ARIA_LABELS.has(label)
-    || (label === CHAT_CONVERSATION_COMPOSER_ARIA_LABEL
-      && conversationIdFromPathname(root?.defaultView?.location?.pathname) !== null);
+    || label === CHAT_CONVERSATION_COMPOSER_ARIA_LABEL;
 }
 
 function implicitChatSurfaceProof(root, observedValues) {
@@ -1511,7 +1514,7 @@ async function revealFamily(root, r, options = {}) {
 // Pro selection on this account state is NOT solved; yz-3wi stays open.
 function isEnterpriseNoEffortControlState(r) {
   if (r?.shape !== "slider") return false;
-  if (!familyIsLatest(r?.family?.label) || r?.family?.checkedCount !== 1) return false;
+  if (!familyIsLatest(r?.family?.label, r?.family?.options) || r?.family?.checkedCount !== 1) return false;
   if (r?.effort?.disabled) return false;
   if (r?.effort?.control) return false;
   if ((r?.effort?.options ?? []).length > 0) return false;
@@ -1629,7 +1632,7 @@ async function selectLatestChatProModel(root, options = {}) {
   // Keep ChatGPT's automatic family. Moving effort to Pro is sufficient;
   // ChatGPT resolves that effort to a model which supports it.
   const targetOption = (family) => family.latestOption;
-  const familyIsTarget = (family) => family.checkedCount === 1 && familyIsLatest(family.label)
+  const familyIsTarget = (family) => family.checkedCount === 1 && familyIsLatest(family.label, family.options)
     && (!targetOption(family) || familyOptionName(family.label) === familyOptionName(textOf(targetOption(family))));
   const familyOk = familyIsTarget(r.family);
   if (!familyOk) {
@@ -2193,7 +2196,7 @@ async function reverifyModelSelectionAfterClose(root, modelButton, initialEffort
   const familySubmenu = await revealFamily(root, r, options);
   r = read(root, { familySurface: familySubmenu });
   const familyStatus = r.family.checkedCount === 1
-    && familyIsLatest(r.family.label)
+    && familyIsLatest(r.family.label, r.family.options)
     && familyOptionName(r.family.label) === establishedFamily
     ? "verified"
     : "unverified";
@@ -2454,7 +2457,7 @@ function pillHasModelFamilyToken(pillText) {
 function closedPillFamilyStatus(pillText, familyLabel, familyOptions, selectionSlug = null) {
   if (pillConfirmsFamilyLabel(pillText, familyLabel)) return "verified";
   if (!pillHasModelFamilyToken(pillText)) return "skipped";
-  const otherFamilies = (familyOptions ?? []).filter((option) => !familyIsLatest(option));
+  const otherFamilies = (familyOptions ?? []).filter((option) => !familyIsLatest(option, familyOptions));
   // Literal "Latest" only: a versioned target ("GPT-6") contradicts any other version.
   if (foldedModelText(familyLabel) !== "latest" || otherFamilies.length === 0) return "unverified";
   if (!pillNamesOtherListedFamily(pillText, familyOptions)) return "skipped";
@@ -2462,7 +2465,7 @@ function closedPillFamilyStatus(pillText, familyLabel, familyOptions, selectionS
 }
 
 function pillNamesOtherListedFamily(pillText, familyOptions) {
-  return (familyOptions ?? []).some((option) => !familyIsLatest(option)
+  return (familyOptions ?? []).some((option) => !familyIsLatest(option, familyOptions)
     && pillConfirmsFamilyLabel(pillText, familyOptionName(option)));
 }
 
@@ -2623,7 +2626,7 @@ function clickSliderTrackMax(slider) {
 // picker_effort_status ← isChatProEffortLabel(read.effort.label).
 function selectionFailure(base, modelButton, readValue, availableFamilies, warning, failureReason, options = {}) {
   const shape = readValue?.shape ?? null;
-  const pickerFamily = Boolean(shape) && familyIsLatest(readValue?.family?.label) ? "verified" : "unverified";
+  const pickerFamily = Boolean(shape) && familyIsLatest(readValue?.family?.label, readValue?.family?.options) ? "verified" : "unverified";
   const pickerEffort = Boolean(shape) && !readValue?.effort?.disabled && isChatProEffortLabel(readValue?.effort?.label) ? "verified" : "unverified";
   const pillText = modelControlLabel(modelButton);
   const closedPill = options.closedPill
@@ -4646,9 +4649,9 @@ export function modelSelectionDiagnostics(root = document) {
   return {
     requested_model: CHATGPT_LATEST_CHAT_PRO_MODEL,
     current_model_label: modelControlLabel(modelButton),
-    current_matches_requested: Boolean(familyIsLatest(state?.family_label) && effortIsChatProTier(state)),
+    current_matches_requested: Boolean(familyIsLatest(state?.family_label, state?.family_label_candidates) && effortIsChatProTier(state)),
     surface_groups: chatSurfaceDiagnostics(root),
-    family_status: familyIsLatest(state?.family_label) ? "verified" : "unverified",
+    family_status: familyIsLatest(state?.family_label, state?.family_label_candidates) ? "verified" : "unverified",
     effort_status: effortIsChatProTier(state) ? "verified" : "unverified",
     family_label: state?.family_label ?? null,
     picker_shape: state?.shape ?? null,

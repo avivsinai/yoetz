@@ -2881,6 +2881,82 @@ pickerTest("ChatGPT model selection reports Latest Pro when the family radio rea
   assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
 });
 
+// yz-89b live 2026-12-15 (run 20261215T110359Z_eb5134): after the GPT-6.3
+// Astra drift the fresh-chat family rows are "Default" (checked),
+// "GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6.1 Terra", "GPT-6 Luna Older
+// models". Exact "Latest"/"GPT-6" labels no longer exist, so the target is the
+// NEWEST versioned GPT row; "Default" and "Older models" are never selected.
+pickerTest("yz-89b: ChatGPT model selection picks the newest versioned family, never Default", async () => {
+  const fixture = makeLatestPickerFixture({
+    family: "Default",
+    effort: "Pro",
+    proLabel: "Pro",
+    families: ["Default", "GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6.1 Terra", "GPT-6 Luna"]
+  });
+
+  const result = await configureModelState(fixture.doc, {});
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.model_used, "Latest Pro");
+  assert.equal(result.family_label, "GPT-6.3 Astra");
+  assert.equal(fixture.familyClicks(), 1, "exactly one family click, on the newest row");
+  // Item 6: the codename pill "6.3 Astra Pro" must verify BOTH family and
+  // effort, and "6.3 Astra" must not be read as naming another listed family
+  // (the "6" token against "GPT-6 Luna").
+  assert.equal(result.closed_pill_text, "6.3 Astra Pro");
+  assert.equal(result.closed_pill_family_status, "verified");
+  assert.equal(result.closed_pill_effort_status, "verified");
+  assert.equal(verifyChatgptModelSelectionBeforeSend(fixture.doc, result).ok, true);
+});
+
+// Review item 3: a checked OLDEST row ("GPT-6 Luna") must not self-verify; the
+// driver clicks the newest (GPT-6.3 Astra) even though Luna is checked. Bare
+// "GPT-6" no longer has priority over a newer versioned row.
+pickerTest("yz-89b: checked oldest family still selects the newest versioned row", async () => {
+  const fixture = makeLatestPickerFixture({
+    family: "GPT-6 Luna",
+    effort: "Pro",
+    proLabel: "Pro",
+    families: ["Default", "GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6.1 Terra", "GPT-6 Luna"]
+  });
+
+  const result = await configureModelState(fixture.doc, {});
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.model_used, "Latest Pro");
+  assert.equal(result.family_label, "GPT-6.3 Astra");
+  assert.equal(fixture.familyClicks(), 1, "one click, moving Luna -> Astra");
+});
+
+pickerTest("yz-89b: bare GPT-6 does not outrank a newer versioned family", async () => {
+  const fixture = makeLatestPickerFixture({
+    family: "GPT-6",
+    effort: "Pro",
+    proLabel: "Pro",
+    families: ["GPT-6", "GPT-6.3 Astra"]
+  });
+
+  const result = await configureModelState(fixture.doc, {});
+
+  assert.equal(result.status, "selected", JSON.stringify(result));
+  assert.equal(result.family_label, "GPT-6.3 Astra");
+  assert.equal(fixture.familyClicks(), 1);
+});
+
+pickerTest("yz-89b: no versioned family row fails closed instead of clicking Default", async () => {
+  const fixture = makeLatestPickerFixture({
+    family: "Default",
+    effort: "Pro",
+    families: ["Default", "Older models"]
+  });
+
+  const result = await configureModelState(fixture.doc, {});
+
+  assert.equal(result.status, "unavailable", JSON.stringify(result));
+  assert.equal(result.failure_reason, "model_family_not_found");
+  assert.equal(fixture.familyClicks(), 0);
+});
+
 pickerTest("ChatGPT model selection prefers literal Latest over an earlier GPT-6 row", async () => {
   const fixture = makeLatestPickerFixture({
     family: "GPT-6",
@@ -4890,7 +4966,13 @@ function makeLatestPickerFixture({
     // Live probe 2026-09-05: the Latest pin shows a "6 Pro" pill (generation
     // number + effort, no family token — corroborates effort only).
     // Live 2026-10-08: the fresh-chat "GPT-6" family shows a bare "Pro" pill.
-    const label = currentFamily === "GPT-5.6 Sol" || currentFamily === "GPT-6" ? pillEffort
+    // 2026-12-15 Astra: a versioned family pill carries its codename
+    // ("6.3 Astra" before Pro, "6.3 Astra Pro" after); the automatic "Default"
+    // row and bare "GPT-6" show a bare "Pro" pill (no family token).
+    const codename = currentFamily.match(/^GPT-\d+(?:\.\d+)?\s+(.+)$/);
+    const label = codename
+      ? `${currentFamily.match(/^GPT-(\d+(?:\.\d+)?)/)[1]} ${codename[1]}${currentEffort === "Pro" ? " Pro" : ""}`
+      : currentFamily === "GPT-5.6 Sol" || currentFamily === "Default" || /^GPT-\d/.test(currentFamily) ? pillEffort
       : currentFamily === "Latest" ? `6\n${pillEffort}`
       : `5.5\n${pillEffort}`;
     const displayedLabel = pillLabelAfterSelection && currentEffort === "Pro"
@@ -4922,7 +5004,7 @@ function makeLatestPickerFixture({
         "aria-checked": String(label === currentFamily),
         "data-state": label === currentFamily ? "checked" : "unchecked",
         onClick: () => {
-          if (label === "Latest" || label === "GPT-5.6 Sol" || label === "GPT-5.5") {
+          if (label === "Latest" || label === "GPT-5.6 Sol" || label === "GPT-5.5" || /^GPT-\d/.test(label)) {
             currentFamily = label;
             if (currentFamily === "GPT-5.6 Sol") {
               currentEffort = currentEffort === "Pro Extended" || currentEffort === "Instant" ? "Medium" : currentEffort;
@@ -5671,8 +5753,13 @@ test("yz-c1l: Composer mode Work pressed with Chat attribute missing fails close
   assert.equal(result.failure_reason, "chat_surface_selection_mismatch");
 });
 
-// M3: "Ask ChatGPT" alone must not prove the Chat surface (no toggle).
-test("yz-c1l: Ask ChatGPT composer without a surface toggle fails closed", () => {
+// M3 (superseded): before 2026-12-15 "Ask ChatGPT" alone did not prove the
+// Chat surface. yz-89b: live 2026-12-15 a fresh chat renders NO Chat/Work
+// toggle and its composer reads "Ask ChatGPT" (run 20261215T110359Z_eb5134
+// failed closed with chat_surface_control_not_found). The implicit path now
+// proves Chat on fresh pages too, still only after the absence window and two
+// stable observations.
+test("yz-89b: Ask ChatGPT composer without a surface toggle proves implicit Chat on a fresh page", () => {
   const composer = new FakeElement("div", {
     contenteditable: "true",
     role: "textbox",
@@ -5681,11 +5768,55 @@ test("yz-c1l: Ask ChatGPT composer without a surface toggle fails closed", () =>
   });
   const body = new FakeElement("body", {}, "Ask ChatGPT").append(composer);
   const doc = new FakeDocument(body);
+  doc.defaultView.location.pathname = "/";
+
+  const result = verifyChatSurface(doc);
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.surface_proof_kind, "implicit_chat_composer_aria");
+  assert.equal(result.surface_evidence_seen, false);
+});
+
+test("yz-89b: Work with ChatGPT composer without a toggle still fails closed", () => {
+  const composer = new FakeElement("div", {
+    contenteditable: "true",
+    role: "textbox",
+    "aria-label": "Work with ChatGPT",
+    class: "ProseMirror"
+  });
+  const body = new FakeElement("body", {}, "Work with ChatGPT").append(composer);
+  const doc = new FakeDocument(body);
+  doc.defaultView.location.pathname = "/";
 
   const result = verifyChatSurface(doc);
 
   assert.equal(result.ok, false);
   assert.equal(result.failure_reason, "chat_surface_control_not_found");
+});
+
+test("yz-89b: fresh-page Ask composer waits out the implicit absence window", async () => {
+  const composer = new FakeElement("div", {
+    contenteditable: "true",
+    role: "textbox",
+    "aria-label": "Ask ChatGPT",
+    class: "ProseMirror"
+  });
+  const body = new FakeElement("body", {}, "Ask ChatGPT").append(composer);
+  const doc = new FakeDocument(body);
+  doc.defaultView.location.pathname = "/";
+
+  // Shorter than MIN_IMPLICIT_SURFACE_ABSENCE_MS: the absence window is not
+  // skipped even though the fresh-page composer label matches.
+  const early = await ensureChatSurface(doc, { timeoutMs: 40, intervalMs: 5 });
+  assert.equal(early.ok, false);
+  assert.equal(early.failure_reason, "chat_surface_control_not_found");
+
+  const settled = await ensureChatSurface(doc, { timeoutMs: 4000, intervalMs: 25 });
+  assert.equal(settled.ok, true, JSON.stringify(settled));
+  // The settled receipt carries the implicit proof kind (surface_proof_kind is
+  // a receipt field, not an ensureChatSurface field).
+  const receipt = verifyChatSurface(doc);
+  assert.equal(receipt.surface_proof_kind, "implicit_chat_composer_aria");
 });
 
 test("yz-c1l: Chat with ChatGPT composer still proves implicit Chat surface", () => {
