@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- ChatGPT native transport: the "Pro consumes usage faster" notice is a Radix modal portal that sets `aria-hidden` on the app root, so while it is open the visible lookups return no composer and no user turns. The post-click recovery now dismisses the notice first (polling up to 3 s for it to appear), then re-reads `user_count` and the draft with the normal visible lookups and re-sends at most once — fixing the live failure in run 20261215T132121Z_cd0676, where the notice mounted because of the click and the composer/user-count reads came back empty.
 
 ## [0.5.121] - 2026-12-15
 ### Fixed
