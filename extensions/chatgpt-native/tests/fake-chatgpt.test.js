@@ -21,7 +21,9 @@ import {
   sendAcceptanceBaseline,
   verifyChatgptModelSelectionBeforeSend,
   verifyChatSurface,
+  proUsageNoticeOpen,
   rateLimitedHandoff,
+  retrySendAfterProUsageNotice,
   uploadFile,
   waitForSendAccepted
 } from "../src/chatgpt-dom.js";
@@ -2629,6 +2631,99 @@ test("clickSend waits for a visible ChatGPT send control to become enabled", asy
 
   await clickSend(doc, { timeoutMs: 250, intervalMs: 10 });
   assert.equal(send.clicked, true);
+});
+
+// yz-uv4: the one-time "Pro consumes usage faster" notice mounts after the
+// picker sets Pro and would eat the send click. clickSend must dismiss it with
+// "Got it" (never "Adjust effort") before the irreversible click, and fail
+// closed if it stays open. Fails on main (no dismissal there).
+test("yz-uv4: clickSend dismisses the Pro usage notice with Got it before sending", async () => {
+  const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox" }, "Reply with exactly: ASTRA-OK");
+  const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
+  const adjustEffort = new FakeElement("button", {}, "Adjust effort");
+  const gotIt = new FakeElement("button", {}, "Got it");
+  const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
+    "Pro consumes usage faster\nPro thinks more to help with challenging tasks, so you may reach your usage limit sooner.")
+    .append(adjustEffort, gotIt);
+  const body = new FakeElement("body", {}).append(composer, send, dialog);
+  const doc = new FakeDocument(body);
+  // Got it dismisses the notice (Radix flips data-state on the next commit).
+  gotIt.onClick = () => { dialog.setAttribute("data-state", "closed"); };
+
+  await clickSend(doc, { timeoutMs: 250, intervalMs: 10 });
+
+  assert.equal(gotIt.clicked, true, "the notice must be dismissed with Got it");
+  assert.equal(adjustEffort.clicked ?? false, false, "Adjust effort must never be clicked");
+  assert.equal(send.clicked, true, "the send click lands after the notice is dismissed");
+});
+
+// yz-uv4 post-click recovery: the notice mounts on the FIRST send click (the
+// pre-click check saw no dialog). retrySendAfterProUsageNotice must dismiss it
+// and re-send exactly once, producing one user turn; status ok.
+test("yz-uv4: notice mounting on the first send click is recovered with one re-send", async () => {
+  // After a committed send click whose confirmation failed, the Pro usage
+  // notice is OPEN and no user turn was accepted, but the composer still holds
+  // the prompt. retrySendAfterProUsageNotice must dismiss it and re-send once,
+  // producing exactly one user turn.
+  const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox", value: "ASTRA-OK" }, "ASTRA-OK");
+  const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
+  const adjustEffort = new FakeElement("button", {}, "Adjust effort");
+  const gotIt = new FakeElement("button", {}, "Got it");
+  const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
+    "Pro consumes usage faster").append(adjustEffort, gotIt);
+  const body = new FakeElement("body", {}).append(composer, send, dialog);
+  const doc = new FakeDocument(body);
+  // Sanity: notice open, no user turn, composer holds the prompt.
+  assert.equal(proUsageNoticeOpen(doc), true);
+  assert.equal(sendAcceptanceBaseline(doc).user_count, 0);
+  let clicks = 0;
+  // The re-send (after Got it dismisses the notice) produces the user turn.
+  send.onClick = () => {
+    clicks += 1;
+    composer.value = "";
+    composer.innerText = "";
+    composer.textContent = "";
+    body.append(new FakeElement("article", { "data-message-author-role": "user" }, "ASTRA-OK"));
+  };
+  gotIt.onClick = () => { dialog.setAttribute("data-state", "closed"); };
+
+  const result = await retrySendAfterProUsageNotice(doc, { timeoutMs: 250, intervalMs: 10 });
+  assert.deepEqual(result, { retried: true });
+  assert.equal(clicks, 1, "exactly one re-send");
+  assert.equal(gotIt.clicked, true);
+  assert.equal(adjustEffort.clicked ?? false, false);
+  assert.equal(sendAcceptanceBaseline(doc).user_count, 1, "exactly one user turn");
+});
+
+test("yz-uv4: recovery refuses to re-send when a user turn already exists", async () => {
+  const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox" }, "");
+  const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
+  const gotIt = new FakeElement("button", {}, "Got it");
+  const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
+    "Pro consumes usage faster").append(gotIt);
+  const userTurn = new FakeElement("article", { "data-message-author-role": "user" }, "ASTRA-OK");
+  const body = new FakeElement("body", {}).append(composer, send, dialog, userTurn);
+  const doc = new FakeDocument(body);
+  const result = await retrySendAfterProUsageNotice(doc, { timeoutMs: 250, intervalMs: 10 });
+  assert.equal(result, null, "no re-send once a turn exists (duplicate-submission guard)");
+  assert.equal(send.clicked ?? false, false);
+});
+
+test("yz-uv4: clickSend fails closed when the Pro usage notice stays open", async () => {
+  const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox" }, "hi");
+  const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
+  const gotIt = new FakeElement("button", {}, "Got it");
+  const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
+    "Pro consumes usage faster").append(gotIt);
+  const body = new FakeElement("body", {}).append(composer, send, dialog);
+  const doc = new FakeDocument(body);
+  // Got it does NOT dismiss (defect): the notice stays open.
+
+  await assert.rejects(
+    () => clickSend(doc, { timeoutMs: 250, intervalMs: 10, minTimeoutMs: 0 }),
+    (error) => error.code === "pro_usage_notice_not_dismissed"
+  );
+  assert.equal(send.clicked ?? false, false, "the send click must not land behind the open modal");
 });
 
 test("clickSend runs the final guard before clicking the current send control", async () => {
@@ -7032,7 +7127,13 @@ function matchesSimpleSelector(element, selector) {
     return attr("role") === "menu";
   }
   if (selector.includes('[role="dialog"]')) {
-    return attr("role") === "dialog";
+    if (attr("role") !== "dialog") return false;
+    // Honor a data-state qualifier (yz-uv4 Pro usage notice, yz-83b rate limit):
+    // [role=dialog][data-state=open] matches only while the dialog is open.
+    if (selector.includes('[data-state="open"]')) {
+      return attr("data-state") === "open";
+    }
+    return true;
   }
   if (selector.includes('[role="slider"]')) {
     return attr("role") === "slider";

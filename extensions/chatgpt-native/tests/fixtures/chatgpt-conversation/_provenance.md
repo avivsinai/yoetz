@@ -34,3 +34,6 @@ Run: 20260914T072024Z_1846dc — ChatGPT Pro long think. The job failed at the
   Chat/Work toggle and the composer aria-label is "Ask ChatGPT", which
   `isChatSurfaceComposerAria` accepted only on conversation pages. The
   implicit proof must accept it on fresh pages too (yz-89b).
+
+## 2026-12-15-pro-usage-notice.html (yz-uv4)
+Source: live run 20261215T120915Z_2f28aa, gmail profile ext_937d13fd52980082ed530899, GPT-6.3 Astra, Pro effort. The one-time "Pro consumes usage faster" notice mounted as an open role=dialog right after the picker set Pro and ate the send click (prompt stayed in the composer, user_count=0, assistant_count=0). Evidence: /Users/aviv.s/workspace/yoetz-wt-scratch/pro-astra/inspect-2f28aa.json. Sanitized via capture-sanitizer conventions: UUIDs/ids replaced with placeholders (radix-desc-placeholder); dialog title, body, and the Adjust effort / Got it / Close dialog controls preserved. Used by the yz-uv4 fake-page tests (dismiss-then-send; fail-closed when it stays open).
