@@ -597,11 +597,10 @@ async function sendPrompt(job, prompt) {
     // the notice is open, no user turn was accepted, and the composer still
     // holds the prompt. Otherwise keep the typed failure (with notice state).
     if (typeof retrySendAfterProUsageNotice === "function") {
-      const retried = await retrySendAfterProUsageNotice(document, {
-        timeoutMs: Number(job.send_timeout_ms) || 120000,
-        requiredStableTicks: 2,
-        ...(expectedConversationId ? { expectedConversationId } : {})
-      });
+      // Pass the SAME clickOptions so verifyBeforeClick re-proves Pro and the
+      // Chat surface at the moment of the retry click (and re-captures the
+      // baseline), exactly as the first click did.
+      const retried = await retrySendAfterProUsageNotice(document, clickOptions);
       if (retried) {
         accepted = await waitForSendAccepted(document, baseline, {
           timeoutMs: Number(job.send_timeout_ms) || 120000
