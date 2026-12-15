@@ -10,8 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [0.5.121] - 2026-12-15
 ### Fixed
 - Preserve Gemini's built-in endpoint and API key environment variable when a provider config overrides only one of them.
-
-### Fixed
 - ChatGPT native transport: dismiss the one-time "Pro consumes usage faster" notice before send. The notice mounts as an open dialog right after the picker sets Pro and eats the send click, leaving the prompt in the composer with no turn. `clickSend` dismisses it with "Got it" (never "Adjust effort") after model configuration and before the irreversible click, and fails closed with a typed error if it stays open. Because the confirmation could not prove whether the notice mounted before or because of the click, a failed send confirmation now also retries the send at most once when the notice is open, no user turn was accepted, and the composer still holds the prompt; otherwise it keeps the typed failure and reports the notice state in its diagnostics (live run 20261215T120915Z_2f28aa).
 
 
