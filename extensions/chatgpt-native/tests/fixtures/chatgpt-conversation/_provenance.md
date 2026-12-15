@@ -21,3 +21,16 @@ Run: 20260914T072024Z_1846dc — ChatGPT Pro long think. The job failed at the
   only copy button on the page. The `stable_idle_unscoped_copy_button`
   recovery leg must NOT complete on this DOM because the copy control belongs
   to the user turn, not an assistant answer.
+
+## 2026-12-15: fresh chat, "Ask ChatGPT" composer, no Chat/Work toggle
+
+- `2026-12-15-fresh-chat-ask-composer.html` — captured via
+  `yoetz browser extension dump-conversation --run-id 20261215T110359Z_eb5134`
+  (fresh https://chatgpt.com/ chat, personal account, instance
+  ext_937d13fd52980082ed530899, extension 0.5.119.1), sanitized by the
+  extension dump; the local chat UUID is replaced with a placeholder.
+  Run 20261215T110359Z_eb5134 failed closed with
+  `chat_surface_control_not_found` after 31 polls: the fresh page renders no
+  Chat/Work toggle and the composer aria-label is "Ask ChatGPT", which
+  `isChatSurfaceComposerAria` accepted only on conversation pages. The
+  implicit proof must accept it on fresh pages too (yz-89b).
