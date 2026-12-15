@@ -146,7 +146,9 @@ const BASELINE_CANNOT_READ = new Map([
   ["2026-12-11-personal-latest-6-pro-deeper-power-row.html",
     "baseline predates the deeper Power row (2026-12-11): old reader finds no slider value text within 8 ancestor scopes"],
   ["2026-12-11-enterprise-latest-no-effort-control.html",
-    "baseline predates the Enterprise no-effort-control picker (2026-12-11): old reader finds no slider/tier-row shape on a Latest-checked picker with no effort control"]
+    "baseline predates the Enterprise no-effort-control picker (2026-12-11): old reader finds no slider/tier-row shape on a Latest-checked picker with no effort control"],
+  ["2026-12-15-personal-gpt63-astra-fresh-chat.html",
+    "baseline predates the GPT-6.3 Astra picker (2026-12-15): old reader finds no shape on a Default-checked family menu with versioned GPT rows"]
 ]);
 
 let mismatches = 0;

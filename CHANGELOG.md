@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- ChatGPT native transport: accept the 2026-12-15 GPT-6.3 Astra fresh-chat drift. "Ask ChatGPT" now proves the Chat surface on fresh pages through the existing implicit path (no toggle evidence, absence window, two stable polls; "Work with ChatGPT" still fails), and the model picker targets the newest versioned GPT family row (GPT-6.3 Astra) instead of only exact "Latest"/"GPT-6" — never "Default" or "Older models", and GPT-5.x-only menus still fail closed.
 
 ## [0.5.119] - 2026-12-14
 ### Fixed

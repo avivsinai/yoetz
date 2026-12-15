@@ -100,8 +100,9 @@ export function validateChatgptSurfaceProofReceipt(receipt) {
     if (observed.length !== 0) {
       problems.push(`surface_observed_values=${fmt(observed)}, expected []`);
     }
-    // "Ask ChatGPT" proves Chat only on a conversation page; chatgpt-dom.js
-    // enforces that before it reports the label.
+    // "Ask ChatGPT" proves Chat on conversation and fresh pages alike
+    // (2026-12-15 fresh-chat drift, yz-89b); chatgpt-dom.js only reports the
+    // label through the implicit path (no surface evidence, stable polls).
     if (receipt.surface_composer_aria !== "Chat with ChatGPT"
       && receipt.surface_composer_aria !== "Ask ChatGPT") {
       problems.push(`surface_composer_aria=${fmt(receipt.surface_composer_aria)}, expected "Chat with ChatGPT" or "Ask ChatGPT"`);

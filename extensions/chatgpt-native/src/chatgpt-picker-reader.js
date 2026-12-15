@@ -28,9 +28,14 @@ const CHATGPT_SOL_FAMILY_LABEL = "GPT-5.6 Sol";
 // account is "Latest" (GPT-5.6 Sol and GPT-5.5 mounted unchecked). "Latest" is
 // the selection target; Sol is recognized only to refuse it (never select Sol).
 // Live capture 2026-10-08: a fresh new-chat page labels the same first radio
-// "GPT-6" while existing conversation pages still read "Latest". Exact labels
-// only, so no other GPT-6 variant can match.
+// "GPT-6" while existing conversation pages still read "Latest".
+// Live capture 2026-12-15 (yz-89b, GPT-6.3 Astra): fresh-chat family rows are
+// "Default" (checked), "GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6.1 Terra",
+// "GPT-6 Luna". Exact labels would select the OLDEST row or fail closed, so
+// the target is now the newest GPT versioned row; "Default" and "Older
+// models" are never targets. "Latest" stays the exact conversation-page match.
 const CHATGPT_TARGET_FAMILY_LABELS = ["Latest", "GPT-6"];
+const GPT_FAMILY_ROW_PATTERN = /^GPT-(\d+(?:\.\d+)?)(\s+\S+)?$/;
 
 /**
  * @typedef {Object} PickerRead
@@ -80,7 +85,10 @@ function isFamilyOptionLabel(value) {
   // "Latest" is the GPT-6 Chat family radio (live probe 2026-09-05); without
   // this the reader drops it and reports checked_count=0 on a Latest-checked
   // picker. Sol/5.5 rows stay family options so they are never read as effort.
-  return /^gpt\b|^o3$|^latest$/i.test(normalizeText(value));
+  // "Default" is the checked automatic family row on the 2026-12-15 Astra
+  // fresh-chat picker: it must count as a family option (checked_count, the
+  // trigger label) even though newestGptFamilyLabel never selects it.
+  return /^gpt\b|^o3$|^latest$|^default$/i.test(normalizeText(value));
 }
 
 // The unified September 2026 picker labels its effort tier rows through
@@ -102,9 +110,34 @@ function familyIsSol(value) {
   return foldedModelText(value) === foldedModelText(CHATGPT_SOL_FAMILY_LABEL);
 }
 
-function familyIsLatest(value) {
+// Newest versioned GPT family row among candidate labels, or null. Rows must
+// match ^GPT-(\d+(\.\d+)?)( <codename>)?$ after whitespace folding; "Default",
+// "Older models" and every non-GPT row never parse, so they are never picked.
+// Only GPT-6-or-newer rows are family targets. Older GPT-5.x families (Sol,
+// 5.5, ...) are never selected even when they are the only versioned rows:
+// a Sol-only menu must keep failing closed, not fall back to the newest old
+// model. Returns the newest GPT-6+ row label, or null.
+function newestGptFamilyLabel(candidates) {
+  let best = null;
+  let bestVersion = null;
+  for (const candidate of candidates ?? []) {
+    const match = normalizeText(candidate).replace(/\s+/g, " ").trim().match(GPT_FAMILY_ROW_PATTERN);
+    if (!match) continue;
+    const version = Number(match[1]);
+    if (version < 6) continue;
+    if (bestVersion === null || version > bestVersion) {
+      best = candidate;
+      bestVersion = version;
+    }
+  }
+  return best;
+}
+
+function familyIsLatest(value, candidates = null) {
   const folded = foldedModelText(value);
-  return CHATGPT_TARGET_FAMILY_LABELS.some((label) => folded === foldedModelText(label));
+  if (CHATGPT_TARGET_FAMILY_LABELS.some((label) => folded === foldedModelText(label))) return true;
+  const newest = newestGptFamilyLabel(candidates ?? [value]);
+  return newest !== null && foldedModelText(newest) === folded;
 }
 
 function descendantDepth(node, ancestor) {
@@ -566,8 +599,10 @@ function readMenuPickerState(menu, structurallyTrusted = false) {
   const familyTrigger = Array.from(menu.querySelectorAll('[role="menuitem"]'))
     .find((item) => {
       const label = normalizeText(textOf(item));
+      // "Default" is the automatic family trigger label after the 2026-12-15
+      // Astra drift; without it the family submenu is never revealed.
       return item.getAttribute?.("aria-haspopup") === "menu"
-        && /^(?:gpt|o\d|latest)\b/i.test(label);
+        && /^(?:gpt|o\d|latest|default)\b/i.test(label);
     });
   return {
     shape: "menu",
@@ -636,7 +671,7 @@ function readSliderPickerState(root, structurallyTrustedSurface = null) {
       if (item.getAttribute?.("aria-haspopup") === "menu" && /\bModel\b/i.test(textOf(item))) {
         return structurallyTrusted || structurallyReadable(item, surface);
       }
-      return (evidence?.ambiguous || (Boolean(label) && /^(?:gpt|o\d|latest)\b/i.test(label)))
+      return (evidence?.ambiguous || (Boolean(label) && /^(?:gpt|o\d|latest|default)\b/i.test(label)))
         && (structurallyTrusted || structurallyReadable(item, surface));
     });
   const effortSlider = Array.from(surface.querySelectorAll('[role="slider"]'))
@@ -960,17 +995,33 @@ export function readPicker(root, { pill = null, leftoverTriggers = [], familySur
       : itemIsChecked;
     const familyOptions = familyRadios.map((item) => optionLabel(item)).filter(Boolean);
     const checkedFamily = familyRadios.find((item) => familyChecked(item)) ?? null;
+    // Exact "Latest" first (conversation pages), then the bare "GPT-6" label,
+    // then the newest versioned GPT row (2026-12-15 Astra drift). "Default"
+    // and "Older models" never parse as a family row, so they are not picked.
+    const newestGptLabel = newestGptFamilyLabel(familyOptions);
     const latestOption = familyRadios.find((item) => foldedModelText(optionLabel(item)) === "latest")
-      ?? familyRadios.find((item) => familyIsLatest(optionLabel(item)))
+      ?? familyRadios.find((item) => foldedModelText(optionLabel(item)) === "gpt-6")
+      ?? familyRadios.find((item) => newestGptLabel !== null
+        && normalizeText(optionLabel(item)).replace(/\s+/g, " ").trim()
+          === normalizeText(newestGptLabel).replace(/\s+/g, " ").trim())
       ?? null;
     // When family was read from a submenu (familySurface), the label comes
     // from the checked radio, not state.family_label (which is the trigger
     // text like "Model\nLatest").
-    const familyLabel = familyMenuProbe
+    let familyLabel = familyMenuProbe
       ? (checkedFamily ? optionLabel(checkedFamily) : null)
       : (state.family_label
         ? (state.family_label || null)
         : (checkedFamily ? optionLabel(checkedFamily) : null));
+    // 2026-12-15 Astra drift: the trigger label (e.g. "Model\nDefault") is not
+    // the checked family row. When the checked radio names a listed family row,
+    // report that canonical row label so familyIsLatest(label, options) and
+    // familyOptionName compare the real family, never the trigger chrome.
+    if (checkedFamily) {
+      const checkedLabel = optionLabel(checkedFamily);
+      const canonical = familyOptions.find((option) => foldedModelText(option) === foldedModelText(checkedLabel));
+      if (canonical) familyLabel = canonical;
+    }
 
     // Effort value.
     let effortLabel = null;
