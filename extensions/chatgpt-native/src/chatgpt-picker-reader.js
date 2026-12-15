@@ -736,7 +736,10 @@ function readPersonalPickerState(surface, structurallyTrusted = false) {
     surface,
     family_trigger: familyTrigger,
     family_label: familyLabel,
-    family_label_candidates: familyEvidence?.labels ?? (familyLabel ? [familyLabel] : []),
+    // Review nit: no single-label fallback. Feeding [familyLabel] here would
+    // let the oldest versioned label self-verify in modelSelectionDiagnostics;
+    // only real sibling evidence may populate the candidates.
+    family_label_candidates: familyEvidence?.labels ?? [],
     family_label_source: familyEvidence?.source ?? (familyLabel ? "labeled_row" : null),
     family_label_ambiguous: familyEvidence?.ambiguous ?? false,
     effort_row: effortRow,
