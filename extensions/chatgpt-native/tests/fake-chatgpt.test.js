@@ -95,6 +95,10 @@ class FakeElement {
     this.attrs[name] = String(value);
   }
 
+  removeAttribute(name) {
+    delete this.attrs[name];
+  }
+
   getAttribute(name) {
     return this.attrs[name] ?? null;
   }
@@ -2661,19 +2665,21 @@ test("yz-uv4: clickSend dismisses the Pro usage notice with Got it before sendin
 // pre-click check saw no dialog). retrySendAfterProUsageNotice must dismiss it
 // and re-send exactly once, producing one user turn; status ok.
 test("yz-uv4: notice mounting on the first send click is recovered with one re-send", async () => {
-  // After a committed send click whose confirmation failed, the Pro usage
-  // notice is OPEN and no user turn was accepted, but the composer still holds
-  // the prompt. retrySendAfterProUsageNotice must dismiss it and re-send once,
-  // producing exactly one user turn.
+  // The notice is a Radix modal portal under <body>: while open it sets
+  // aria-hidden="true" on the app root holding the composer and the turns, so
+  // isVisible() rejects them (findComposer null, findUserTurns []). The
+  // recovery must dismiss FIRST, then read. Models run cd0676.
   const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox", value: "ASTRA-OK" }, "ASTRA-OK");
   const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
   const adjustEffort = new FakeElement("button", {}, "Adjust effort");
   const gotIt = new FakeElement("button", {}, "Got it");
   const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
     "Pro consumes usage faster").append(adjustEffort, gotIt);
-  const body = new FakeElement("body", {}).append(composer, send, dialog);
+  // App root holds the composer and (later) the user turn; hidden while open.
+  const appRoot = new FakeElement("div", { "aria-hidden": "true" }, "").append(composer, send);
+  const body = new FakeElement("body", {}).append(appRoot, dialog);
   const doc = new FakeDocument(body);
-  // Sanity: notice open, no user turn, composer holds the prompt.
+  // Sanity: notice open; the composer/turns are invisible to the lookups.
   assert.equal(proUsageNoticeOpen(doc), true);
   assert.equal(sendAcceptanceBaseline(doc).user_count, 0);
   let clicks = 0;
@@ -2683,9 +2689,12 @@ test("yz-uv4: notice mounting on the first send click is recovered with one re-s
     composer.value = "";
     composer.innerText = "";
     composer.textContent = "";
-    body.append(new FakeElement("article", { "data-message-author-role": "user" }, "ASTRA-OK"));
+    appRoot.append(new FakeElement("article", { "data-message-author-role": "user" }, "ASTRA-OK"));
   };
-  gotIt.onClick = () => { dialog.setAttribute("data-state", "closed"); };
+  gotIt.onClick = () => {
+    dialog.setAttribute("data-state", "closed");
+    appRoot.removeAttribute("aria-hidden"); // Radix clears hideOthers on close
+  };
 
   const result = await retrySendAfterProUsageNotice(doc, { timeoutMs: 250, intervalMs: 10 });
   assert.deepEqual(result, { retried: true });
@@ -2696,14 +2705,21 @@ test("yz-uv4: notice mounting on the first send click is recovered with one re-s
 });
 
 test("yz-uv4: recovery refuses to re-send when a user turn already exists", async () => {
+  // A user turn EXISTS behind the modal (aria-hidden). After dismissing, the
+  // visible lookup finds it, so the guard must refuse to re-send.
   const composer = new FakeElement("div", { id: "prompt-textarea", role: "textbox" }, "");
   const send = new FakeElement("button", { "aria-label": "Send prompt" }, "");
   const gotIt = new FakeElement("button", {}, "Got it");
   const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" },
     "Pro consumes usage faster").append(gotIt);
   const userTurn = new FakeElement("article", { "data-message-author-role": "user" }, "ASTRA-OK");
-  const body = new FakeElement("body", {}).append(composer, send, dialog, userTurn);
+  const appRoot = new FakeElement("div", { "aria-hidden": "true" }, "").append(composer, send, userTurn);
+  const body = new FakeElement("body", {}).append(appRoot, dialog);
   const doc = new FakeDocument(body);
+  gotIt.onClick = () => {
+    dialog.setAttribute("data-state", "closed");
+    appRoot.removeAttribute("aria-hidden");
+  };
   const result = await retrySendAfterProUsageNotice(doc, { timeoutMs: 250, intervalMs: 10 });
   assert.equal(result, null, "no re-send once a turn exists (duplicate-submission guard)");
   assert.equal(send.clicked ?? false, false);

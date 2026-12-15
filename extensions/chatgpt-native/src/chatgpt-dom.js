@@ -2810,16 +2810,37 @@ function dispatchSyntheticEvent(element, type, constructorName, init = {}) {
 // composer still holds a non-empty draft (the prompt never submitted). In
 // every other case it returns null and the caller keeps its typed failure.
 export async function retrySendAfterProUsageNotice(root, options = {}) {
+  // The notice is a Radix modal portal: while it is open it sets
+  // aria-hidden="true" on the app root, so isVisible() rejects the composer
+  // and the user turns (findComposer returns null, findUserTurns returns []),
+  // even though they are present. Read NOTHING through the visible lookups
+  // until the notice is dismissed and aria-hidden is gone.
+  //
+  // Poll briefly for the notice to appear (it mounts because of the click),
+  // then go to recovery at once instead of waiting the full send timeout.
+  const appearDeadline = Date.now() + 3000;
+  while (!proUsageNoticeOpen(root) && Date.now() < appearDeadline) {
+    await sleep(100);
+  }
   if (!proUsageNoticeOpen(root)) return null;
-  const composer = findComposer(root);
-  const draftChars = editableText(composer).length;
+
+  // a) Dismiss with Got it and poll until the notice is closed (aria-hidden
+  //    removed). Fail closed if it stays open.
+  await dismissProUsageNoticeBeforeSend(root);
+
+  // b) Now that the modal is gone, read user_count and the draft with the
+  //    normal visible lookups. Re-send only if no user turn was accepted and
+  //    the composer still holds the prompt.
   const userCount = findUserTurns(root).length;
+  const draftChars = editableText(findComposer(root)).length;
   if (userCount > 0 || draftChars === 0) {
     // A turn was accepted, or the composer is empty (submitted) — do NOT
     // re-click (duplicate-submission risk).
     return null;
   }
-  await dismissProUsageNoticeBeforeSend(root);
+
+  // c) Re-send at most once, re-proving Pro and the Chat surface via
+  //    clickOptions.verifyBeforeClick.
   await clickSend(root, options);
   return { retried: true };
 }
