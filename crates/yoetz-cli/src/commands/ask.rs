@@ -270,6 +270,7 @@ pub(crate) async fn handle_ask(
                     video_input.as_ref(),
                     args.temperature,
                     max_output_tokens,
+                    None,
                 )
                 .await?;
                 if ctx.debug || env::var("YOETZ_GEMINI_DEBUG").ok().as_deref() == Some("1") {
@@ -284,7 +285,7 @@ pub(crate) async fn handle_ask(
                 let call = call_model(
                     &ctx.config,
                     &ctx.litellm,
-                    &ctx.gemini_litellm,
+                    &ctx.gemini_client,
                     ctx.timeout_duration,
                     &ctx.cursor_discovery,
                     &ctx.agy_discovery,
@@ -311,7 +312,7 @@ pub(crate) async fn handle_ask(
         let result = call_model(
             &ctx.config,
             &ctx.litellm,
-            &ctx.gemini_litellm,
+            &ctx.gemini_client,
             ctx.timeout_duration,
             &ctx.cursor_discovery,
             &ctx.agy_discovery,

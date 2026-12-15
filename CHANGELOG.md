@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- Report Gemini prompt and safety blocks as errors instead of successful empty answers.
 
 ## [0.5.119] - 2026-12-14
 ### Fixed

@@ -6835,6 +6835,70 @@ mod tests {
         assert!(text.contains("extension_instance_id=ext_personal extension_version=0.4.0.6"));
     }
 
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn gemini_text_completion_reports_prompt_block() {
+        use std::io::{Read, Write};
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            let request = String::from_utf8_lossy(&request);
+            assert!(
+                request.starts_with("POST /models/gemini-2.5-pro:generateContent "),
+                "Gemini provider prefix must not be sent as part of the model: {request}"
+            );
+            let body = r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+
+        let mut config = Config::default();
+        config.providers.insert(
+            "gemini".to_string(),
+            yoetz_core::config::ProviderConfig {
+                base_url: Some(format!("http://{address}")),
+                api_key_env: Some("YOETZ_TEST_GEMINI_KEY".to_string()),
+                kind: None,
+            },
+        );
+        env::set_var("YOETZ_TEST_GEMINI_KEY", "test-key");
+        let client = build_client(2).unwrap();
+        let litellm = build_litellm(&Config::default(), client.clone()).unwrap();
+        let error = match call_litellm(
+            &config,
+            &litellm,
+            &client,
+            Some("gemini"),
+            "gemini/gemini-2.5-pro",
+            "test prompt",
+            0.2,
+            None,
+            None,
+            &[],
+            None,
+        )
+        .await
+        {
+            Ok(_) => panic!("text-only Gemini must fail with promptFeedback.blockReason"),
+            Err(error) => error,
+        };
+        env::remove_var("YOETZ_TEST_GEMINI_KEY");
+        assert!(
+            error.to_string().contains("SAFETY"),
+            "text-only Gemini must fail with promptFeedback.blockReason: {error}"
+        );
+        worker.join().unwrap();
+    }
+
     fn test_app_context() -> AppContext {
         let config = Config::default();
         let client = build_client(1).expect("build reqwest client");
@@ -10502,7 +10566,7 @@ pub(crate) fn validate_model_or_suggest(
 async fn call_litellm(
     config: &Config,
     litellm: &LiteLLM,
-    gemini_litellm: &LiteLLM,
+    gemini_client: &reqwest::Client,
     provider: Option<&str>,
     model: &str,
     prompt: &str,
@@ -10513,11 +10577,33 @@ async fn call_litellm(
     video: Option<&MediaInput>,
 ) -> Result<CallResult> {
     let model_spec = build_model_spec(provider, model, None)?;
-    let litellm = if uses_gemini_transport(config, provider, &model_spec) {
-        gemini_litellm
-    } else {
-        litellm
-    };
+    if uses_gemini_transport(config, provider, &model_spec) {
+        let provider = model_spec
+            .split_once('/')
+            .map(|(prefix, _)| prefix)
+            .or(provider)
+            .or(config.defaults.provider.as_deref())
+            .ok_or_else(|| anyhow!("provider is required"))?;
+        let auth = providers::resolve_provider_auth(config, provider)?;
+        let result = providers::gemini::generate_content(
+            gemini_client,
+            &auth,
+            prompt,
+            model.strip_prefix(&format!("{provider}/")).unwrap_or(model),
+            &[],
+            None,
+            temperature,
+            max_output_tokens,
+            response_format,
+        )
+        .await?;
+        return Ok(CallResult {
+            content: result.content,
+            usage: result.usage,
+            response_id: None,
+            header_cost: None,
+        });
+    }
     let mut req = ChatRequest::new(model_spec).temperature(temperature);
     if let Some(max) = max_output_tokens {
         req = req.max_tokens(max as u32);
@@ -10554,7 +10640,7 @@ async fn call_litellm(
 async fn call_model(
     config: &Config,
     litellm: &LiteLLM,
-    gemini_litellm: &LiteLLM,
+    gemini_client: &reqwest::Client,
     cli_timeout: Duration,
     cursor_discovery: &std::sync::Arc<
         tokio::sync::OnceCell<providers::cursor::CursorDiscoveryOutcome>,
@@ -10645,7 +10731,7 @@ async fn call_model(
     call_litellm(
         config,
         litellm,
-        gemini_litellm,
+        gemini_client,
         provider,
         model,
         prompt,
