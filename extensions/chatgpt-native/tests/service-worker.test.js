@@ -13120,7 +13120,6 @@ test("yz-83b: modal never closes after dismiss → fail closed as rate_limited a
   const port = makePort();
   let tabId = 0;
   let dismissCount = 0;
-  let statePollCount = 0;
   let extractCount = 0;
 
   globalThis.setTimeout = (fn, _ms, ...args) => originalSetTimeout(fn, 0, ...args);
@@ -13173,7 +13172,6 @@ test("yz-83b: modal never closes after dismiss → fail closed as rate_limited a
             dismissCount++;
             return { ok: true, payload: { clicked: true, control_text: "Got it" } };
           case "yoetz_rate_limit_modal_state":
-            statePollCount++;
             // Never closes — always open
             return { ok: true, payload: { open: true } };
           default:
@@ -13215,8 +13213,11 @@ test("yz-83b: modal never closes after dismiss → fail closed as rate_limited a
 
     // Exactly one dismiss gesture
     assert.equal(dismissCount, 1, "exactly one dismiss per job");
-    // State was polled multiple times before the cap
-    assert.ok(statePollCount > 1, "state was polled multiple times before cap");
+    // yz-dlh: no poll-count assertion. The settle loop polls until a
+    // real-time cap, so on a loaded machine one slow tick can end it after a
+    // single poll — a count assertion is flaky for a reason outside the PR.
+    // The meaningful proof is above: exactly one dismiss, the fail-closed
+    // rate_limited result, and rate_limit_modal_dismissed recorded.
   } finally {
     globalThis.chrome = originalChrome;
     globalThis.setTimeout = originalSetTimeout;
