@@ -3109,13 +3109,23 @@ mod tests {
         } else {
             "#!/bin/sh\nexit 1\n"
         };
+        // yz-qkd: build the executable via a child `install` on unix so this
+        // process never holds a write descriptor on it (a forking test thread
+        // would inherit it, and Linux refuses to exec a file open for writing).
+        #[cfg(windows)]
         fs::write(&script, contents).unwrap();
         #[cfg(not(windows))]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&script).unwrap().permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(&script, permissions).unwrap();
+            let data = script.with_extension("script-body");
+            fs::write(&data, contents).unwrap();
+            let status = std::process::Command::new("install")
+                .arg("-m")
+                .arg("755")
+                .arg(&data)
+                .arg(&script)
+                .status()
+                .unwrap();
+            assert!(status.success(), "install -m 755 failed");
         }
 
         assert!(command_is_available(script.to_str().unwrap()));

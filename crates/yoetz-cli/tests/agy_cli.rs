@@ -3,13 +3,26 @@
 use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 fn yoetz() -> Command {
     #[allow(deprecated)]
     Command::cargo_bin("yoetz").unwrap()
+}
+
+/// yz-qkd: build an executable via a child `install` so this process never
+/// holds a write descriptor on it (a forking test thread would inherit it, and
+/// Linux refuses to exec a file open for writing — 'Text file busy').
+fn install_executable(data: &Path, script: &Path) {
+    let status = std::process::Command::new("install")
+        .arg("-m")
+        .arg("700")
+        .arg(data)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(status.success(), "install -m 700 failed");
 }
 
 struct AgyFixture {
@@ -79,8 +92,9 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","stat
 
     fn write_agy(&self, completion: &str) {
         let agy = self.bin_dir.join("agy");
+        let agy_body = self.bin_dir.join("agy-body");
         fs::write(
-            &agy,
+            &agy_body,
             format!(
                 r#"#!/bin/sh
 if [ "$1" = "models" ]; then
@@ -94,15 +108,14 @@ printf '%s\n' "$@" > "$AGY_ARGS_PATH"
             ),
         )
         .unwrap();
-        let mut permissions = fs::metadata(&agy).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(agy, permissions).unwrap();
+        install_executable(&agy_body, &agy);
     }
 
     fn fail_before_reading_stdin(&self) {
         let agy = self.bin_dir.join("agy");
+        let agy_body = self.bin_dir.join("agy-body");
         fs::write(
-            &agy,
+            &agy_body,
             r#"#!/bin/sh
 if [ "$1" = "models" ]; then
   printf 'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n'
@@ -112,9 +125,7 @@ exit 1
 "#,
         )
         .unwrap();
-        let mut permissions = fs::metadata(&agy).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(agy, permissions).unwrap();
+        install_executable(&agy_body, &agy);
     }
 
     fn large_prompt(&self) -> PathBuf {
@@ -153,12 +164,14 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","stat
     fn extra_result(&self) {
         self.multipart_results();
         let agy = self.bin_dir.join("agy");
+        let agy_body = self.bin_dir.join("agy-body");
         let mut text = fs::read_to_string(&agy).unwrap();
         text.push_str(
             r#"printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-session","status":"SUCCESS","response":"must not pass","num_turns":3,"usage":{}}}'
 "#,
         );
-        fs::write(agy, text).unwrap();
+        fs::write(&agy_body, text).unwrap();
+        install_executable(&agy_body, &agy);
     }
 
     fn denied_empty_result(&self) {
