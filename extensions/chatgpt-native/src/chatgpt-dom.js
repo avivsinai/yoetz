@@ -979,6 +979,26 @@ export async function configureModelState(root, job = {}) {
   };
 }
 
+function openDialogTitle(dialog) {
+  const heading = dialog?.querySelector?.("h2");
+  return normalizeText(heading?.innerText ?? heading?.textContent ?? "");
+}
+
+function openDialogs(root) {
+  return Array.from(root?.querySelectorAll?.('[role="dialog"][data-state="open"]') ?? []);
+}
+
+// Live 2026-12-16 (run 20261216T111235Z_af3d6f): this one-time notice opens on
+// a fresh chat and hides the composer (aria-hidden) until it is closed. Only
+// this exact title is closed; any other dialog is left alone.
+function closeChatWorkMergeNotice(root) {
+  const dialog = openDialogs(root)
+    .find((node) => openDialogTitle(node) === "Chat and Work, all in one place");
+  const close = Array.from(dialog?.querySelectorAll?.("button") ?? [])
+    .find((node) => normalizeText(node.innerText ?? node.textContent ?? "") === "Close dialog");
+  close?.click?.();
+}
+
 export async function ensureChatSurface(root, options = {}) {
   const timing = surfaceTiming(options);
   const startedAt = Date.now();
@@ -992,6 +1012,7 @@ export async function ensureChatSurface(root, options = {}) {
   let surfaceEvidenceSeen = options.surfaceEvidenceSeen === true;
   while (Date.now() - startedAt < timing.timeoutMs) {
     attempts += 1;
+    closeChatWorkMergeNotice(root);
     const controls = findChatSurfaceControls(root);
     observedValues = observedSurfaceToggleValues(root);
     const visibleSurfaceToggleCount = visibleSurfaceToggleNodes(root).length;
@@ -1056,12 +1077,15 @@ export async function ensureChatSurface(root, options = {}) {
     if (remainingMs <= 0) break;
     await sleep(Math.min(timing.intervalMs, remainingMs));
   }
+  const blockingTitle = openDialogs(root).map(openDialogTitle).find(Boolean)?.slice(0, 80);
   return {
     ok: false,
     failure_reason: clicks > 0 ? "chat_surface_selection_mismatch" : "chat_surface_control_not_found",
-    warning: clicks > 0
-      ? "ChatGPT Chat surface could not be verified after selection"
-      : 'ChatGPT Chat surface toggle not found or could not be read',
+    warning: blockingTitle
+      ? `A ChatGPT dialog blocks the page: "${blockingTitle}". Close it in Chrome, then run again`
+      : clicks > 0
+        ? "ChatGPT Chat surface could not be verified after selection"
+        : 'ChatGPT Chat surface toggle not found or could not be read',
     elapsed_ms: Math.max(0, Date.now() - startedAt),
     attempts,
     timeout_ms: timing.timeoutMs,

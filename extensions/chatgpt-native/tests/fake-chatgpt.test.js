@@ -5964,6 +5964,45 @@ test("yz-89b: fresh-page Ask composer waits out the implicit absence window", as
   assert.equal(receipt.surface_proof_kind, "implicit_chat_composer_aria");
 });
 
+// Live 2026-12-16 (run 20261216T111235Z_af3d6f): the open notice hides the
+// composer, so the run failed with "toggle not found".
+function chatPageBehindDialog(title) {
+  const composer = new FakeElement("div", {
+    contenteditable: "true",
+    role: "textbox",
+    "aria-label": "Ask ChatGPT",
+    class: "ProseMirror"
+  });
+  const app = new FakeElement("div", { "aria-hidden": "true" }).append(composer);
+  const start = new FakeElement("button", {}, "Start chatting");
+  const close = new FakeElement("button", {}, "Close dialog");
+  const dialog = new FakeElement("div", { role: "dialog", "data-state": "open" })
+    .append(new FakeElement("h2", {}, title), start, close);
+  close.onClick = () => {
+    dialog.setAttribute("data-state", "closed");
+    app.removeAttribute("aria-hidden");
+  };
+  return { doc: new FakeDocument(new FakeElement("body", {}).append(app, dialog)), close };
+}
+
+test("closes the one-time Chat and Work notice and proves the Chat surface", async () => {
+  const { doc } = chatPageBehindDialog("Chat and Work, all in one place");
+
+  const result = await ensureChatSurface(doc, { timeoutMs: 2500, intervalMs: 25 });
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+});
+
+test("names an unknown dialog that blocks the page and leaves it open", async () => {
+  const { doc, close } = chatPageBehindDialog("Something new");
+
+  const result = await ensureChatSurface(doc, { timeoutMs: 40, intervalMs: 5 });
+
+  assert.equal(result.ok, false);
+  assert.match(result.warning, /blocks the page: "Something new"/);
+  assert.equal(close.clicked ?? false, false);
+});
+
 test("yz-c1l: Chat with ChatGPT composer still proves implicit Chat surface", () => {
   const composer = new FakeElement("div", {
     contenteditable: "true",
@@ -6976,6 +7015,7 @@ function matchesSimpleSelector(element, selector) {
   if (selector === "div") return tag === "div";
   if (selector === "span") return tag === "span";
   if (selector === "header") return tag === "header";
+  if (selector === "h2") return tag === "h2";
   if (selector === "nav") return tag === "nav";
   if (selector === "article") return tag === "article";
   if (selector === "pre") return tag === "pre";

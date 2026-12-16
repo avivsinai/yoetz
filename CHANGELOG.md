@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- ChatGPT runs no longer stop on the one-time "Chat and Work, all in one place" notice: yoetz closes it. When another dialog blocks the page, the error names it instead of saying "Chat surface toggle not found".
 
 ## [0.5.124] - 2026-12-16
 ### Fixed
