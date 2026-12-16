@@ -5073,7 +5073,8 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
   const generationDetail = stillGenerating
     ? `${adapter.displayName} was still generating at the deadline (stop control or streaming marker present); the answer will render in the preserved tab. Resume with --var conversation=${job.conversation_id ?? "<id>"} or rerun with --var wait_timeout_ms=`
     : `${adapter.displayName} response did not reach stable completion before timeout`;
-  const timeoutSummary = `${generationDetail} (baseline_assistant_count=${job.response_baseline?.assistant_count ?? 0}, best_method=${best.method}, best_text_chars=${best.text?.length ?? 0}, best_assistant_count=${best.assistant_count ?? 0}, best_turn_index=${best.turn_index ?? -1}, best_copy_button_count=${best.copy_button_count ?? 0}, best_is_generating=${Boolean(best.is_generating)}, last_method=${last.method}, last_text_chars=${last.text?.length ?? 0}, last_assistant_count=${last.assistant_count ?? 0}, last_turn_index=${last.turn_index ?? -1}, last_copy_button_count=${last.copy_button_count ?? 0}, last_is_generating=${Boolean(last.is_generating)}, last_diagnostics=${diagnosticSummary(last.diagnostics)}). The owned ${adapter.displayName} tab is left open; if it finishes later, recover with: ${inspectCommand}`;
+  const lastBackendHold = backendHoldSummary(last);
+  const timeoutSummary = `${generationDetail} (baseline_assistant_count=${job.response_baseline?.assistant_count ?? 0}, best_method=${best.method}, best_text_chars=${best.text?.length ?? 0}, best_assistant_count=${best.assistant_count ?? 0}, best_turn_index=${best.turn_index ?? -1}, best_copy_button_count=${best.copy_button_count ?? 0}, best_is_generating=${Boolean(best.is_generating)}, last_method=${last.method}, last_text_chars=${last.text?.length ?? 0}, last_assistant_count=${last.assistant_count ?? 0}, last_turn_index=${last.turn_index ?? -1}, last_copy_button_count=${last.copy_button_count ?? 0}, last_is_generating=${Boolean(last.is_generating)}, last_diagnostics=${diagnosticSummary(last.diagnostics)}${lastBackendHold ? `, ${lastBackendHold}` : ""}). The owned ${adapter.displayName} tab is left open; if it finishes later, recover with: ${inspectCommand}`;
   await failJob(job, "response_timeout", timeoutSummary, {
     phase: "wait_response",
     side_effect_started: true,
@@ -5116,10 +5117,12 @@ function assistantTurnsSinceSend(job, extraction) {
 // Single source of truth for "is this progress an interim Pro turn, not the answer?".
 // A second-or-later assistant turn appearing while generation is still active proves the earlier
 // turn(s) were interim status posts ("I'll review...", "I've narrowed..."), not the final answer.
+// `generating` also covers a pending backend check; `pageGenerating` is the page alone.
 function interimTurnState(job, extraction) {
+  const pageGenerating = Boolean(extraction?.is_generating);
   const generating = Boolean(extraction?.is_generating || extraction?.backend_api_pending);
   const turnsSinceSend = assistantTurnsSinceSend(job, extraction);
-  return { generating, turnsSinceSend, interimAssistantTurn: generating && turnsSinceSend > 1 };
+  return { generating, pageGenerating, turnsSinceSend, interimAssistantTurn: generating && turnsSinceSend > 1 };
 }
 
 function postResponseProgress(job, extraction) {
@@ -5130,11 +5133,12 @@ function postResponseProgress(job, extraction) {
   const previous = String(job.last_response_progress_text ?? "");
   const delta = text.startsWith(previous) ? text.slice(previous.length) : text;
   job.last_response_progress_text = text;
-  const { generating, turnsSinceSend, interimAssistantTurn } = interimTurnState(job, extraction);
+  const { generating, pageGenerating, turnsSinceSend, interimAssistantTurn } = interimTurnState(job, extraction);
+  const unfinishedStatus = pageGenerating ? "still generating" : "backend not final";
   postNative(progress(job, "response_observed", {
     message: interimAssistantTurn
-      ? `interim assistant turn observed (${text.length} chars, turn ${turnsSinceSend} since send, still generating — not the final response)`
-      : `response observed (${text.length} chars${generating ? ", still generating" : ""})`,
+      ? `interim assistant turn observed (${text.length} chars, turn ${turnsSinceSend} since send, ${unfinishedStatus} — not the final response)`
+      : `response observed (${text.length} chars${generating ? `, ${unfinishedStatus}` : ""})`,
     response_in_progress: generating,
     interim_assistant_turn: interimAssistantTurn,
     assistant_turns_since_send: turnsSinceSend,
@@ -5157,25 +5161,45 @@ function postWaitingResponseProgress(job, extraction, detail = {}) {
   const timeoutMs = Number(detail.timeout_ms ?? responseWaitTimeoutMs(job));
   const finalityStatus = detail.awaiting_final_affordance ? ", waiting for final assistant controls" : "";
   const scopedCopyStatus = extraction?.has_copy_button ? ", scoped_copy_button=true" : ", scoped_copy_button=false";
-  const { generating, turnsSinceSend, interimAssistantTurn } = interimTurnState(job, extraction);
+  const { generating, pageGenerating, turnsSinceSend, interimAssistantTurn } = interimTurnState(job, extraction);
   const interimStatus = interimAssistantTurn ? `, interim assistant turn ${turnsSinceSend} (response not final)` : "";
+  const backendHold = backendHoldSummary(extraction);
   const stallStatus = detail.tab_stall ? `; ${detail.tab_stall}` : "";
   postNative(progress(job, "waiting_response", {
     ...detail,
     inspect_command: detail.inspect_command ?? inspectCommandForJob(job),
-    message: `waiting for ${adapter.displayName} response (${formatDurationForMessage(elapsedMs)} elapsed of ${formatDurationForMessage(timeoutMs)} timeout; method=${extraction?.method ?? "none"}, assistant_count=${extraction?.assistant_count ?? 0}, copy_buttons=${extraction?.copy_button_count ?? 0}${scopedCopyStatus}${generating ? ", generating" : ""}${interimStatus}${finalityStatus}${stallStatus})`,
+    message: `waiting for ${adapter.displayName} response (${formatDurationForMessage(elapsedMs)} elapsed of ${formatDurationForMessage(timeoutMs)} timeout; method=${extraction?.method ?? "none"}, assistant_count=${extraction?.assistant_count ?? 0}, copy_buttons=${extraction?.copy_button_count ?? 0}${scopedCopyStatus}${pageGenerating ? ", generating" : ""}${interimStatus}${finalityStatus}${backendHold ? `, ${backendHold}` : ""}${stallStatus})`,
     extraction_method: extraction?.method ?? "none",
     response_in_progress: generating,
     interim_assistant_turn: interimAssistantTurn,
     assistant_turns_since_send: turnsSinceSend,
     is_generating: generating,
     backend_api_pending: Boolean(extraction?.backend_api_pending),
+    backend_api_detail: extraction?.backend_api_detail ?? null,
+    backend_api_last_read_at_ms: extraction?.backend_api_last_read_at_ms ?? null,
+    backend_api_read_skipped: extraction?.backend_api_read_skipped ?? null,
     assistant_count: extraction?.assistant_count ?? 0,
     turn_index: extraction?.turn_index ?? -1,
     copy_button_count: extraction?.copy_button_count ?? 0,
     has_copy_button: Boolean(extraction?.has_copy_button),
     response_length: extraction?.text?.length ?? 0
   }));
+}
+
+// Why the conversation API check still holds a run: its last verdict, the age of
+// that read, and why a due read did not happen. Never conversation text.
+function backendHoldSummary(extraction) {
+  if (!extraction?.backend_api_pending) {
+    return "";
+  }
+  const lastReadAt = Number(extraction.backend_api_last_read_at_ms ?? 0);
+  const age = lastReadAt > 0
+    ? `, last read ${formatDurationForMessage(Date.now() - lastReadAt)} ago`
+    : "";
+  const skipped = extraction.backend_api_read_skipped
+    ? `, next read delayed: ${extraction.backend_api_read_skipped}`
+    : "";
+  return `backend not final: ${extraction.backend_api_detail ?? "no reason recorded"}${age}${skipped}`;
 }
 
 function responseWaitTimeoutMs(job) {
@@ -5428,7 +5452,7 @@ const backendApiLiveOperations = new Set();
 // not overlap another job because the lease stays held until release. A
 // crashed lease self-clears after BACKEND_API_READ_LEASE_TTL_MS.
 //
-// Returns { ok: true, lease } or { ok: false } when the caller must skip
+// Returns { ok: true, lease } or { ok: false, reason } when the caller must skip
 // WITHOUT charging the gate (throttled, in-flight, or spacing not elapsed).
 // The spacing (next_ready_at_ms) is set on acquisition so two near-simul-
 // taneous acquires cannot both pass.
@@ -5436,23 +5460,23 @@ async function acquireBackendApiReadLease(recipe, nowMs = Date.now()) {
   return withBackendApiGateMutex(async () => {
     const state = await readBackendApiGateState(recipe);
     if (state.throttle_until_ms > nowMs) {
-      return { ok: false };
+      return { ok: false, reason: "website throttle cooldown" };
     }
     // A live lease (not yet expired) blocks overlap; an expired lease is a
     // crashed prior read and is reclaimed.
     if (state.in_flight_until_ms > nowMs) {
-      return { ok: false };
+      return { ok: false, reason: "another read in flight" };
     }
     // In-memory guard: another operation in THIS service-worker instance is
     // still in flight for this profile. The persisted in_flight_until_ms is
     // the crash-recovery backstop; this Set is the live guarantee.
     if (backendApiLiveOperations.has(recipe)) {
-      return { ok: false };
+      return { ok: false, reason: "another read in flight" };
     }
     const generation = Number(state.generation ?? 0) + 1;
     const earliestReady = Math.max(state.next_ready_at_ms, state.throttle_until_ms);
     if (earliestReady > nowMs) {
-      return { ok: false };
+      return { ok: false, reason: "read spacing" };
     }
     const nextState = {
       ...state,
@@ -5641,7 +5665,7 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
   if ((earlyConfirmationEligible && !confirmationDue)
       || (!earlyConfirmationEligible && !ordinaryReadDue)) {
     return job.backend_api_pending
-      ? backendApiPendingExtraction(domExtraction, null)
+      ? backendApiPendingExtraction(job, domExtraction)
       : null;
   }
   // Profile-scoped shared gate (yz-5bd): acquire an in-flight read lease that
@@ -5654,8 +5678,9 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
   // deadline ends the wait honestly.
   const acquired = await acquireBackendApiReadLease(adapterRecipeKey(job), now);
   if (!acquired.ok) {
+    job.backend_api_read_skipped = acquired.reason;
     return job.backend_api_pending
-      ? backendApiPendingExtraction(domExtraction, null)
+      ? backendApiPendingExtraction(job, domExtraction)
       : null;
   }
   // Mark the early confirmation as used at fetch time so a subsequent node
@@ -5674,6 +5699,7 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
       };
     }
     job.backend_api_last_fetch_at = now;
+    job.backend_api_read_skipped = null;
     job.updated_at = now;
     await persistJob(job);
     // Bound the ENTIRE auth+conversation operation with ONE absolute deadline.
@@ -5699,20 +5725,19 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
     if (!fresh) {
       job.backend_api_confirmation = null;
       job.backend_api_pending = true;
+      job.backend_api_detail = normalized.backend_api_detail ?? null;
       job.updated_at = Date.now();
       await persistJob(job);
-      return backendApiPendingExtraction(domExtraction, normalized);
+      return backendApiPendingExtraction(job, domExtraction);
     }
     const nodeId = String(normalized.node_id ?? "").trim();
     if (!nodeId) {
       job.backend_api_confirmation = null;
       job.backend_api_pending = true;
+      job.backend_api_detail = "fresh backend answer omitted node_id required for confirmation";
       job.updated_at = Date.now();
       await persistJob(job);
-      return backendApiPendingExtraction(domExtraction, {
-        ...normalized,
-        backend_api_detail: "fresh backend answer omitted node_id required for confirmation"
-      });
+      return backendApiPendingExtraction(job, domExtraction);
     }
     if (!confirmation || String(confirmation.node_id ?? "") !== nodeId) {
       // A fresh node that differs from the one we already saw (or the first
@@ -5728,14 +5753,12 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
         early_confirmation_used: earlyConfirmationAlreadyUsed
       };
       job.backend_api_pending = true;
+      job.backend_api_detail = earlyConfirmationAlreadyUsed
+        ? `backend answer node ${nodeId} changed after the early confirmation; returning to ordinary cadence without DOM finality`
+        : `awaiting confirmation of backend answer node ${nodeId}`;
       job.updated_at = Date.now();
       await persistJob(job);
-      return backendApiPendingExtraction(domExtraction, {
-        ...normalized,
-        backend_api_detail: earlyConfirmationAlreadyUsed
-          ? `backend answer node ${nodeId} changed after the early confirmation; returning to ordinary cadence without DOM finality`
-          : `awaiting confirmation of backend answer node ${nodeId}`
-      });
+      return backendApiPendingExtraction(job, domExtraction);
     }
     job.backend_api_confirmation = null;
     job.backend_api_pending = false;
@@ -5762,6 +5785,7 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
       );
       job.backend_api_confirmation = null;
       job.backend_api_pending = true;
+      job.backend_api_detail = "backend read throttled (429)";
       job.updated_at = Date.now();
       await persistJob(job);
       postNative(progress(job, "backend_api_throttled", {
@@ -5771,14 +5795,7 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
         cooldown_ms: Math.max(0, Math.round(waitMs)),
         message: `ChatGPT website throttled backend reads (429); pausing website reads for this Chrome profile for ${formatDurationForMessage(Math.max(0, Math.round(waitMs)))}`
       }));
-      return backendApiPendingExtraction(domExtraction, {
-        method: "backend_api",
-        text: "",
-        is_generating: true,
-        node_fresh: false,
-        conversation_id: conversationId,
-        backend_api_detail: error?.message ?? "backend_api_throttled"
-      });
+      return backendApiPendingExtraction(job, domExtraction);
     }
     if (job.backend_api_pending) {
       // Do not silently downgrade to DOM finality after the backend has already
@@ -5790,10 +5807,12 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
         Number(job.backend_api_consecutive_failures ?? 0) || 0
       ) + 1;
       job.backend_api_confirmation = null;
+      // The code only: an error message can quote the response body.
+      job.backend_api_detail = `backend read failed (${error?.code ?? "unknown error"}, ${job.backend_api_consecutive_failures} in a row)`;
       job.updated_at = Date.now();
       if (job.backend_api_consecutive_failures < MAX_BACKEND_API_CONSECUTIVE_FAILURES) {
         await persistJob(job);
-        return backendApiPendingExtraction(domExtraction, null);
+        return backendApiPendingExtraction(job, domExtraction);
       }
       job.backend_api_disabled = true;
       job.backend_api_disabled_reason = error?.code ?? String(error?.message ?? error);
@@ -5821,11 +5840,13 @@ function adapterRecipeKey(job) {
   return String(job?.recipe ?? "chatgpt").trim() || "chatgpt";
 }
 
-function backendApiPendingExtraction(domExtraction, backendExtraction) {
+function backendApiPendingExtraction(job, domExtraction) {
   return {
     ...domExtraction,
     backend_api_pending: true,
-    backend_api_detail: backendExtraction?.backend_api_detail ?? null
+    backend_api_detail: job.backend_api_detail ?? null,
+    backend_api_last_read_at_ms: job.backend_api_last_fetch_at ?? null,
+    backend_api_read_skipped: job.backend_api_read_skipped ?? null
   };
 }
 

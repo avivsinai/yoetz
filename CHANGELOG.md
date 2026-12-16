@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- ChatGPT runs: when the page looks finished but the conversation API check still holds the answer, the progress line and the timeout error say why (`backend not final: <reason>, last read <n>s ago`) instead of "generating". `model_slug` is now filled when the conversation API supplies the answer.
 
 ## [0.5.123] - 2026-12-16
 ### Fixed

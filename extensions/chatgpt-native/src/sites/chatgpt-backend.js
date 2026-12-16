@@ -198,6 +198,7 @@ function resolveBackendAnswer(job, conversationId, data) {
     assistant_count: lineageAnswerCount,
     turn_index: Math.max(0, lineageAnswerCount - 1),
     node_id: String(answerNode.id ?? answerNode.message?.id ?? ""),
+    model_slug: answerNode.message?.metadata?.model_slug ?? null,
     has_copy_button: false,
     copy_button_count: 0
   };
