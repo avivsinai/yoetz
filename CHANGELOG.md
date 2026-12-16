@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
+- `dump-conversation` now also captures open body-level portals (`[role=dialog]`, `[role=alertdialog]`, `[role=menu]`, `[data-radix-popper-content-wrapper]`) and the app root's `aria-hidden`/`inert` state, so a modal that blocks a run (e.g. the ChatGPT "Pro consumes usage faster" notice, rendered outside `<main>`) appears in the capture.
 - ChatGPT runs: when the page looks finished but the conversation API check still holds the answer, the progress line and the timeout error say why (`backend not final: <reason>, last read <n>s ago`) instead of "generating". `model_slug` is now filled when the conversation API supplies the answer.
 
 ## [0.5.123] - 2026-12-16
