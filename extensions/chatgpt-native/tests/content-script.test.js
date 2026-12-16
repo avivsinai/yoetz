@@ -1680,7 +1680,8 @@ function asstTextNode(id, parent, text, opts = {}) {
       content: { content_type: "text", parts: [text] },
       end_turn: opts.end_turn ?? true,
       recipient: opts.recipient ?? "all",
-      status: "finished_successfully"
+      status: "finished_successfully",
+      metadata: opts.metadata
     }
   };
 }
@@ -1720,7 +1721,7 @@ test("backend-api read returns the fresh final answer from the conversation mapp
       root: { id: "root", parent: null, children: ["u1"], message: { author: { role: "system" }, content: { content_type: "text", parts: [""] } } },
       u1: { id: "u1", parent: "root", children: ["a_interim"], message: { author: { role: "user" }, content: { content_type: "text", parts: ["review this"] }, end_turn: null } },
       a_interim: asstTextNode("a_interim", "u1", "I'll review the bundled diff as the source of truth"),
-      a_final: asstTextNode("a_final", "a_interim", FINAL)
+      a_final: asstTextNode("a_final", "a_interim", FINAL, { metadata: { model_slug: "gpt-pro-slug" } })
     }
   }});
   try {
@@ -1735,6 +1736,7 @@ test("backend-api read returns the fresh final answer from the conversation mapp
     assert.equal(res.payload.conversation_id, "conv-123");
     assert.equal(res.payload.assistant_count, 2);
     assert.equal(res.payload.node_id, "a_final");
+    assert.equal(res.payload.model_slug, "gpt-pro-slug");
   } finally {
     restoreFetch();
     restore();

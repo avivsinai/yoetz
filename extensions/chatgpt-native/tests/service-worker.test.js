@@ -6427,6 +6427,10 @@ test("service worker does not return a longer transient caption before a shorter
     assert.equal(complete.payload.response, FINAL);
     assert.equal(complete.payload.extraction_method, "backend_api");
     assert.equal(complete.payload.completion_reason, "backend_api");
+    // The page is idle, so the log must name the backend hold, not "generating" (yz-vxd).
+    const held = port.messages.find((message) => message.payload?.phase === "waiting_response" && message.payload.backend_api_pending);
+    assert.match(held.payload.message, /backend not final: awaiting confirmation of backend answer node answer-caption-interim, last read \d+s ago/);
+    assert.doesNotMatch(held.payload.message, /, generating/);
     assert.equal(port.messages.some((message) => message.type === "job_error"), false);
   } finally {
     globalThis.chrome = originalChrome;
