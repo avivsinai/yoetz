@@ -500,7 +500,7 @@ async fn download_with_limit(
     Ok(buf)
 }
 
-pub(crate) fn extract_text(resp: &Value) -> Result<String> {
+fn extract_text(resp: &Value) -> Result<String> {
     if let Some(candidates) = resp.get("candidates").and_then(|v| v.as_array()) {
         if let Some(first) = candidates.first() {
             if let Some(parts) = first
