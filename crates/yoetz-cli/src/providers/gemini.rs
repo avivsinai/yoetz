@@ -547,8 +547,13 @@ fn extract_text(resp: &Value) -> Result<String> {
         .filter(|reason| {
             matches!(
                 *reason,
-                "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII"
-                    | "OTHER" | "ESCALATION"
+                "SAFETY"
+                    | "RECITATION"
+                    | "PROHIBITED_CONTENT"
+                    | "BLOCKLIST"
+                    | "SPII"
+                    | "OTHER"
+                    | "ESCALATION"
             )
         })
     {
