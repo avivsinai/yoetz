@@ -188,22 +188,23 @@ test("yz-13m: an open body-level dialog (portal outside <main>) appears in the c
   assert.ok(html.includes('data-yoetz-portal-role="dialog"'), "the portal role must be recorded");
   // The app root's aria-hidden state (set by the Radix modal) is recorded.
   assert.ok(html.includes('data-yoetz-app-root-aria-hidden="true"'), "app-root aria-hidden must be recorded");
-  // Portal count is reported.
-  assert.equal(serializeConversation.lastPortalCount, 1, "exactly one portal captured");
 });
 
-test("yz-13m: a portal rendered inline within <main> is not duplicated", () => {
+test("yz-13m: a Radix popper wrapper containing a role=menu yields exactly one body-portal section", () => {
+  // Every Radix menu is [data-radix-popper-content-wrapper] > [role=menu];
+  // BOTH match the selector. The capture must keep only the outermost portal,
+  // not emit a section per matching ancestor.
   const dom = new JSDOM(`<!doctype html><html><body>
-    <main>
-      <div data-testid="conversation-turn">answer</div>
-      <div role="menu" data-state="open"><div role="menuitem">x</div></div>
-    </main>
+    <div id="root"><main><div data-testid="conversation-turn">answer</div></main></div>
+    <div data-radix-popper-content-wrapper="">
+      <div role="menu" data-state="open"><div role="menuitem">Duplicate me</div></div>
+    </div>
   </body></html>`);
   const html = serializeConversation(dom.window.document);
-  // The inline menu is already inside the <main> clone, so it must not also
-  // appear as a separate body-portal section.
-  assert.ok(!html.includes('data-yoetz-capture="body-portal"'), "inline portal must not be re-captured");
-  assert.equal(serializeConversation.lastPortalCount, 0, "no separate portal for inline menu");
+  const sections = html.split('data-yoetz-capture="body-portal"').length - 1;
+  assert.equal(sections, 1, `exactly one body-portal section for a nested Radix menu, got ${sections}`);
+  // The menu item text is still captured (inside the single wrapper section).
+  assert.ok(html.includes("Duplicate me"), "the nested menu content must be captured once");
 });
 
 test("picker serializer redacts secrets but keeps the picker rows", () => {

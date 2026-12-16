@@ -106,13 +106,15 @@ export function serializeConversation(root = document) {
 
   // Only capture portals that are NOT already inside the conversation
   // container (a menu/dialog rendered inline within <main> is already in the
-  // clone) and that are actually open/present in the layout.
+  // clone) and that are present in the DOM. Skip an element whose ancestor
+  // outside <main> also matches the selector: every Radix menu is
+  // [data-radix-popper-content-wrapper] > [role=menu], so without this the
+  // menu would be captured twice (once per matching ancestor). Keeping only
+  // the outermost match yields one section per portal.
   const portals = [];
-  const seen = new Set();
   for (const el of doc.querySelectorAll(BODY_PORTAL_SELECTOR)) {
     if (live.contains(el)) continue;
-    if (seen.has(el)) continue;
-    seen.add(el);
+    if (el.parentElement && el.parentElement.closest(BODY_PORTAL_SELECTOR)) continue;
     portals.push(el);
   }
 
@@ -138,7 +140,6 @@ export function serializeConversation(root = document) {
     section.appendChild(portalClone);
     wrapper.appendChild(section);
   }
-  serializeConversation.lastPortalCount = portals.length;
 
   // Shared redaction pass (see capture-sanitizer.js): strip sensitive bodies,
   // secret-shaped attribute values, and form-control values, then replace any
