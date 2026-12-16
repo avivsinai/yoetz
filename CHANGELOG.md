@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
-- Update litellm-rust to 0.5.9: transient request failures are retried, cached prompt tokens count in OpenAI usage and cost, failed video downloads are reported as errors, Gemini safety blocks are errors instead of empty answers, and Gemini and Anthropic requests keep their options and tool calls.
+- Update litellm-rust to 0.5.9: API requests that fail with a transient error (429, 408, 502, 503, 504 or a connection error) are retried up to three times, Gemini text answers blocked for safety are errors instead of empty answers, and OpenAI costs account for cached prompt tokens.
 
 ## [0.5.122] - 2026-12-16
 ### Fixed
