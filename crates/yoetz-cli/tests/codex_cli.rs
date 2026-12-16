@@ -3,8 +3,7 @@
 use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 const ANSWER: &str = r#"printf '%s\n' '{"type":"thread.started","thread_id":"codex-thread"}'
@@ -12,6 +11,20 @@ printf '%s\n' '{"type":"turn.started"}'
 printf '%s\n' '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"codex answer","phase":"final_answer"}}'
 printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":0,"output_tokens":7,"reasoning_output_tokens":3}}'
 "#;
+
+/// yz-qkd: build an executable via a child `install` so this process never
+/// holds a write descriptor on it (a forking test thread would inherit it, and
+/// Linux refuses to exec a file open for writing — 'Text file busy').
+fn install_executable(data: &Path, script: &Path) {
+    let status = std::process::Command::new("install")
+        .arg("-m")
+        .arg("700")
+        .arg(data)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(status.success(), "install -m 700 failed");
+}
 
 struct CodexFixture {
     dir: TempDir,
@@ -33,8 +46,9 @@ impl CodexFixture {
         )
         .unwrap();
         let codex = dir.path().join("bin/codex");
+        let codex_body = dir.path().join("bin/codex-body");
         fs::write(
-            &codex,
+            &codex_body,
             format!(
                 r#"#!/bin/sh
 if [ "$1" = "debug" ]; then
@@ -47,9 +61,7 @@ printf '%s\n' "$@" > "$CODEX_ARGS_PATH"
             ),
         )
         .unwrap();
-        let mut permissions = fs::metadata(&codex).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(codex, permissions).unwrap();
+        install_executable(&codex_body, &codex);
         Self { dir }
     }
 

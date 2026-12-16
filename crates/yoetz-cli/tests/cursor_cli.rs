@@ -5,14 +5,27 @@ use serde_json::Value;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use tempfile::TempDir;
 
 fn yoetz() -> Command {
     #[allow(deprecated)]
     Command::cargo_bin("yoetz").unwrap()
+}
+
+/// yz-qkd: build an executable via a child `install` so this process never
+/// holds a write descriptor on it (a forking test thread would inherit it, and
+/// Linux refuses to exec a file open for writing — 'Text file busy').
+fn install_executable(data: &Path, script: &Path) {
+    let status = std::process::Command::new("install")
+        .arg("-m")
+        .arg("700")
+        .arg(data)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(status.success(), "install -m 700 failed");
 }
 
 struct CursorFixture {
@@ -88,8 +101,9 @@ max_output_tokens = 1024
         )
         .unwrap();
         let cursor_agent = bin_dir.join("cursor-agent");
+        let cursor_agent_body = bin_dir.join("cursor-agent-body");
         fs::write(
-            &cursor_agent,
+            &cursor_agent_body,
             r#"#!/bin/sh
 if [ -n "$CURSOR_INVOCATION_LOG" ]; then
   printf '%s\n' "$1" >> "$CURSOR_INVOCATION_LOG"
@@ -102,9 +116,7 @@ printf '%s' '{"type":"result","subtype":"success","is_error":false,"result":"cur
 "#,
         )
         .unwrap();
-        let mut permissions = fs::metadata(&cursor_agent).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&cursor_agent, permissions).unwrap();
+        install_executable(&cursor_agent_body, &cursor_agent);
 
         Self {
             _dir: dir,
@@ -137,8 +149,9 @@ printf '%s' '{"type":"result","subtype":"success","is_error":false,"result":"cur
 
     fn fail_discovery(&self) {
         let cursor_agent = self.bin_dir.join("cursor-agent");
+        let cursor_agent_body = self.bin_dir.join("cursor-agent-body");
         fs::write(
-            &cursor_agent,
+            &cursor_agent_body,
             r#"#!/bin/sh
 if [ -n "$CURSOR_INVOCATION_LOG" ]; then
   printf '%s\n' "$1" >> "$CURSOR_INVOCATION_LOG"
@@ -148,9 +161,7 @@ exit 23
 "#,
         )
         .unwrap();
-        let mut permissions = fs::metadata(&cursor_agent).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(cursor_agent, permissions).unwrap();
+        install_executable(&cursor_agent_body, &cursor_agent);
     }
 
     fn invocations(&self) -> Vec<String> {

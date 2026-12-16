@@ -3,13 +3,26 @@
 use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 fn yoetz() -> Command {
     #[allow(deprecated)]
     Command::cargo_bin("yoetz").unwrap()
+}
+
+/// yz-qkd: build an executable via a child `install` so this process never
+/// holds a write descriptor on it (a forking test thread would inherit it, and
+/// Linux refuses to exec a file open for writing — 'Text file busy').
+fn install_executable(data: &Path, script: &Path) {
+    let status = std::process::Command::new("install")
+        .arg("-m")
+        .arg("700")
+        .arg(data)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(status.success(), "install -m 700 failed");
 }
 
 struct ClaudeFixture {
@@ -75,8 +88,9 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"num_turns"
 
     fn write_claude(&self, completion: &str) {
         let claude = self.bin_dir.join("claude");
+        let claude_body = self.bin_dir.join("claude-body");
         fs::write(
-            &claude,
+            &claude_body,
             format!(
                 r#"#!/bin/sh
 printf '%s\n' "$@" > "$CLAUDE_ARGS_PATH"
@@ -85,9 +99,7 @@ printf '%s\n' "$@" > "$CLAUDE_ARGS_PATH"
             ),
         )
         .unwrap();
-        let mut permissions = fs::metadata(&claude).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(claude, permissions).unwrap();
+        install_executable(&claude_body, &claude);
     }
 
     fn args(&self) -> String {

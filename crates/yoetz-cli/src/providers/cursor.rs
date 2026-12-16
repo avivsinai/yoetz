@@ -253,8 +253,23 @@ mod tests {
     use std::process::Stdio;
     use tokio::process::Command;
 
+    /// yz-qkd: build an executable via a child process so this process never
+    /// holds a write descriptor on it. Writing then executing the same file
+    /// from this process lets a forking test thread inherit the open write
+    /// descriptor, and Linux refuses to exec a file open for writing
+    /// ('Text file busy'). The body goes to a data file; `install` copies it
+    /// to the script with mode 700 in a child process.
     #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
+    fn install_executable(data: &Path, script: &Path) {
+        let status = std::process::Command::new("install")
+            .arg("-m")
+            .arg("700")
+            .arg(data)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(status.success(), "install -m 700 failed");
+    }
 
     #[test]
     fn parses_cursor_model_lines() {
@@ -348,10 +363,9 @@ printf '%s' '{{"type":"result","subtype":"success","is_error":false,"result":"re
             workspace_log.display(),
             cwd_log.display()
         );
-        std::fs::write(&script, script_body).unwrap();
-        let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&script, permissions).unwrap();
+        let script_data = fixture.path().join("fake cursor-agent.txt");
+        std::fs::write(&script_data, script_body).unwrap();
+        install_executable(&script_data, &script);
 
         let models = vec![CursorModel {
             id: "cursor-grok-4.6-xhigh".to_string(),
