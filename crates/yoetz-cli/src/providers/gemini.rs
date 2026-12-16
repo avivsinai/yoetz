@@ -121,7 +121,7 @@ pub async fn generate_content(
     .await?;
 
     Ok(GeminiTextResult {
-        content: extract_text(&resp),
+        content: extract_text(&resp)?,
         usage: parse_usage(&resp),
         raw: resp,
     })
@@ -500,7 +500,7 @@ async fn download_with_limit(
     Ok(buf)
 }
 
-fn extract_text(resp: &Value) -> String {
+fn extract_text(resp: &Value) -> Result<String> {
     if let Some(candidates) = resp.get("candidates").and_then(|v| v.as_array()) {
         if let Some(first) = candidates.first() {
             if let Some(parts) = first
@@ -510,15 +510,59 @@ fn extract_text(resp: &Value) -> String {
             {
                 let mut text = String::new();
                 for part in parts {
+                    if part.get("thought").and_then(|v| v.as_bool()) == Some(true) {
+                        continue;
+                    }
                     if let Some(piece) = part.get("text").and_then(|v| v.as_str()) {
                         text.push_str(piece);
                     }
                 }
-                return text;
+                if !text.is_empty() {
+                    return Ok(text);
+                }
             }
         }
     }
-    String::new()
+    let feedback = resp.get("promptFeedback");
+    let reason = feedback
+        .and_then(|value| value.get("blockReason"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    let message = feedback
+        .and_then(|value| value.get("blockReasonMessage"))
+        .and_then(Value::as_str);
+    if let Some(reason) = reason {
+        return Err(anyhow!(
+            "Gemini blocked the prompt ({reason}){}",
+            message
+                .filter(|value| !value.is_empty())
+                .map(|value| format!(": {value}"))
+                .unwrap_or_default()
+        ));
+    }
+
+    if let Some(reason) = resp
+        .pointer("/candidates/0/finishReason")
+        .and_then(Value::as_str)
+        .filter(|reason| {
+            matches!(
+                *reason,
+                "SAFETY"
+                    | "RECITATION"
+                    | "PROHIBITED_CONTENT"
+                    | "BLOCKLIST"
+                    | "SPII"
+                    | "OTHER"
+                    | "ESCALATION"
+            )
+        })
+    {
+        return Err(anyhow!(
+            "Gemini blocked the response ({reason}) without visible text"
+        ));
+    }
+
+    Ok(String::new())
 }
 
 fn parse_usage(resp: &Value) -> Usage {
@@ -847,13 +891,42 @@ mod tests {
     }
 
     #[test]
+    fn gemini_prompt_block_reason_is_an_error() {
+        let response = json!({
+            "promptFeedback": {
+                "blockReason": "SAFETY",
+                "blockReasonMessage": "Prompt blocked for safety reasons."
+            }
+        });
+
+        let error = extract_text(&response).unwrap_err();
+        assert!(
+            error.to_string().contains("SAFETY"),
+            "Gemini promptFeedback.blockReason must fail with the provider's reason: {error}"
+        );
+    }
+
+    #[test]
+    fn gemini_safety_finish_without_text_is_an_error() {
+        let response = json!({
+            "candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]
+        });
+
+        let error = extract_text(&response).unwrap_err();
+        assert!(
+            error.to_string().contains("SAFETY"),
+            "Gemini finishReason must fail when no visible text was returned: {error}"
+        );
+    }
+
+    #[test]
     fn extract_text_from_candidates() {
         let resp = json!({
             "candidates": [
                 {"content": {"parts": [{"text": "hi"}, {"text": " there"}]}}
             ]
         });
-        assert_eq!(extract_text(&resp), "hi there");
+        assert_eq!(extract_text(&resp).unwrap(), "hi there");
     }
 
     #[test]
