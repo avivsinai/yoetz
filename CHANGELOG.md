@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.123] - 2026-12-16
 ### Fixed
 - Update litellm-rust to 0.5.9: API requests that fail with a transient error (429, 408, 502, 503, 504 or a connection error) are retried up to three times, Gemini text answers blocked for safety are errors instead of empty answers, and OpenAI costs account for cached prompt tokens.
+
 
 ## [0.5.122] - 2026-12-16
 ### Fixed
