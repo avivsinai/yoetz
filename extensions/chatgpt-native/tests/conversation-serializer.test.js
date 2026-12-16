@@ -160,6 +160,52 @@ test("conversation serializer redacts secrets but keeps the assistant turn and u
   assertSanitized(html, "conversation", redactions);
 });
 
+test("yz-13m: an open body-level dialog (portal outside <main>) appears in the capture", () => {
+  // ChatGPT renders the "Pro consumes usage faster" modal as a Radix portal
+  // under <body>, OUTSIDE <main>, and sets aria-hidden on the app root. A
+  // <main>-only capture misses it. The dump must include the dialog and the
+  // app-root aria-hidden/inert state.
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <div id="root" aria-hidden="true">
+      <main>
+        <div data-testid="conversation-turn" data-message-author-role="assistant">
+          <div class="markdown">the answer</div>
+        </div>
+      </main>
+    </div>
+    <div role="dialog" aria-modal="true" data-state="open">
+      <h2>Pro consumes usage faster</h2>
+      <button>Got it</button>
+    </div>
+  </body></html>`);
+  const html = serializeConversation(dom.window.document);
+
+  // The conversation turn is still captured.
+  assert.ok(html.includes("the answer"), "conversation turn must survive");
+  // The body-level dialog is captured even though it is outside <main>.
+  assert.ok(html.includes("Pro consumes usage faster"), `body-level dialog text must be captured: ${html.slice(0, 500)}`);
+  assert.ok(html.includes('data-yoetz-capture="body-portal"'), "a body-portal section must be present");
+  assert.ok(html.includes('data-yoetz-portal-role="dialog"'), "the portal role must be recorded");
+  // The app root's aria-hidden state (set by the Radix modal) is recorded.
+  assert.ok(html.includes('data-yoetz-app-root-aria-hidden="true"'), "app-root aria-hidden must be recorded");
+  // Portal count is reported.
+  assert.equal(serializeConversation.lastPortalCount, 1, "exactly one portal captured");
+});
+
+test("yz-13m: a portal rendered inline within <main> is not duplicated", () => {
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <main>
+      <div data-testid="conversation-turn">answer</div>
+      <div role="menu" data-state="open"><div role="menuitem">x</div></div>
+    </main>
+  </body></html>`);
+  const html = serializeConversation(dom.window.document);
+  // The inline menu is already inside the <main> clone, so it must not also
+  // appear as a separate body-portal section.
+  assert.ok(!html.includes('data-yoetz-capture="body-portal"'), "inline portal must not be re-captured");
+  assert.equal(serializeConversation.lastPortalCount, 0, "no separate portal for inline menu");
+});
+
 test("picker serializer redacts secrets but keeps the picker rows", () => {
   const dom = secretLadenDocument(`
     <div role="menu" data-state="open" aria-expanded="true">
