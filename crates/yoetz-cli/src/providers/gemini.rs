@@ -83,7 +83,8 @@ pub async fn generate_content(
     model: &str,
     images: &[MediaInput],
     video: Option<&MediaInput>,
-    temperature: f32,
+    temperature: Option<f32>,
+    effort: Option<&str>,
     max_output_tokens: Option<usize>,
 ) -> Result<GeminiTextResult> {
     validate_base_url(&auth.base_url)?;
@@ -97,7 +98,16 @@ pub async fn generate_content(
         parts.push(media_part(client, auth, video).await?);
     }
 
-    let mut gen_config = serde_json::json!({ "temperature": temperature });
+    let mut gen_config = serde_json::json!({});
+    if let Some(temperature) = temperature {
+        gen_config["temperature"] = serde_json::json!(temperature);
+    }
+    if let Some(effort) = effort {
+        // Gemini 3 and newer take a thinking level; the API rejects a level
+        // the model does not support.
+        gen_config["thinkingConfig"] =
+            serde_json::json!({ "thinkingLevel": effort.to_ascii_uppercase() });
+    }
     if let Some(max) = max_output_tokens {
         gen_config["maxOutputTokens"] = serde_json::json!(max);
     }

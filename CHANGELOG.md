@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- API models take a reasoning effort as a model ID suffix, as the Claude and Codex CLI backends do: `openai/gpt-6.3-astra:xhigh`, `gemini/gemini-4-neon:xhigh`, `anthropic/claude-fable-5-2:max`. Claude models also get adaptive thinking.
+
+### Fixed
+- Yoetz no longer sends a default temperature of 0.1. Current OpenAI reasoning models rejected it with a 400 error, and Claude 5 models reject it too. `--temperature` is sent only when you set it.
 
 ## [0.5.125] - 2026-12-16
 ### Fixed

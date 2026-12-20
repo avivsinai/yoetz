@@ -118,10 +118,6 @@ pub struct OpenAIVideoResult {
     pub usage: Usage,
 }
 
-fn is_astra_model(model: &str) -> bool {
-    model == "gpt-6-astra" || model.starts_with("gpt-6-astra-")
-}
-
 fn responses_text_format(response_format: Value) -> Value {
     if response_format.get("type").and_then(Value::as_str) != Some("json_schema") {
         return response_format;
@@ -145,7 +141,8 @@ pub async fn call_responses_vision(
     model: &str,
     images: &[MediaInput],
     response_format: Option<Value>,
-    temperature: f32,
+    temperature: Option<f32>,
+    effort: Option<&str>,
     max_output_tokens: Option<usize>,
 ) -> Result<OpenAITextResult> {
     if model.contains("gpt-image") {
@@ -168,6 +165,7 @@ pub async fn call_responses_vision(
         content,
         response_format,
         temperature,
+        effort,
         max_output_tokens,
     );
 
@@ -189,17 +187,19 @@ fn build_responses_vision_body(
     model: &str,
     content: Vec<Value>,
     response_format: Option<Value>,
-    temperature: f32,
+    temperature: Option<f32>,
+    effort: Option<&str>,
     max_output_tokens: Option<usize>,
 ) -> Value {
     let mut body = serde_json::json!({
         "model": model,
         "input": [{ "role": "user", "content": content }],
     });
-    // Astra rejects legacy sampling controls. Keep the existing default
-    // temperature for other Responses-capable models.
-    if !is_astra_model(model) {
+    if let Some(temperature) = temperature {
         body["temperature"] = serde_json::json!(temperature);
+    }
+    if let Some(effort) = effort {
+        body["reasoning"] = serde_json::json!({ "effort": effort });
     }
     if let Some(max) = max_output_tokens {
         body["max_output_tokens"] = serde_json::json!(max);
@@ -814,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn astra_uses_responses_text_format_and_omits_temperature() {
+    fn responses_body_uses_text_format_and_sends_only_set_controls() {
         let body = build_responses_vision_body(
             "gpt-6-astra",
             vec![json!({"type":"input_text","text":"hi"})],
@@ -826,20 +826,20 @@ mod tests {
                 "strict": true
             }
             })),
-            0.1,
+            None,
+            Some("xhigh"),
             None,
         );
         assert!(body.get("temperature").is_none());
+        assert_eq!(body["reasoning"]["effort"], "xhigh");
         assert!(body.get("response_format").is_none());
         assert_eq!(body["text"]["format"]["name"], "answer");
         assert_eq!(body["text"]["format"]["schema"]["type"], "object");
         assert_eq!(body["text"]["format"]["strict"], true);
         assert_eq!(body["text"]["format"]["type"], "json_schema");
 
-        let other = build_responses_vision_body("gpt-5.5", vec![], None, 0.1, None);
+        let other = build_responses_vision_body("gpt-5.5", vec![], None, Some(0.1), None, None);
         assert!((other["temperature"].as_f64().unwrap() - 0.1).abs() < 1e-6);
-        assert!(is_astra_model("gpt-6-astra"));
-        assert!(is_astra_model("gpt-6-astra-preview"));
-        assert!(!is_astra_model("gpt-5.5"));
+        assert!(other.get("reasoning").is_none());
     }
 }

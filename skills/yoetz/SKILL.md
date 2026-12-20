@@ -149,6 +149,12 @@ approve it.
 Use the provider that matches the user's key: with only `OPENAI_API_KEY`, use
 `--provider openai` and an OpenAI-family ID.
 
+**Reasoning effort.** Add `:<effort>` to an API model ID (`none`, `minimal`,
+`low`, `medium`, `high`, `xhigh`, `max`). The provider refuses a level the
+model lacks: use `max` for Claude Fable 5.x and Opus 5.5, `xhigh` for GPT-6
+and Gemini 4 Neon or Hydrogen. Set `--temperature` only when needed; current
+reasoning models reject it.
+
 **Gemini 4 Neon.** For text requests with the paid Gemini API, use
 `--provider gemini` and resolve the exact model in the registry. Follow the
 [Neon setup](references/gemini-neon.md) if the bundled catalog lacks it.
@@ -166,7 +172,7 @@ Yoetz runs Cursor in read-only Ask mode in a temporary workspace that holds
 only `consult.md`; it never passes `--force`, `--yolo`, or `--approve-mcps`.
 Dollar cost is unknown. In a council, prefix the ID: `--models
 "cursor/$MODEL_ID,$OTHER_ID"`. Cursor rejects media, response schemas,
-`--max-output-tokens`, non-default temperature, and budget flags before the
+`--max-output-tokens`, `--temperature`, and budget flags before the
 consult.
 
 **Claude Code (`claude`).** Use `claude/<model>[:<effort>]` or a bare model

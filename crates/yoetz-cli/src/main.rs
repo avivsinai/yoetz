@@ -87,7 +87,6 @@ use http::send_json;
 /// simple queries when no explicit --max-output-tokens is provided.
 const REGISTRY_OUTPUT_TOKENS_CAP: usize = 16384;
 const DEFAULT_CHATGPT_RECIPE_PROMPT: &str = "Review the attached file and provide your analysis.";
-const DEFAULT_TEMPERATURE: f32 = 0.1;
 
 #[derive(Parser)]
 #[command(
@@ -180,8 +179,10 @@ struct AskArgs {
     #[arg(long)]
     model: Option<String>,
 
-    #[arg(long, default_value_t = DEFAULT_TEMPERATURE)]
-    temperature: f32,
+    /// Sampling temperature. Omitted unless set: current reasoning models
+    /// reject or ignore it.
+    #[arg(long)]
+    temperature: Option<f32>,
 
     #[arg(long)]
     max_output_tokens: Option<usize>,
@@ -799,8 +800,10 @@ struct CouncilArgs {
     #[arg(long)]
     provider: Option<String>,
 
-    #[arg(long, default_value_t = DEFAULT_TEMPERATURE)]
-    temperature: f32,
+    /// Sampling temperature. Omitted unless set: current reasoning models
+    /// reject or ignore it.
+    #[arg(long)]
+    temperature: Option<f32>,
 
     #[arg(long)]
     max_output_tokens: Option<usize>,
@@ -983,8 +986,10 @@ struct ReviewDiffArgs {
     #[arg(long)]
     model: Option<String>,
 
-    #[arg(long, default_value_t = DEFAULT_TEMPERATURE)]
-    temperature: f32,
+    /// Sampling temperature. Omitted unless set: current reasoning models
+    /// reject or ignore it.
+    #[arg(long)]
+    temperature: Option<f32>,
 
     #[arg(long)]
     max_output_tokens: Option<usize>,
@@ -1026,8 +1031,10 @@ struct ReviewFileArgs {
     #[arg(long)]
     model: Option<String>,
 
-    #[arg(long, default_value_t = DEFAULT_TEMPERATURE)]
-    temperature: f32,
+    /// Sampling temperature. Omitted unless set: current reasoning models
+    /// reject or ignore it.
+    #[arg(long)]
+    temperature: Option<f32>,
 
     #[arg(long)]
     max_output_tokens: Option<usize>,
@@ -10243,39 +10250,24 @@ mod tests {
             None,
             Some(&response_format),
             false,
-            DEFAULT_TEMPERATURE,
+            None,
             None,
             None,
         )
         .unwrap_err()
         .to_string()
         .contains("response-format"));
-        assert!(validate_cursor_options(
-            Some("cursor"),
-            None,
-            None,
-            false,
-            DEFAULT_TEMPERATURE,
-            Some(1.0),
-            None,
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("does not report dollar cost"));
-        let error = validate_cursor_options(Some("cursor"), None, None, false, 0.2, None, None)
-            .unwrap_err();
+        assert!(
+            validate_cursor_options(Some("cursor"), None, None, false, None, Some(1.0), None,)
+                .unwrap_err()
+                .to_string()
+                .contains("does not report dollar cost")
+        );
+        let error =
+            validate_cursor_options(Some("cursor"), None, None, false, Some(0.2), None, None)
+                .unwrap_err();
         assert!(error.to_string().contains("cannot honor --temperature"));
-        assert!(error.to_string().contains(&DEFAULT_TEMPERATURE.to_string()));
-        validate_cursor_options(
-            Some("cursor"),
-            None,
-            None,
-            false,
-            DEFAULT_TEMPERATURE,
-            None,
-            None,
-        )
-        .unwrap();
+        validate_cursor_options(Some("cursor"), None, None, false, None, None, None).unwrap();
     }
 
     #[test]
@@ -10556,19 +10548,31 @@ async fn call_litellm(
     provider: Option<&str>,
     model: &str,
     prompt: &str,
-    temperature: f32,
+    temperature: Option<f32>,
     max_output_tokens: Option<usize>,
     response_format: Option<Value>,
     images: &[MediaInput],
     video: Option<&MediaInput>,
 ) -> Result<CallResult> {
+    let (model, effort) = split_http_effort(model);
     let model_spec = build_model_spec(provider, model, None)?;
     let litellm = if uses_gemini_transport(config, provider, &model_spec) {
         gemini_litellm
     } else {
         litellm
     };
-    let mut req = ChatRequest::new(model_spec).temperature(temperature);
+    let is_anthropic = model_spec.starts_with("anthropic/");
+    let mut req = ChatRequest::new(model_spec);
+    if let Some(temperature) = temperature {
+        req = req.temperature(temperature);
+    }
+    if let Some(effort) = effort {
+        req.reasoning_effort = Some(Value::String(effort.to_string()));
+        // Claude Opus 4.7 and 4.8 run without thinking unless it is requested.
+        if is_anthropic {
+            req.thinking = Some(json!({ "type": "adaptive" }));
+        }
+    }
     if let Some(max) = max_output_tokens {
         req = req.max_tokens(max as u32);
     }
@@ -10613,7 +10617,7 @@ async fn call_model(
     provider: Option<&str>,
     model: &str,
     prompt: &str,
-    temperature: f32,
+    temperature: Option<f32>,
     max_output_tokens: Option<usize>,
     response_format: Option<Value>,
     images: &[MediaInput],
@@ -10743,7 +10747,7 @@ fn validate_cursor_options(
     max_output_tokens: Option<usize>,
     response_format: Option<&Value>,
     has_media: bool,
-    temperature: f32,
+    temperature: Option<f32>,
     max_cost_usd: Option<f64>,
     daily_budget_usd: Option<f64>,
 ) -> Result<()> {
@@ -10765,9 +10769,9 @@ fn validate_cursor_options(
             "{cli_name} CLI provider does not support --max-output-tokens"
         ));
     }
-    if temperature != DEFAULT_TEMPERATURE {
+    if temperature.is_some() {
         return Err(anyhow!(
-            "{cli_name} CLI provider cannot honor --temperature; only Yoetz's default {DEFAULT_TEMPERATURE} is accepted because omission and explicit {DEFAULT_TEMPERATURE} are indistinguishable"
+            "{cli_name} CLI provider cannot honor --temperature"
         ));
     }
     if max_cost_usd.is_some() || daily_budget_usd.is_some() {
@@ -10988,7 +10992,7 @@ fn resolve_registry_model_id(
     if local_cli_name(provider).is_some() {
         return None;
     }
-    let model_id = model_id?;
+    let model_id = split_http_effort(model_id?).0;
     let mut candidates = registry_lookup_candidates(model_id);
 
     if let Some(provider) = provider {
@@ -11012,7 +11016,23 @@ fn resolve_registry_model_id(
     candidates.into_iter().next()
 }
 
+/// Reasoning-effort words an HTTP model id may end with, as `<model>:<effort>`.
+/// The provider decides which of them a model accepts.
+const HTTP_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Split an HTTP model id `<model>[:<effort>]`. Only a known effort word is a
+/// suffix, so OpenRouter variants such as `:free` or `:thinking` stay whole.
+pub(crate) fn split_http_effort(model: &str) -> (&str, Option<&str>) {
+    match model.rsplit_once(':') {
+        Some((name, effort)) if !name.is_empty() && HTTP_EFFORTS.contains(&effort) => {
+            (name, Some(effort))
+        }
+        _ => (model, None),
+    }
+}
+
 fn registry_lookup_candidates(model_id: &str) -> Vec<String> {
+    let model_id = split_http_effort(model_id).0;
     let mut candidates = vec![model_id.to_string()];
 
     if let Some(stripped) = model_id.strip_prefix("openrouter/") {

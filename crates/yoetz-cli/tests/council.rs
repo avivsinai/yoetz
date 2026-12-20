@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use tempfile::TempDir;
 
@@ -16,16 +17,20 @@ struct CouncilFixture {
     _dir: TempDir,
     config_path: PathBuf,
     state_dir: PathBuf,
+    requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl CouncilFixture {
     fn new() -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let request = read_http_request(&mut stream);
+                seen.lock().unwrap().push(request.clone());
                 let (status, body) = if request.contains("fail-model") {
                     (
                         "400 Bad Request",
@@ -91,7 +96,20 @@ auto_sync_secs = 0
             _dir: dir,
             config_path,
             state_dir,
+            requests,
         }
+    }
+
+    fn request_bodies(&self) -> Vec<Value> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                let body = request.split_once("\r\n\r\n").unwrap().1;
+                serde_json::from_str(body).unwrap()
+            })
+            .collect()
     }
 
     fn command(&self) -> Command {
@@ -250,4 +268,24 @@ fn all_models_failed_remains_a_hard_error_under_partial_ok() {
             .unwrap();
     assert_eq!(failed["status"], "failed");
     assert!(!failed["error"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn effort_suffix_is_sent_as_reasoning_effort_without_default_temperature() {
+    let fixture = CouncilFixture::new();
+    let output = fixture
+        .command_with_models("success-model:xhigh")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let bodies = fixture.request_bodies();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["model"], "success-model");
+    assert_eq!(bodies[0]["reasoning_effort"], "xhigh");
+    assert!(bodies[0].get("temperature").is_none(), "{}", bodies[0]);
 }
