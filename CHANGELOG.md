@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Yoetz no longer sends a default temperature of 0.1. Current OpenAI reasoning models rejected it with a 400 error, and Claude 5 models reject it too. `--temperature` is sent only when you set it.
+- Claude web runs no longer time out after the upload: claude.ai now shows the file name as a short visible name plus a screen-reader name, and yoetz read both as one ("promptprompt.md"). Yoetz now reads only the screen-reader name.
 
 ## [0.5.125] - 2026-12-16
 ### Fixed
