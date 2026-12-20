@@ -22,8 +22,9 @@ const PICKER_TRIGGER_SELECTOR = "button[data-test-id='bard-mode-menu-button']";
 const MODEL_ROW_SELECTOR = "gem-menu-item[role='menuitemradio'][data-mode-id]";
 // The mode-menu item that opens the thinking submenu (aria-haspopup="true").
 const THINKING_TRIGGER_SELECTOR = "gem-menu-item[role='menuitem'][aria-haspopup='true']";
-// The model the design pins: sublabel exactly "4 Neon" + thinking High.
-const TARGET_MODEL_SUBLABEL = "4 neon";
+// The model the design pins: the Neon family + thinking High. The sublabel was
+// "4 Neon" until 2026-12-20 and is now "Neon"; a version prefix is optional.
+const TARGET_MODEL_SUBLABEL = /^(?:\d+(?:\.\d+)? )?neon$/;
 const TARGET_THINKING = "high";
 const THINKING_ROW_COUNT = 3;
 
@@ -276,11 +277,12 @@ export function readPickerState(root) {
 }
 
 // Pure: is this model row the Neon thinking-capable family? Match the sublabel
-// only, exact "4 Neon" after whitespace collapse; no title match, no includes.
+// only, "Neon" with an optional version ("4 Neon") after whitespace collapse;
+// no title match, no includes.
 export function isNeonModelRow(row) {
   if (!row) return false;
   const sublabel = normalizeText(row.querySelector?.(".sublabel")?.textContent || "").toLowerCase();
-  return sublabel === TARGET_MODEL_SUBLABEL;
+  return TARGET_MODEL_SUBLABEL.test(sublabel);
 }
 
 // Pure: response finality (four conditions + no Stop). A response is final only
@@ -536,7 +538,7 @@ export async function configureModelState(root, job = {}) {
   // Model first: click the Neon row, reopen, re-read; Neon must be checked.
   const neonRow = Array.from(root.querySelectorAll(MODEL_ROW_SELECTOR)).find(isNeonModelRow) ?? null;
   if (!neonRow) {
-    return unavailableModelSelection(root, trigger, "Gemini Deeper analysis (4 Neon) mode is unavailable in this picker");
+    return unavailableModelSelection(root, trigger, "Gemini Deeper analysis (Neon) mode is unavailable in this picker");
   }
   if (!isNeonModelRow(neonCheckedEl)) {
     await selectRadio(root, trigger, neonRow, timeoutMs, "Neon model radio checked");

@@ -3101,7 +3101,7 @@ fn ensure_gemini_neon_high_only(
 ) -> Result<()> {
     if recipe_args.model_strategy == chatgpt_recipe::ChatgptModelStrategy::Current {
         bail!(
-            "Gemini supports only Deeper analysis (4 Neon) with High thinking; --model-strategy current is not allowed"
+            "Gemini supports only Deeper analysis (Neon) with High thinking; --model-strategy current is not allowed"
         );
     }
     let unsupported = ["model", "effort", "thinking"]
@@ -3110,7 +3110,7 @@ fn ensure_gemini_neon_high_only(
         .collect::<Vec<_>>();
     if !unsupported.is_empty() {
         bail!(
-            "Gemini supports only Deeper analysis (4 Neon) with High thinking; remove unsupported var(s): {}",
+            "Gemini supports only Deeper analysis (Neon) with High thinking; remove unsupported var(s): {}",
             unsupported.join(", ")
         );
     }

@@ -204,7 +204,7 @@ The built-in Gemini recipe requires a connected native extension instance
 that advertises `gemini`. Transport selection rejects other transports and
 CDP fallback before browser discovery. The bundled recipe contains no browser
 steps. The native driver verifies model selection, upload and finality.
-The only native target is "Deeper analysis" (4 Neon) with thinking level High, verified by re-reading the checked
+The only native target is "Deeper analysis" (Neon) with thinking level High, verified by re-reading the checked
 Neon model row and the checked High thinking row after selection; a click is
 never proof. Upload proof requires the `uploader-file-preview` chip with no
 `mat-spinner`, and post-send acceptance requires the user-turn

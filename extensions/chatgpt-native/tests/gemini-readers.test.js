@@ -21,16 +21,21 @@ function load(rel) {
 
 // --- Picker readers (real captures) -----------------------------------------
 
-test("picker reader: s2 has Neon checked and thinking Low checked", () => {
-  const doc = load("gemini-picker/s2-picker-open.html");
+// 2026-12-20: the sublabel dropped its version ("4 Neon" became "Neon") and
+// run 20261220T075304Z_a7270d failed closed with "mode is unavailable".
+for (const [fixture, sublabel] of [
+  ["s2-picker-open.html", "4 Neon"],
+  ["s3-picker-thinking-open-2026-12-20.html", "Neon"]
+]) test(`picker reader: ${fixture} has Neon checked and thinking Low checked`, () => {
+  const doc = load(`gemini-picker/${fixture}`);
   const state = readPickerState(doc);
   assert.equal(state.checked_model?.title, "Deeper analysis");
-  assert.equal(state.checked_model?.sublabel, "4 Neon");
+  assert.equal(state.checked_model?.sublabel, sublabel);
   assert.equal(state.checked_model?.checked, true);
   // Thinking Low is pre-checked; the driver must switch it to High.
   assert.match(state.checked_thinking?.title ?? "", /^low/i);
   const neonRow = [...doc.querySelectorAll("gem-menu-item[role='menuitemradio'][data-mode-id]")].find(isNeonModelRow);
-  assert.ok(neonRow, "Neon model row is found by exact sublabel 4 Neon");
+  assert.ok(neonRow, `Neon model row is found by its sublabel ${sublabel}`);
   assert.equal(isNeonModelRow(neonRow), true);
 });
 
