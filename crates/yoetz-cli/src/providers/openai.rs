@@ -199,6 +199,12 @@ fn build_responses_vision_body(
         body["temperature"] = serde_json::json!(temperature);
     }
     if let Some(effort) = effort {
+        // As litellm-rust does on the text path: Astra has no none or minimal.
+        let astra = model == "gpt-6-astra" || model.starts_with("gpt-6-astra-");
+        let effort = match effort {
+            "none" | "minimal" if astra => "low",
+            other => other,
+        };
         body["reasoning"] = serde_json::json!({ "effort": effort });
     }
     if let Some(max) = max_output_tokens {
