@@ -598,12 +598,13 @@ test("Claude upload recognizes the 2026-11-02 attachment card (yz-ejp)", async (
   }
 });
 
-test("Claude upload recognizes the 2026-12-08 attachment card without a title attribute", async () => {
-  // Field defect, run 20261208T141936Z_a4b93e: the bundle attached, but the
-  // card link lost its [title]; the filename is only the link's text and the
-  // remove label, so attachment_readiness timed out with thumbnail_labels=[""].
+for (const fixture of ["attachment-card-2026-12-08.html", "attachment-card-2026-12-20.html"]) test(`Claude upload recognizes the ${fixture} card without a title attribute`, async () => {
+  // Field defects: run 20261208T141936Z_a4b93e (the card link lost its
+  // [title], so thumbnail_labels=[""]) and run 20261220T081132Z_01eaf1 (the
+  // link text became an aria-hidden stem plus an sr-only name, so
+  // thumbnail_labels=["promptprompt.md"]). Both timed out in attachment_readiness.
   const cardHtml = await readFile(
-    new URL("./fixtures/claude-attachment/attachment-card-2026-12-08.html", import.meta.url),
+    new URL(`./fixtures/claude-attachment/${fixture}`, import.meta.url),
     "utf8"
   );
   const page = new JSDOM(`<!doctype html><body>${cardHtml}</body>`).window.document;
