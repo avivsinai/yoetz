@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- Claude web runs no longer time out after the upload: claude.ai now shows the file name as a short visible name plus a screen-reader name, and yoetz read both as one ("promptprompt.md"). Yoetz now reads only the screen-reader name.
 
 ## [0.5.125] - 2026-12-16
 ### Fixed

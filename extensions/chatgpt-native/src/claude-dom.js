@@ -330,8 +330,17 @@ function attachmentLabel(thumbnail) {
   return normalizeText(
     thumbnail.querySelector?.("[title]")?.getAttribute("title")
     || thumbnail.querySelector?.("h3")?.textContent
-    || thumbnail.querySelector?.("[data-cds='CardLink']")?.textContent
+    || accessibleText(thumbnail.querySelector?.("[data-cds='CardLink']"))
   );
+}
+
+// Text a screen reader hears: since 2026-12-20 the card link holds an
+// aria-hidden file stem next to an sr-only full name ("bundle" + "bundle.md").
+function accessibleText(node) {
+  if (!node) return "";
+  const copy = node.cloneNode(true);
+  for (const hidden of copy.querySelectorAll("[aria-hidden='true']")) hidden.remove();
+  return copy.textContent;
 }
 
 function recordAttachmentReadiness(trace, readiness, now) {
