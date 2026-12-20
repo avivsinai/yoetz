@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.126] - 2026-12-20
 ### Added
 - API models take a reasoning effort as a model ID suffix, as the Claude and Codex CLI backends do: `openai/gpt-6.3-astra:xhigh`, `gemini/gemini-4-neon:xhigh`, `anthropic/claude-fable-5-2:max`. Claude models also get adaptive thinking.
 
@@ -13,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Yoetz no longer sends a default temperature of 0.1. Current OpenAI reasoning models rejected it with a 400 error, and Claude 5 models reject it too. `--temperature` is sent only when you set it.
 - Gemini web runs work again: gemini.google.com now labels the Neon model "Neon" instead of "4 Neon", and yoetz stopped before the upload with "Deeper analysis (4 Neon) mode is unavailable". Yoetz now accepts the label with or without a version.
 - Claude web runs no longer time out after the upload: claude.ai now shows the file name as a short visible name plus a screen-reader name, and yoetz read both as one ("promptprompt.md"). Yoetz now reads only the screen-reader name.
+
 
 ## [0.5.125] - 2026-12-16
 ### Fixed
