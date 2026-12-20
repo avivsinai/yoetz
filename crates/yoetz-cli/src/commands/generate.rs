@@ -57,6 +57,12 @@ async fn handle_generate_image(
         &config.aliases,
     );
 
+    if let (_, Some(effort)) = crate::split_http_effort(&model) {
+        return Err(anyhow!(
+            "reasoning effort `:{effort}` does not apply to generate; remove it from --model"
+        ));
+    }
+
     // Validate model against registry (generation models may not be in registry, so use allow_unknown)
     let registry_cache = registry::load_registry_with_auto_sync(&ctx.client, &ctx.config)
         .await
