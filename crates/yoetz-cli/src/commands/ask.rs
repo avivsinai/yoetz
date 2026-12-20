@@ -235,6 +235,7 @@ pub(crate) async fn handle_ask(
         let model = model_id
             .as_deref()
             .ok_or_else(|| anyhow!("model is required"))?;
+        let (direct_model, effort) = crate::split_http_effort(model);
         if video_input.is_some() && provider != "gemini" {
             return Err(anyhow!(
                 "video inputs are only supported for provider gemini"
@@ -250,10 +251,11 @@ pub(crate) async fn handle_ask(
                     &ctx.client,
                     &auth,
                     &model_prompt,
-                    model,
+                    direct_model,
                     &image_inputs,
                     response_format.clone(),
                     args.temperature,
+                    effort,
                     max_output_tokens,
                 )
                 .await?;
@@ -265,10 +267,11 @@ pub(crate) async fn handle_ask(
                     &ctx.gemini_client,
                     &auth,
                     &model_prompt,
-                    model,
+                    direct_model,
                     &image_inputs,
                     video_input.as_ref(),
                     args.temperature,
+                    effort,
                     max_output_tokens,
                 )
                 .await?;

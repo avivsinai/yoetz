@@ -83,7 +83,8 @@ pub async fn generate_content(
     model: &str,
     images: &[MediaInput],
     video: Option<&MediaInput>,
-    temperature: f32,
+    temperature: Option<f32>,
+    effort: Option<&str>,
     max_output_tokens: Option<usize>,
 ) -> Result<GeminiTextResult> {
     validate_base_url(&auth.base_url)?;
@@ -97,7 +98,13 @@ pub async fn generate_content(
         parts.push(media_part(client, auth, video).await?);
     }
 
-    let mut gen_config = serde_json::json!({ "temperature": temperature });
+    let mut gen_config = serde_json::json!({});
+    if let Some(temperature) = temperature {
+        gen_config["temperature"] = serde_json::json!(temperature);
+    }
+    if let Some(effort) = effort {
+        gen_config["thinkingConfig"] = thinking_config(model, effort);
+    }
     if let Some(max) = max_output_tokens {
         gen_config["maxOutputTokens"] = serde_json::json!(max);
     }
@@ -125,6 +132,30 @@ pub async fn generate_content(
         usage: parse_usage(&resp),
         raw: resp,
     })
+}
+
+/// The same mapping as litellm-rust uses on the text path: Gemini 1.x and
+/// 2.x take a token budget, newer models a thinking level, with `LOW` as the
+/// lowest level every Gemini 3 model accepts. The API rejects a level the
+/// model does not support.
+fn thinking_config(model: &str, effort: &str) -> Value {
+    let name = model.rsplit('/').next().unwrap_or(model);
+    if name.starts_with("gemini-1") || name.starts_with("gemini-2") {
+        let budget = match effort {
+            "none" if name.contains("2.5-pro") => 128,
+            "none" => 0,
+            "minimal" => 128,
+            "low" => 1024,
+            "medium" => 2048,
+            _ => 4096,
+        };
+        return serde_json::json!({ "thinkingBudget": budget });
+    }
+    let level = match effort {
+        "none" | "minimal" => "LOW",
+        other => &other.to_ascii_uppercase(),
+    };
+    serde_json::json!({ "thinkingLevel": level })
 }
 
 pub async fn generate_video_veo(

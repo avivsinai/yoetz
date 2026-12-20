@@ -176,6 +176,16 @@ yoetz ask -p "Summarize this clip" --video demo.mp4 --provider gemini --model "$
 
 Use `--image-mime` or `--video-mime` for signed URLs or extensionless files.
 
+### Set the reasoning effort
+
+Add `:<effort>` to an API model ID to set its reasoning effort, for example
+`--model "$MODEL_ID:xhigh"`. The words are `none`, `minimal`, `low`, `medium`,
+`high`, `xhigh`, and `max`; the provider decides which ones a model accepts
+and refuses the others. The top levels today are `max` for Claude Fable 5.x
+and Opus 5.5, `xhigh` for GPT-6 and for Gemini 4 Neon and Hydrogen. Yoetz
+sends `--temperature` only when you set it, because current reasoning models
+reject or ignore it.
+
 ### Run a council
 
 ```bash
@@ -277,8 +287,7 @@ yoetz council -p "Challenge this design" --models "cursor/$CURSOR_MODEL,$OTHER_M
 ```
 
 Through Yoetz, Cursor is text only: media, response schemas, explicit
-output-token limits, and dollar budgets fail closed. `--temperature` accepts
-only the default `0.1`.
+output-token limits, `--temperature`, and dollar budgets fail closed.
 
 ### Consult through Codex CLI
 
@@ -334,7 +343,7 @@ tools, project instructions, skills, plugins, hooks, MCP servers, slash
 commands, session persistence, and permission prompts. It never uses
 permission-bypass flags. A permission denial or a second turn means a tool was
 tried, and fails the consult. Unsupported media, response schemas, output-token
-limits, non-default temperature, and dollar budgets fail closed.
+limits, `--temperature`, and dollar budgets fail closed.
 
 Billing follows the Claude Code login. When `ANTHROPIC_API_KEY` is set in your
 environment, Claude Code uses that key and bills the API, not your
@@ -390,7 +399,7 @@ document in messages, not as files. The permission docs cover browser
 navigation and downloads, but document no action for direct `browser_*`
 controls; that is a known gap.
 
-Media, response schemas, explicit output-token limits, non-default temperature,
+Media, response schemas, explicit output-token limits, `--temperature`,
 and dollar budgets fail closed. Antigravity saves each call as a conversation;
 it has no documented no-save option, and Yoetz does not delete conversations.
 
