@@ -35,7 +35,7 @@ function makePickerPage({ initialThinking = "low", lazyThinking = false } = {}) 
   function renderMenu() {
     host.innerHTML = "";
     // The trigger chip reflects the selected model, as real Gemini does.
-    const chip = { everyday: "Everyday help", neon: "Deeper analysis 4 Neon" }[state.model] ?? state.model;
+    const chip = { everyday: "Helium", neon: "Neon" }[state.model] ?? state.model;
     trigger.textContent = chip;
     trigger.innerText = chip;
     if (!state.open) { trigger.setAttribute("aria-expanded", "false"); return; }
@@ -44,8 +44,8 @@ function makePickerPage({ initialThinking = "low", lazyThinking = false } = {}) 
     const modeMenu = doc.createElement("gem-menu");
     const models = [
       { id: "a0", label: "Auto", sub: "Adapts to your needs", key: "auto" },
-      { id: "a1", label: "Everyday help", sub: "4 Hydrogen", key: "everyday" },
-      { id: "b2", label: "Deeper analysis", sub: "4 Neon", key: "neon" }
+      { id: "a1", label: "Everyday help", sub: "Helium", key: "everyday" },
+      { id: "b2", label: "Deeper analysis", sub: "Neon", key: "neon" }
     ];
     for (const m of models) {
       const el = doc.createElement("gem-menu-item");

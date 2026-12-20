@@ -422,7 +422,7 @@ yoetz ask -p "Return JSON only" -f src/lib.rs --format json --output-final resul
 Browser recipes use web-only model surfaces from the terminal. The `chatgpt`
 recipe selects the `Latest` family at the `Pro` tier; the `claude` recipe
 selects Fable 5 with Effort Max; the `gemini` recipe selects "Deeper analysis"
-(4 Neon) with High thinking. All three fail closed: if Yoetz cannot prove the
+(Neon) with High thinking, the top level Gemini web offers. All three fail closed: if Yoetz cannot prove the
 requested model is selected, it stops instead of downgrading.
 
 The `gemini` recipe requires a connected `chrome-extension-native` instance

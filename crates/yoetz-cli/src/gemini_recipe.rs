@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use crate::web_recipe::WebModelSelectionStatus;
 
-/// The only model the Gemini recipe targets: the "Deeper analysis" row (4 Neon)
+/// The only model the Gemini recipe targets: the "Deeper analysis" row (Neon)
 /// with thinking level High. Matches `DEFAULT_MODEL` in `src/sites/gemini.js`.
 pub const GEMINI_MODEL: &str = "neon-high";
 /// The model-used string surfaced when the picker re-read proves Neon+High.
