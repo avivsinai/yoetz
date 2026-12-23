@@ -1743,6 +1743,48 @@ test("backend-api read returns the fresh final answer from the conversation mapp
   }
 });
 
+test("backend-api read returns model_metadata keys and scalar model/effort values only", async () => {
+  const { send, hooks, restore } = await loadContentScript("backend_model_metadata", "https://chatgpt.com/c/conv-123?_yoetz=run_fetch");
+  const FINAL = "Answer with backend receipt metadata.";
+  const restoreFetch = installBackendFetch({ conv: {
+    current_node: "a_final",
+    mapping: {
+      u1: { id: "u1", parent: null, children: ["a_final"], message: { author: { role: "user" }, content: { content_type: "text", parts: ["review"] }, end_turn: null } },
+      a_final: asstTextNode("a_final", "u1", FINAL, { metadata: {
+        model_slug: "gpt-6.3-astra-pro",
+        default_model_slug: "gpt-6.3-astra",
+        reasoning_effort: "high",
+        model_adjustments: { a: 1 },
+        finish_details: { type: "stop" },
+        foo_bar: "unrelated-value"
+      } })
+    }
+  }});
+  try {
+    const job = fetchJob(0);
+    await prepareFetchJob(send, hooks, job);
+    const res = await send({ type: "yoetz_fetch_conversation", job, conversation_id: "conv-123" });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const metadata = res.payload.model_metadata;
+    assert.ok(metadata, "model_metadata must be present on a backend answer node");
+    assert.deepEqual(metadata.keys, ["default_model_slug", "finish_details", "foo_bar", "model_adjustments", "model_slug", "reasoning_effort"]);
+    assert.deepEqual(metadata.values, {
+      default_model_slug: "gpt-6.3-astra",
+      model_slug: "gpt-6.3-astra-pro",
+      reasoning_effort: "high"
+    });
+    // The unrelated key is named but its value must never be carried.
+    assert.equal("foo_bar" in metadata.values, false);
+    // Object values are never carried, even for model-matching keys
+    // (model_adjustments matches /model/i).
+    assert.equal("model_adjustments" in metadata.values, false);
+    assert.equal("finish_details" in metadata.values, false);
+  } finally {
+    restoreFetch();
+    restore();
+  }
+});
+
 test("backend-api read strips ChatGPT inline citation markers from the answer", async () => {
   const { send, hooks, restore } = await loadContentScript("backend_citations", "https://chatgpt.com/c/conv-123?_yoetz=run_fetch");
   const marker = (kind, ...refs) => `\uE200${kind}\uE202${refs.join("\uE202")}\uE201`;

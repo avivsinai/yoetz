@@ -1382,6 +1382,7 @@ async function completeJobWithExtraction(job, extraction, continuationEpoch = jo
         ? job.model_used
         : (extraction.model_slug ?? job.model_used ?? null),
       model_slug: extraction.model_slug ?? null,
+      model_metadata: extraction.model_metadata ?? null,
       model_selection_status: job.model_selection_status ?? "unavailable",
       final_model_selection: job.final_model_selection ?? null,
       warnings: completionWarnings({

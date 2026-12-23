@@ -141,6 +141,10 @@ pub struct ChatgptRecipeDiagnostics {
     /// `gpt-5.6-sol-wm`). Captured for observability; it must NOT overwrite the
     /// picker-proven `model_used` label (see service-worker.js completeJobWithExtraction).
     pub model_slug: Option<String>,
+    /// yz-yri: backend conversation-API metadata receipt from the assistant
+    /// turn: sorted metadata key names plus short scalar values of model/effort
+    /// keys. Observability only; never changes model_used or selection.
+    pub model_metadata: Option<Value>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -185,6 +189,7 @@ impl ChatgptRecipeOutput {
             "assistant_turn_count": self.diagnostics.assistant_turn_count,
             "copy_button_count": self.diagnostics.copy_button_count,
             "model_slug": self.diagnostics.model_slug,
+            "model_metadata": self.diagnostics.model_metadata,
         })
     }
 
@@ -211,6 +216,7 @@ impl ChatgptRecipeOutput {
             "assistant_turn_count": self.diagnostics.assistant_turn_count,
             "copy_button_count": self.diagnostics.copy_button_count,
             "model_slug": self.diagnostics.model_slug,
+            "model_metadata": self.diagnostics.model_metadata,
         })
     }
 }
@@ -244,6 +250,7 @@ mod tests {
                 assistant_turn_count: Some(2),
                 copy_button_count: Some(1),
                 model_slug: None,
+                model_metadata: None,
             },
         };
 

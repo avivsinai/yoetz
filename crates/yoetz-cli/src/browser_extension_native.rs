@@ -4890,6 +4890,7 @@ fn parse_recipe_result(
             .get("model_slug")
             .and_then(Value::as_str)
             .map(str::to_string),
+        model_metadata: envelope.payload.get("model_metadata").cloned(),
     };
     Ok(ExtensionRecipeResult {
         response,
@@ -7899,6 +7900,10 @@ mod tests {
                 "assistant_turn_count": 2,
                 "copy_button_count": 1,
                 "model_slug": "gpt-5.6-sol-wm",
+                "model_metadata": {
+                    "keys": ["model_slug", "reasoning_effort"],
+                    "values": {"model_slug": "gpt-5.6-sol-wm", "reasoning_effort": "high"}
+                },
             }),
         );
 
@@ -7946,6 +7951,14 @@ mod tests {
             Some("gpt-5.6-sol-wm")
         );
         assert_eq!(result.model_used.as_deref(), Some("Latest Pro"));
+        // yz-yri: the backend metadata receipt rides diagnostics, beside model_slug.
+        assert_eq!(
+            result.diagnostics.model_metadata,
+            Some(json!({
+                "keys": ["model_slug", "reasoning_effort"],
+                "values": {"model_slug": "gpt-5.6-sol-wm", "reasoning_effort": "high"}
+            }))
+        );
     }
 
     #[test]

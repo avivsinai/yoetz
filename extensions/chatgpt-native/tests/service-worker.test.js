@@ -2582,7 +2582,8 @@ test("completion falls back to backend model_slug when the picker was not proven
                     has_copy_button: true,
                     turn_index: 0,
                     conversation_id: "conv-slug-fallback",
-                    model_slug: "gpt-5.6-sol-wm"
+                    model_slug: "gpt-5.6-sol-wm",
+                    model_metadata: { keys: ["model_slug"], values: { model_slug: "gpt-5.6-sol-wm" } }
                   }
                 : { method: "none", text: "", is_generating: false, assistant_count: 0, turn_index: -1 }
             };
@@ -2617,6 +2618,7 @@ test("completion falls back to backend model_slug when the picker was not proven
     // backend slug remains an observability field.
     assert.equal(complete.payload.model_used, "5.5 Instant");
     assert.equal(complete.payload.model_slug, "gpt-5.6-sol-wm");
+    assert.deepEqual(complete.payload.model_metadata, { keys: ["model_slug"], values: { model_slug: "gpt-5.6-sol-wm" } });
   } finally {
     globalThis.chrome = originalChrome;
   }
