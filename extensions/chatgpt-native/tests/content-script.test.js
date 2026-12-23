@@ -1754,7 +1754,7 @@ test("backend-api read returns model_metadata keys and scalar model/effort value
         model_slug: "gpt-6.3-astra-pro",
         default_model_slug: "gpt-6.3-astra",
         reasoning_effort: "high",
-        bpe_toxicity: { toxic: 0.1 },
+        model_adjustments: { a: 1 },
         finish_details: { type: "stop" },
         foo_bar: "unrelated-value"
       } })
@@ -1767,7 +1767,7 @@ test("backend-api read returns model_metadata keys and scalar model/effort value
     assert.equal(res.ok, true, JSON.stringify(res));
     const metadata = res.payload.model_metadata;
     assert.ok(metadata, "model_metadata must be present on a backend answer node");
-    assert.deepEqual(metadata.keys, ["bpe_toxicity", "default_model_slug", "finish_details", "foo_bar", "model_slug", "reasoning_effort"]);
+    assert.deepEqual(metadata.keys, ["default_model_slug", "finish_details", "foo_bar", "model_adjustments", "model_slug", "reasoning_effort"]);
     assert.deepEqual(metadata.values, {
       default_model_slug: "gpt-6.3-astra",
       model_slug: "gpt-6.3-astra-pro",
@@ -1775,8 +1775,9 @@ test("backend-api read returns model_metadata keys and scalar model/effort value
     });
     // The unrelated key is named but its value must never be carried.
     assert.equal("foo_bar" in metadata.values, false);
-    // Object values are never carried, even for model-matching keys.
-    assert.equal("bpe_toxicity" in metadata.values, false);
+    // Object values are never carried, even for model-matching keys
+    // (model_adjustments matches /model/i).
+    assert.equal("model_adjustments" in metadata.values, false);
     assert.equal("finish_details" in metadata.values, false);
   } finally {
     restoreFetch();
