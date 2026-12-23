@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.128] - 2026-12-23
 ### Fixed
 - ChatGPT: a failed upload is reported as `upload_failed_before_send` while Send is still disabled, instead of waiting out the send timeout and blaming the Send button; the send diagnostics now include the current attachment tile container.
+
 
 ## [0.5.127] - 2026-12-23
 ### Added
