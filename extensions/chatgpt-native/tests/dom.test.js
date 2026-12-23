@@ -1006,6 +1006,46 @@ test("yz-gcd: clickSend throws send_deadline_exceeded when beforeClick overruns 
   assert.equal(beforeClickCalled, true, "beforeClick must have been called");
 });
 
+// yz-mrn: a failed upload keeps Send disabled, so the error must surface from
+// the clickSend wait loop itself, not from verifyBeforeClick (which runs only
+// once Send is enabled). Send disabled plus the failed attachment tile from the
+// 2026-12-23 capture must throw upload_failed_before_send at once; on main the
+// loop ignores the alert and dies on the generic disabled-button message.
+test("yz-mrn: clickSend reports a failed attachment as upload_failed_before_send while Send is disabled", async () => {
+  const fs = await import("node:fs");
+  const tileHtml = await fs.promises.readFile(
+    new URL("./fixtures/chatgpt-conversation/2026-12-23-upload-failed-attachment-tile.html", import.meta.url),
+    "utf8"
+  );
+  const doc = new JSDOM(
+    `<!doctype html><html><head><title>ChatGPT</title></head><body>`
+    + `<form><div id="prompt-textarea" contenteditable="true">Review this bundle</div>`
+    + `<button data-testid="send-button" type="submit" aria-label="Send prompt" disabled>Send</button>${tileHtml}</form>`
+    + `</body></html>`
+  ).window.document;
+  // jsdom has no layout: every element reports zero client rects, which
+  // isVisible reads as hidden. Give visible elements one rect (the same
+  // affordance FakeElement provides in fake-chatgpt.test.js); elements that
+  // are genuinely hidden through hidden/aria-hidden/display:none still fail
+  // isVisible through its other checks.
+  for (const el of doc.querySelectorAll("*")) {
+    el.getClientRects = () => [{}];
+  }
+
+  await assert.rejects(
+    clickSend(doc, { timeoutMs: 5000, minTimeoutMs: 0, intervalMs: 5 }),
+    (error) => {
+      assert.equal(error.code, "upload_failed_before_send",
+        "a disabled Send button with an 'Upload failed' tile must report the upload failure, not blame the Send button");
+      assert.equal(error.phase, "send");
+      assert.equal(error.side_effect_started, true);
+      assert.equal(error.send_committed, false);
+      assert.match(error.upload_error_text, /Upload failed/);
+      return true;
+    }
+  );
+});
+
 // yz-5bc: A latest agent-turn whose text matches /may violate our usage policies/i
 // is a terminal server-side outcome. extractResponse must classify it as
 // content_policy_flagged so the wait loop fails fast instead of waiting to the

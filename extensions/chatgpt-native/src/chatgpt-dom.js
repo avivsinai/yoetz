@@ -2915,6 +2915,24 @@ export async function clickSend(root, options = {}) {
   let enabledTicks = 0;
 
   while (Date.now() - startedAt < timeoutMs) {
+    // yz-mrn: a failed upload keeps Send disabled, so verifyBeforeClick (which
+    // runs only once Send is enabled) never sees the error. Check the upload
+    // error in the wait loop itself and stop with the typed failure instead of
+    // waiting out the send timeout and blaming the Send button. Never click
+    // the tile's Retry button: the run must fail, not re-upload.
+    const uploadError = uploadErrorText(root);
+    if (uploadError) {
+      throw chatgptCommandError(
+        "upload_failed_before_send",
+        `ChatGPT reported an upload failure before send: ${uploadError}`,
+        {
+          phase: "send",
+          side_effect_started: true,
+          send_committed: false,
+          upload_error_text: uploadError
+        }
+      );
+    }
     const button = findSendButtonControl(root, { requireEnabled: true });
     if (button) {
       enabledTicks += 1;
@@ -2954,6 +2972,19 @@ export async function clickSend(root, options = {}) {
     await sleep(intervalMs);
   }
 
+  const uploadErrorAtTimeout = uploadErrorText(root);
+  if (uploadErrorAtTimeout) {
+    throw chatgptCommandError(
+      "upload_failed_before_send",
+      `ChatGPT reported an upload failure before send: ${uploadErrorAtTimeout}`,
+      {
+        phase: "send",
+        side_effect_started: true,
+        send_committed: false,
+        upload_error_text: uploadErrorAtTimeout
+      }
+    );
+  }
   if (lastCandidate) {
     throw new Error(`ChatGPT send button remained disabled (${describeElement(lastCandidate)}; ${sendReadinessDiagnostics(root)})`);
   }
@@ -4982,7 +5013,11 @@ function editableText(node) {
 
 function sendReadinessDiagnostics(root) {
   const composer = findComposer(root);
-  const attachmentTiles = Array.from(root.querySelectorAll('[class*="file-tile"], [data-testid*="attachment"]'))
+  // yz-mrn: the 2026-12-23 attachment tile lives under
+  // [data-composer-attachments]; neither [class*="file-tile"] nor
+  // [data-testid*="attachment"] matched it, so attachment_tiles was always
+  // empty in the disabled-Send diagnostics.
+  const attachmentTiles = Array.from(root.querySelectorAll('[class*="file-tile"], [data-testid*="attachment"], [data-composer-attachments]'))
     .filter((node) => isVisible(node, { allowDisabled: true }))
     .slice(0, 3)
     .map((node) => ({
