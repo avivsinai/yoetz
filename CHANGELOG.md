@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- ChatGPT run results carry `model_metadata` in diagnostics: the sorted metadata key names of the backend answer node plus short scalar values of model/effort keys, beside `model_slug`. Observability only; it never changes `model_used` or selection.
 
 ## [0.5.126] - 2026-12-20
 ### Added

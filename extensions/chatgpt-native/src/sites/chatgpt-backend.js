@@ -199,9 +199,38 @@ function resolveBackendAnswer(job, conversationId, data) {
     turn_index: Math.max(0, lineageAnswerCount - 1),
     node_id: String(answerNode.id ?? answerNode.message?.id ?? ""),
     model_slug: answerNode.message?.metadata?.model_slug ?? null,
+    model_metadata: modelMetadataOf(answerNode.message?.metadata),
     has_copy_button: false,
     copy_button_count: 0
   };
+}
+
+// yz-yri: backend receipt metadata. Observability only: names every metadata key
+// on the answer node and carries short scalar values for keys that name a model
+// or an effort. Never message text, never objects or arrays.
+const MODEL_METADATA_KEY_FILTER = /model|effort|reasoning|thinking/i;
+const MODEL_METADATA_MAX_KEYS = 100;
+const MODEL_METADATA_MAX_KEY_LENGTH = 64;
+const MODEL_METADATA_MAX_VALUE_LENGTH = 80;
+
+function modelMetadataOf(metadata) {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return null;
+  }
+  const keys = Object.keys(metadata)
+    .filter((key) => typeof key === "string" && key.length > 0 && key.length <= MODEL_METADATA_MAX_KEY_LENGTH)
+    .sort()
+    .slice(0, MODEL_METADATA_MAX_KEYS);
+  const values = {};
+  for (const key of keys) {
+    const value = metadata[key];
+    if (MODEL_METADATA_KEY_FILTER.test(key) && (typeof value === "string" || typeof value === "number" || typeof value === "boolean")) {
+      values[key] = typeof value === "string" && value.length > MODEL_METADATA_MAX_VALUE_LENGTH
+        ? value.slice(0, MODEL_METADATA_MAX_VALUE_LENGTH)
+        : value;
+    }
+  }
+  return { keys, values };
 }
 
 function isAssistantAnswerNode(message) {
