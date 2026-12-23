@@ -10,7 +10,7 @@ function geminiDoc(rel) {
   return new JSDOM(readFileSync(new URL(rel, GEMINI_FIX), "utf8"), { url: "https://gemini.google.com/app" }).window.document;
 }
 
-const TEST_CONTENT_SCRIPT_BUILD = "0.5.126";
+const TEST_CONTENT_SCRIPT_BUILD = "0.5.127";
 
 globalThis.__YOETZ_MIN_STABLE_IDLE_MS = 100;
 globalThis.__YOETZ_STABLE_IDLE_INTERVAL_MULTIPLIER = 0;
