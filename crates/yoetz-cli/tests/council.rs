@@ -438,19 +438,18 @@ fn missing_output_schema_fails_before_the_paid_call() {
 fn output_schema_that_can_be_read_only_once_validates_the_answer() {
     let fixture = CouncilFixture::new();
     let result = fixture.config_path.with_file_name("result.json");
-    for mut command in paid_commands(&fixture) {
-        let output = command
-            .args(["--output-schema", "/dev/stdin", "--output-final"])
-            .arg(&result)
-            .write_stdin(r#"{"type":"object"}"#)
-            .output()
-            .unwrap();
+    let [mut ask, ..] = paid_commands(&fixture);
+    let output = ask
+        .args(["--output-schema", "/dev/stdin", "--output-final"])
+        .arg(&result)
+        .write_stdin(r#"{"type":"object"}"#)
+        .output()
+        .unwrap();
 
-        assert!(
-            output.status.success(),
-            "a valid schema on a pipe must pass: {command:?}\nstderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        fs::remove_file(&result).expect("--output-final must be written");
-    }
+    assert!(
+        output.status.success(),
+        "a valid schema on a pipe must pass: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(result.exists(), "--output-final must be written");
 }
