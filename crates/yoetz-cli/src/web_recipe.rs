@@ -82,7 +82,8 @@ impl fmt::Display for BuiltinWebRecipe {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WebRecipeTransportPhase {
     Upload,
     Send,

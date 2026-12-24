@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
+- A web run that loses its connection or fails in the browser after the prompt was sent no longer continues on another browser transport or advises a rerun, which could submit the prompt twice. This now also holds when the native extension connection is lost, and when the live-attach daemon reports the failure, stops, or does not answer. An error from a live-attach daemon of an older version is recognized too.
+- When the native extension connection is lost and the extension does not answer the reconnect, the run fails after 60 seconds instead of waiting for up to the full `wait_timeout_ms`.
 - `ask`, `review`, `council`, `generate image` and `pricing estimate` no longer refuse a model ID that the registry does not list; the provider decides. Yoetz warns with similar IDs (`generate image` does not check the registry). A user with only `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` could not run any of that provider's models. `--allow-unknown` now always works; it silences the warning. A budget flag still refuses a model without a price.
 - `yoetz models sync` and the daily auto-sync keep the known models of a source that they could not read, and say so. Before, a sync during an OpenRouter outage deleted all its models. Auto-sync also accepts a catalog that got shorter, so new models no longer stay hidden.
 - `yoetz models frontier` without a match now says on stderr, in every output format, where the registry gets its models and what to do without an OpenRouter key.

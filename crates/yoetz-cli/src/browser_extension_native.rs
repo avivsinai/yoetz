@@ -2855,6 +2855,54 @@ fn run_extension_recipe_with_reconnect(
     token: &str,
     start_payload: Value,
 ) -> Result<ProtocolEnvelope> {
+    let mut phase = None;
+    let result = drive_extension_recipe(
+        format,
+        lease,
+        selector,
+        recipe,
+        run_id,
+        wait_timeout_ms,
+        inactivity_cap,
+        files,
+        token,
+        start_payload,
+        &mut phase,
+    );
+    let Some(phase) = phase else {
+        return result;
+    };
+    let err = match result {
+        Err(err) => err,
+        // A native host that restarted after the send does not know about it and
+        // can report `side_effect_started: false`.
+        Ok(envelope) if phase != ChatgptTransportPhase::Upload => match envelope.kind.as_str() {
+            "job_error" => job_error_for_recipe(envelope, recipe),
+            "job_cancel" => job_cancel_error(envelope, recipe),
+            _ => return Ok(envelope),
+        },
+        Ok(envelope) => return Ok(envelope),
+    };
+    Err(crate::web_recipe::mark_terminal_fallback_phase(
+        err, recipe, phase,
+    ))
+}
+
+/// `phase` is `None` until the extension may have the job, then the last phase
+/// the job can have reached.
+fn drive_extension_recipe(
+    format: OutputFormat,
+    lease: &ExtensionRecipeLease,
+    selector: ExtensionInstanceSelector<'_>,
+    recipe: BuiltinWebRecipe,
+    run_id: &str,
+    wait_timeout_ms: u64,
+    inactivity_cap: Duration,
+    files: &[BundleInfo],
+    token: &str,
+    start_payload: Value,
+    phase: &mut Option<ChatgptTransportPhase>,
+) -> Result<ProtocolEnvelope> {
     let workspace_id = workspace_id()?;
     // yz-qth: the native host handles exactly one frame per local connection,
     // so each (re)start of a job uses a fresh connection and job id.
@@ -2879,6 +2927,7 @@ fn run_extension_recipe_with_reconnect(
         Ok((job_id, stream))
     };
     let (mut job_id, mut stream) = start_job()?;
+    *phase = Some(ChatgptTransportPhase::Upload);
     let mut pacing_waits = 0;
 
     let started = Instant::now();
@@ -2900,7 +2949,16 @@ fn run_extension_recipe_with_reconnect(
             Ok(envelope) => {
                 validate_inbound_envelope(&envelope)?;
                 match envelope.kind.as_str() {
-                    "job_progress" => emit_progress(format, &envelope)?,
+                    "job_progress" => {
+                        match envelope.payload.get("phase").and_then(Value::as_str) {
+                            Some("prompt_sent") => *phase = Some(ChatgptTransportPhase::Send),
+                            Some("waiting_response" | "response_observed") => {
+                                *phase = Some(ChatgptTransportPhase::WaitResponse);
+                            }
+                            _ => {}
+                        }
+                        emit_progress(format, &envelope)?;
+                    }
                     "job_error" if pacing_waits < TAB_PACING_MAX_WAITS => {
                         let Some(wait) = tab_pacing_min_gap_wait(&envelope.payload) else {
                             return Ok(envelope);
@@ -2914,7 +2972,9 @@ fn run_extension_recipe_with_reconnect(
                             wait.as_secs_f64()
                         );
                         thread::sleep(wait);
+                        *phase = None;
                         (job_id, stream) = start_job()?;
+                        *phase = Some(ChatgptTransportPhase::Upload);
                     }
                     "job_complete" | "job_error" | "job_cancel" => return Ok(envelope),
                     other => {
@@ -2928,6 +2988,10 @@ fn run_extension_recipe_with_reconnect(
                 eprintln!(
                     "warning: chrome-extension-native local client disconnected for {job_id}; reconnecting without resubmitting the job"
                 );
+                // The prompt can be sent while no `prompt_sent` event reaches the CLI.
+                if *phase == Some(ChatgptTransportPhase::Upload) {
+                    *phase = Some(ChatgptTransportPhase::Send);
+                }
                 let (reconnected, first) = reconnect_recipe_stream(
                     lease,
                     selector,
@@ -2937,7 +3001,7 @@ fn run_extension_recipe_with_reconnect(
                     &workspace_id,
                     files,
                     token,
-                    wait_timeout_ms,
+                    RECIPE_RECONNECT_WINDOW.min(inactivity_cap),
                 )?;
                 stream = reconnected;
                 pending = first;
@@ -3006,16 +3070,16 @@ fn reconnect_recipe_stream(
     workspace_id: &str,
     files: &[BundleInfo],
     token: &str,
-    wait_timeout_ms: u64,
+    window: Duration,
 ) -> Result<(SocketStream, Option<ProtocolEnvelope>)> {
     let bundle = &files[0];
-    let deadline = Instant::now() + RECIPE_RECONNECT_WINDOW;
+    let deadline = Instant::now() + window;
     let mut last_error = anyhow!("no connected native host instance was available");
     loop {
         if Instant::now() >= deadline {
             return Err(last_error).context(format!(
                 "chrome-extension-native could not reconnect job {job_id} within {}s; the original job was not resubmitted",
-                RECIPE_RECONNECT_WINDOW.as_secs()
+                window.as_secs()
             ));
         }
         match select_extension_instance(&lease.paths, selector).and_then(|instance| {
@@ -3029,7 +3093,6 @@ fn reconnect_recipe_stream(
             }
             let mut stream = connect_socket(&instance.socket_path)
                 .with_context(|| format!("connect {}", instance.socket_path.display()))?;
-            set_recipe_read_timeout(&stream, wait_timeout_ms)?;
             let reconnect = ProtocolEnvelope::new_with_workspace(
                 "reconnect",
                 Some(job_id.to_string()),
@@ -3049,8 +3112,9 @@ fn reconnect_recipe_stream(
             write_json_frame(&mut stream, &reconnect)
                 .context("send chrome-extension-native reconnect")?;
             loop {
-                let response = read_json_frame(&mut stream)
-                    .context("read chrome-extension-native reconnect confirmation")?;
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let response = read_recipe_frame(&mut stream, remaining)
+                    .context("the extension did not confirm the reconnect")?;
                 validate_inbound_envelope(&response)?;
                 match response.kind.as_str() {
                     "job_progress" | "heartbeat" => continue,
@@ -3106,6 +3170,8 @@ fn reconnect_recipe_stream(
 }
 
 fn read_recipe_frame(stream: &mut SocketStream, timeout: Duration) -> Result<ProtocolEnvelope> {
+    // A zero socket timeout is an error, not an expired one.
+    let timeout = timeout.max(Duration::from_millis(1));
     if let Err(error) = stream.set_read_timeout(Some(timeout)) {
         // Darwin may reject SO_RCVTIMEO after the bridge has closed even
         // though its final frames are still queued. Drain only available
@@ -3125,14 +3191,6 @@ fn read_recipe_frame(stream: &mut SocketStream, timeout: Duration) -> Result<Pro
         return Err(error).context("set recipe read timeout");
     }
     read_json_frame(stream)
-}
-
-fn set_recipe_read_timeout(stream: &SocketStream, wait_timeout_ms: u64) -> Result<()> {
-    let timeout = Duration::from_millis(wait_timeout_ms).saturating_add(RECIPE_READ_GRACE);
-    stream
-        .set_read_timeout(Some(timeout))
-        .context("set recipe read timeout for reconnect stream")?;
-    Ok(())
 }
 
 fn is_recipe_disconnect_error(error: &anyhow::Error) -> bool {
@@ -3218,7 +3276,7 @@ fn wedged_channel_hint(paths: &ExtensionPaths) -> String {
         None => "no bridge heartbeat recorded".to_string(),
     };
     format!(
-        "{freshness}. The extension command channel appears wedged; recovery: reload the Yoetz extension in chrome://extensions (toggle off/on) or restart Chrome, then retry"
+        "{freshness}. The extension command channel appears wedged; recovery: reload the Yoetz extension in chrome://extensions (toggle off/on) or restart Chrome"
     )
 }
 
@@ -4700,7 +4758,7 @@ fn send_control_job_with_recipe(
             // yz-y0p: a control timeout with a live bridge means the extension
             // never answered; say so instead of a bare os error 35.
             Err(error) if is_socket_timeout(&error) => bail!(
-                "timed out waiting for chrome-extension-native `{kind}`: {}",
+                "timed out waiting for chrome-extension-native `{kind}`: {}, then retry",
                 wedged_channel_hint(&paths)
             ),
             Err(error) => {
@@ -7632,6 +7690,195 @@ mod tests {
 
         assert_eq!(envelope.kind, "job_complete");
         server.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    fn connected_recipe_fixture(
+        dir: &TempDir,
+    ) -> (ExtensionRecipeLease, std::os::unix::net::UnixListener) {
+        let instances_dir = dir.path().join(INSTANCES_DIRNAME);
+        fs::create_dir_all(&instances_dir).unwrap();
+        let paths = ExtensionPaths {
+            state_dir: dir.path().to_path_buf(),
+            instances_dir,
+            manifest_path: dir.path().join("manifest.json"),
+            wrapper_path: dir.path().join("wrapper"),
+            socket_path: dir.path().join("native.sock"),
+            token_path: dir.path().join(TOKEN_FILENAME),
+            status_path: dir.path().join("status.json"),
+        };
+        let managed_version = format!("{YOETZ_CLI_VERSION}.1");
+        let managed_dir = managed_chatgpt_extension_dir().unwrap();
+        fs::create_dir_all(&managed_dir).unwrap();
+        fs::write(
+            managed_dir.join("manifest.json"),
+            format!("{{\"version\":\"{managed_version}\"}}\n"),
+        )
+        .unwrap();
+        let socket =
+            instance_socket_path_for_base(&paths, &paths.socket_path, "native_fixture", true);
+        native_host_unix::ensure_socket_parent_path(&paths, &socket).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let instance = ExtensionInstanceStatus {
+            native_instance_id: "native_fixture".to_string(),
+            socket_path: socket,
+            pid: process::id(),
+            extension_instance_id: Some("ext_fixture".to_string()),
+            extension_version: Some(managed_version),
+            profile_email: None,
+            profile_id: None,
+            recipes: vec!["chatgpt".to_string()],
+            capabilities: vec![NATIVE_JOB_COMMANDS_CAPABILITY.to_string()],
+            protocol_version: PROTOCOL_VERSION,
+            last_seen_ms: 1,
+            cooldown_until_ms: None,
+        };
+        write_instance_fixture(&paths, instance.clone());
+        let lock_file = File::create(dir.path().join("recipe.lock")).unwrap();
+        let lease = ExtensionRecipeLease {
+            _lifecycle_lock: ExtensionLifecycleLock { _file: lock_file },
+            paths,
+            instance,
+            recipe: BuiltinWebRecipe::Chatgpt,
+        };
+        (lease, listener)
+    }
+
+    #[cfg(unix)]
+    fn run_fixture_recipe(
+        lease: &ExtensionRecipeLease,
+        inactivity_cap: Duration,
+    ) -> Result<ProtocolEnvelope> {
+        let bundle = BundleInfo {
+            path: PathBuf::from("bundle.md"),
+            file_name: "bundle.md".to_string(),
+            size: 1,
+            mime: "text/markdown".to_string(),
+        };
+        run_extension_recipe_with_reconnect(
+            OutputFormat::Json,
+            lease,
+            reconnect_selector_for_instance(&lease.instance),
+            BuiltinWebRecipe::Chatgpt,
+            "run_fixture",
+            60_000,
+            inactivity_cap,
+            std::slice::from_ref(&bundle),
+            "token",
+            json!({}),
+        )
+    }
+
+    #[cfg(unix)]
+    fn job_frame(kind: &str, request: &ProtocolEnvelope, payload: Value) -> ProtocolEnvelope {
+        ProtocolEnvelope::new_with_workspace(
+            kind,
+            request.job_id.clone(),
+            request.run_id.clone(),
+            request.workspace_id.clone(),
+            payload,
+        )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[serial]
+    fn recipe_failure_after_prompt_sent_is_terminal() {
+        let dir = TempDir::new().unwrap();
+        let _state_guard = EnvGuard::set("YOETZ_DIR", dir.path());
+        let (lease, listener) = connected_recipe_fixture(&dir);
+        let endings = [
+            "broken stream",
+            "host refusal",
+            "host refusal after an unseen send",
+        ];
+        let server = thread::spawn(move || {
+            for ending in endings {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut start = read_json_frame(&mut client).unwrap();
+                if ending == "host refusal after an unseen send" {
+                    drop(client);
+                    // The instance liveness check connects without a frame.
+                    (client, start) = loop {
+                        let (mut next, _) = listener.accept().unwrap();
+                        if let Ok(reconnect) = read_json_frame(&mut next) {
+                            break (next, reconnect);
+                        }
+                    };
+                } else {
+                    write_json_frame(
+                        &mut client,
+                        &job_frame("job_progress", &start, json!({"phase": "prompt_sent"})),
+                    )
+                    .unwrap();
+                }
+                // A restarted host has no memory of the send.
+                let mut last = job_frame(
+                    "job_error",
+                    &start,
+                    json!({"code": "route_conflict", "side_effect_started": false}),
+                );
+                if ending == "broken stream" {
+                    last.protocol_version += 1;
+                }
+                write_json_frame(&mut client, &last).unwrap();
+            }
+        });
+
+        let phases = endings.map(|_| {
+            let err = match run_fixture_recipe(&lease, Duration::from_secs(5)) {
+                Ok(envelope) => job_error(envelope),
+                Err(err) => err,
+            };
+            crate::web_recipe::terminal_fallback_marker(&err)
+        });
+
+        server.join().unwrap();
+        assert_eq!(
+            phases,
+            [Some((BuiltinWebRecipe::Chatgpt, ChatgptTransportPhase::Send)); 3],
+            "a failure after the prompt was sent must stop the transport fallback"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[serial]
+    fn unanswered_reconnect_ends_with_the_reconnect_window() {
+        let dir = TempDir::new().unwrap();
+        let _state_guard = EnvGuard::set("YOETZ_DIR", dir.path());
+        let (lease, listener) = connected_recipe_fixture(&dir);
+        let (gave_up, cli_gave_up) = std::sync::mpsc::channel::<()>();
+        thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            read_json_frame(&mut client).unwrap();
+            drop(client);
+            loop {
+                let (mut client, _) = listener.accept().unwrap();
+                // The instance liveness check connects without a frame.
+                let Ok(reconnect) = read_json_frame(&mut client) else {
+                    continue;
+                };
+                // Answer only long after the window, so a CLI that ignores the
+                // window gets a result instead of hanging the test.
+                let _ = cli_gave_up.recv_timeout(Duration::from_secs(3));
+                let _ = write_json_frame(
+                    &mut client,
+                    &job_frame("job_complete", &reconnect, json!({"is_final": true})),
+                );
+                break;
+            }
+        });
+
+        let result = run_fixture_recipe(&lease, Duration::from_secs(1));
+
+        drop(gave_up);
+        let err = result.expect_err("an unanswered reconnect must end with the reconnect window");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("the original job was not resubmitted"),
+            "{text}"
+        );
     }
 
     #[test]

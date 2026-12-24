@@ -414,7 +414,7 @@ async fn run_attached_recipe_inner(
                 .cloned()
                 .unwrap_or(serde_json::Value::Null)
         ))
-        .with_chatgpt_phase(chatgpt_recipe::ChatgptTransportPhase::PostCompletion);
+        .with_chatgpt_phase(chatgpt_recipe::ChatgptTransportPhase::Send);
     }
     let expected_model_selection_status = match ctx.model_strategy {
         chatgpt_recipe::ChatgptModelStrategy::Select => {

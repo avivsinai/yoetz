@@ -38,6 +38,10 @@ pub(crate) fn classify_terminal_fallback_phase_message(
     message: &str,
 ) -> Option<ChatgptTransportPhase> {
     let message = message.to_ascii_lowercase();
+    // Refused before the run started; the rest quotes how an earlier run ended.
+    if message.contains("automatic chrome reattach is disabled") {
+        return None;
+    }
     const PHASE_NEEDLES: &[(&[&str], ChatgptTransportPhase)] = &[
         (
             &["chatgpt_wait_response"],
@@ -81,6 +85,25 @@ pub(crate) fn classify_terminal_fallback_phase_message(
         (
             &["unexpected chatgpt send status"],
             ChatgptTransportPhase::Send,
+        ),
+        // The text of `WebRecipeTerminalFallbackError`, for an error whose type
+        // was lost: a live-attach daemon older than this CLI, or a CDP failure
+        // that wraps the marked error.
+        (
+            &["chatgpt upload phase failed after browser side effects"],
+            ChatgptTransportPhase::Upload,
+        ),
+        (
+            &["chatgpt send phase failed after browser side effects"],
+            ChatgptTransportPhase::Send,
+        ),
+        (
+            &["chatgpt wait_response phase failed after browser side effects"],
+            ChatgptTransportPhase::WaitResponse,
+        ),
+        (
+            &["chatgpt post_completion phase failed after browser side effects"],
+            ChatgptTransportPhase::PostCompletion,
         ),
     ];
 
@@ -314,6 +337,11 @@ mod tests {
                 anyhow!("recipe step 9 (chatgpt_wait_response) failed: timed out waiting for ChatGPT response"),
                 ChatgptTransportPhase::WaitResponse,
             ),
+            // As a live-attach daemon older than the client sends it: text only.
+            (
+                anyhow!("ChatGPT wait_response phase failed after browser side effects; automatic transport fallback is disabled: ChatGPT response did not complete within 1000ms"),
+                ChatgptTransportPhase::WaitResponse,
+            ),
         ];
 
         for (err, expected) in cases {
@@ -324,6 +352,11 @@ mod tests {
     #[test]
     fn terminal_fallback_phase_does_not_classify_pre_delivery_errors() {
         let err = anyhow!("recipe step 3 (chatgpt_select_model) failed: model selector not found");
+
+        assert_eq!(terminal_fallback_phase(&err), None);
+
+        // The daemon refuses a new run and quotes how the previous one ended.
+        let err = anyhow!("automatic Chrome reattach is disabled for live-attach target `t` because endpoint `e` previously failed: ChatGPT wait_response phase failed after browser side effects; automatic transport fallback is disabled");
 
         assert_eq!(terminal_fallback_phase(&err), None);
     }
