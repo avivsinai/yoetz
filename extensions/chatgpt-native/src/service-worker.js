@@ -4631,6 +4631,12 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
         && extractionHasRenderedContent(extraction)
       ) {
         job.rate_limit_modal_dismiss_attempted = true;
+        // The cooldown now blocks every backend read. Latch the job pending,
+        // as after a 429, so an interim caption cannot complete it meanwhile,
+        // even if the worker restarts during the dismiss.
+        job.backend_api_pending = true;
+        job.backend_api_unanswered = false;
+        job.backend_api_detail = "backend reads paused after the rate-limit modal";
         await persistJob(job);
         let dismissResult = null;
         try {
@@ -4677,11 +4683,6 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
             // existing wait-loop legs. Mark the job so completeJobWithExtraction
             // carries rate_limit_modal_dismissed when it eventually completes.
             job.rate_limit_modal_dismissed = true;
-            // The cooldown now blocks every backend read. Latch the job pending,
-            // as after a 429, so an interim caption cannot complete it meanwhile.
-            job.backend_api_pending = true;
-            job.backend_api_unanswered = false;
-            job.backend_api_detail = "backend reads paused after the rate-limit modal";
             await persistJob(job);
             // Do NOT fabricate a `last` observation — `last` still holds the
             // previous honest poll and runs after this branch. Just continue.
