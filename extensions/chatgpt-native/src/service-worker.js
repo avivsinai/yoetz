@@ -4624,7 +4624,7 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
       // answer, attempt ONE dismiss of the 'Got it' button to recover the
       // paid-for answer. Fail-closed constraints: wait_response only, rendered
       // content present, one dismiss per job, click is never proof, cooldown
-      // stays armed, never pre-send, do not read /backend-api/conversation.
+      // stays armed, never pre-send, no backend read until the cooldown ends.
       if (
         extraction.manual_handoff?.state === "rate_limited"
         && !job.rate_limit_modal_dismiss_attempted
