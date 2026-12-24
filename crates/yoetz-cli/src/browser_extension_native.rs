@@ -2889,7 +2889,7 @@ fn run_extension_recipe_with_reconnect(
 }
 
 /// `phase` is `None` until the extension may have the job, then the last phase
-/// the job is known to have reached.
+/// the job can have reached.
 fn drive_extension_recipe(
     format: OutputFormat,
     lease: &ExtensionRecipeLease,
@@ -2988,6 +2988,10 @@ fn drive_extension_recipe(
                 eprintln!(
                     "warning: chrome-extension-native local client disconnected for {job_id}; reconnecting without resubmitting the job"
                 );
+                // The prompt can be sent while no `prompt_sent` event reaches the CLI.
+                if *phase == Some(ChatgptTransportPhase::Upload) {
+                    *phase = Some(ChatgptTransportPhase::Send);
+                }
                 let (reconnected, first) = reconnect_recipe_stream(
                     lease,
                     selector,
@@ -7783,15 +7787,31 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let _state_guard = EnvGuard::set("YOETZ_DIR", dir.path());
         let (lease, listener) = connected_recipe_fixture(&dir);
+        let endings = [
+            "broken stream",
+            "host refusal",
+            "host refusal after an unseen send",
+        ];
         let server = thread::spawn(move || {
-            for ending in ["broken stream", "host refusal"] {
+            for ending in endings {
                 let (mut client, _) = listener.accept().unwrap();
-                let start = read_json_frame(&mut client).unwrap();
-                write_json_frame(
-                    &mut client,
-                    &job_frame("job_progress", &start, json!({"phase": "prompt_sent"})),
-                )
-                .unwrap();
+                let mut start = read_json_frame(&mut client).unwrap();
+                if ending == "host refusal after an unseen send" {
+                    drop(client);
+                    // The instance liveness check connects without a frame.
+                    (client, start) = loop {
+                        let (mut next, _) = listener.accept().unwrap();
+                        if let Ok(reconnect) = read_json_frame(&mut next) {
+                            break (next, reconnect);
+                        }
+                    };
+                } else {
+                    write_json_frame(
+                        &mut client,
+                        &job_frame("job_progress", &start, json!({"phase": "prompt_sent"})),
+                    )
+                    .unwrap();
+                }
                 // A restarted host has no memory of the send.
                 let mut last = job_frame(
                     "job_error",
@@ -7805,7 +7825,7 @@ mod tests {
             }
         });
 
-        let phases = ["broken stream", "host refusal"].map(|_| {
+        let phases = endings.map(|_| {
             let err = match run_fixture_recipe(&lease, Duration::from_secs(5)) {
                 Ok(envelope) => job_error(envelope),
                 Err(err) => err,
@@ -7816,7 +7836,7 @@ mod tests {
         server.join().unwrap();
         assert_eq!(
             phases,
-            [Some((BuiltinWebRecipe::Chatgpt, ChatgptTransportPhase::Send)); 2],
+            [Some((BuiltinWebRecipe::Chatgpt, ChatgptTransportPhase::Send)); 3],
             "a failure after the prompt was sent must stop the transport fallback"
         );
     }

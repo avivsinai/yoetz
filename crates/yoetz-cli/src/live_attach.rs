@@ -5275,34 +5275,34 @@ mod tests {
     }
 
     #[test]
-    fn daemon_that_dies_during_a_recipe_is_terminal() {
+    fn recipe_without_an_answer_or_with_a_terminal_phase_field_is_terminal() {
+        let answers = [
+            "",
+            r#"{"type":"error","message":"boom","terminal_phase":"wait_response"}"#,
+        ];
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let err = runtime.block_on(async {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-            let metadata = test_daemon_metadata(&listener);
-            let server = tokio::spawn(async move {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut line = String::new();
-                AsyncBufReader::new(socket)
-                    .read_line(&mut line)
+        let phases = answers.map(|answer| {
+            runtime.block_on(async {
+                let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+                let metadata = test_daemon_metadata(&listener);
+                let server = tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut reader = AsyncBufReader::new(socket);
+                    reader.read_line(&mut String::new()).await.unwrap();
+                    reader.write_all(answer.as_bytes()).await.unwrap();
+                });
+                let target = test_target(
+                    "browser-id:dead",
+                    "ws://127.0.0.1:9222/devtools/browser/dead",
+                );
+                let err = daemon_round_trip(&metadata, recipe_request(target))
                     .await
-                    .unwrap();
-            });
-            let target = test_target(
-                "browser-id:dead",
-                "ws://127.0.0.1:9222/devtools/browser/dead",
-            );
-            let err = daemon_round_trip(&metadata, recipe_request(target))
-                .await
-                .expect_err("a dead daemon cannot answer");
-            server.await.unwrap();
-            err
+                    .expect_err("the recipe should fail");
+                server.await.unwrap();
+                chatgpt_recipe::terminal_fallback_phase(&err)
+            })
         });
-        assert_eq!(
-            chatgpt_recipe::terminal_fallback_phase(&err),
-            Some(chatgpt_recipe::ChatgptTransportPhase::WaitResponse),
-            "{err:#}"
-        );
+        assert_eq!(phases, [Some(ChatgptTransportPhase::WaitResponse); 2]);
     }
 
     fn spawn_unresponsive_server() -> (String, mpsc::Sender<()>, thread::JoinHandle<()>) {
