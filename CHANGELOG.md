@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- `ask`, `review`, `council`, `generate image` and `pricing estimate` no longer refuse a model ID that the registry does not list: yoetz warns with similar IDs and the provider decides. A user with only `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` could not run any of that provider's models. `--allow-unknown` now always works; it silences the warning. A budget flag still refuses a model without a price.
+- `yoetz models sync` and the daily auto-sync keep the known models of a source that they could not read, and say so. Before, a sync during an OpenRouter outage deleted all its models. Auto-sync also accepts a catalog that got shorter, so new models no longer stay hidden.
+- `yoetz models frontier` without a match now says on stderr, in every output format, where the registry gets its models and what to do without an OpenRouter key.
 
 ## [0.5.128] - 2026-12-23
 ### Fixed

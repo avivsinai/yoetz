@@ -78,8 +78,6 @@ fn is_cache_stale(path: &Path, config: &Config) -> bool {
 }
 
 /// Load registry, auto-syncing if stale or corrupt.
-/// Only overwrites the cache if the new registry is at least as large as the old one,
-/// preventing degraded data from replacing a healthy cache.
 pub async fn load_registry_with_auto_sync(
     client: &Client,
     config: &Config,
@@ -90,31 +88,18 @@ pub async fn load_registry_with_auto_sync(
 
     let needs_sync = cache_corrupt || is_registry_stale(config);
     if needs_sync {
-        match fetch_registry(client, config).await {
+        match fetch_registry(client, config, cached.as_ref()).await {
             Ok(fetch) => {
-                let new_count = fetch.registry.models.len();
-                let old_count = cached.as_ref().map_or(0, |r| r.models.len());
-
-                if new_count >= old_count || cached.is_none() || cache_corrupt {
-                    if let Err(e) = save_registry_cache(&fetch.registry) {
-                        eprintln!("auto-sync: failed to save registry: {e}");
-                    } else {
-                        eprintln!("auto-sync: registry refreshed ({new_count} models)");
-                    }
-                    return Ok(Some(fetch.registry));
-                } else {
-                    // New registry is smaller (degraded fetch) — keep old cache, log warning.
-                    // Touch mtime so we don't re-fetch on every subsequent invocation.
-                    touch_registry_cache();
-                    eprintln!(
-                        "auto-sync: fetched {new_count} models (had {old_count}); \
-                         keeping cached registry (run `yoetz models sync` to force)"
-                    );
-                    for w in &fetch.warnings {
-                        eprintln!("auto-sync: {w}");
-                    }
-                    return Ok(cached);
+                for w in &fetch.warnings {
+                    eprintln!("auto-sync: {w}");
                 }
+                let count = fetch.registry.models.len();
+                if let Err(e) = save_registry_cache(&fetch.registry) {
+                    eprintln!("auto-sync: failed to save registry: {e}");
+                } else {
+                    eprintln!("auto-sync: registry refreshed ({count} models)");
+                }
+                return Ok(Some(fetch.registry));
             }
             Err(e) => {
                 // Touch mtime to avoid re-fetching on every invocation during outages.
@@ -148,7 +133,13 @@ pub fn save_registry_cache(registry: &ModelRegistry) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub async fn fetch_registry(client: &Client, config: &Config) -> Result<RegistryFetchResult> {
+/// Build the registry from every source. A source that cannot be read keeps its
+/// rows from `cached`, and `warnings` says so.
+pub async fn fetch_registry(
+    client: &Client,
+    config: &Config,
+    cached: Option<&ModelRegistry>,
+) -> Result<RegistryFetchResult> {
     let mut registry = ModelRegistry::default();
     let mut warnings = Vec::new();
     let mut openrouter_live_ids: Option<HashSet<String>> = None;
@@ -166,27 +157,39 @@ pub async fn fetch_registry(client: &Client, config: &Config) -> Result<Registry
             let org_registry: ModelRegistry = serde_json::from_str(&content)?;
             registry.merge(org_registry);
         } else {
-            warnings.push(format!("org registry not found: {org_path}"));
+            let kept = keep_cached_rows(&mut registry, cached, |provider| {
+                !matches!(provider, Some("openrouter" | "litellm"))
+            });
+            warnings.push(format!("org registry not found: {org_path}{kept}"));
         }
     }
 
     match fetch_openrouter(client, config).await {
-        Ok(Some(openrouter)) => {
+        Ok(Some(openrouter)) if !openrouter.live_ids.is_empty() => {
             openrouter_live_ids = merge_openrouter_catalog(&mut registry, openrouter);
-            if openrouter_live_ids.is_none() {
-                warnings.push(
-                    "openrouter returned empty catalog; authoritative prune skipped".to_string(),
-                );
-            }
         }
-        Ok(None) => warnings.push("openrouter skipped: missing API key".to_string()),
-        Err(err) => warnings.push(format!("openrouter failed: {err}")),
+        not_read => {
+            let reason = match not_read {
+                Ok(Some(_)) => "openrouter returned an empty catalog".to_string(),
+                Ok(None) => "openrouter skipped: missing API key".to_string(),
+                Err(err) => format!("openrouter failed: {err}"),
+            };
+            let kept = keep_cached_rows(&mut registry, cached, |p| p == Some("openrouter"));
+            warnings.push(format!("{reason}{kept}"));
+        }
     }
 
     match fetch_litellm(client, config).await {
-        Ok(Some(litellm)) => registry.merge(litellm),
-        Ok(None) => warnings.push("litellm skipped: missing API key".to_string()),
-        Err(err) => warnings.push(format!("litellm failed: {err}")),
+        Ok(Some(litellm)) if !litellm.models.is_empty() => registry.merge(litellm),
+        not_read => {
+            let reason = match not_read {
+                Ok(Some(_)) => "litellm returned an empty catalog".to_string(),
+                Ok(None) => "litellm skipped: not configured".to_string(),
+                Err(err) => format!("litellm failed: {err}"),
+            };
+            let kept = keep_cached_rows(&mut registry, cached, |p| p == Some("litellm"));
+            warnings.push(format!("{reason}{kept}"));
+        }
     }
 
     prune_openrouter_to_live_catalog(&mut registry, openrouter_live_ids.as_ref());
@@ -202,6 +205,36 @@ pub async fn fetch_registry(client: &Client, config: &Config) -> Result<Registry
     registry.rebuild_index();
 
     Ok(RegistryFetchResult { registry, warnings })
+}
+
+/// Merge the cached rows of a source that could not be read, and return the
+/// "kept" note for its warning. A cached copy of an embedded row is not kept, so
+/// a new yoetz version still updates it; only live OpenRouter rows have a date.
+fn keep_cached_rows(
+    registry: &mut ModelRegistry,
+    cached: Option<&ModelRegistry>,
+    from_source: impl Fn(Option<&str>) -> bool,
+) -> String {
+    let mut rows = ModelRegistry::default();
+    rows.models = cached
+        .into_iter()
+        .flat_map(|cached| &cached.models)
+        .filter(|row| from_source(row.provider.as_deref()))
+        .filter(|row| {
+            row.created.is_some()
+                || registry
+                    .find(&row.id)
+                    .is_none_or(|listed| listed.provider != row.provider)
+        })
+        .cloned()
+        .collect();
+    let kept = rows.models.len();
+    registry.merge(rows);
+    if kept == 0 {
+        String::new()
+    } else {
+        format!("; kept {kept} cached models")
+    }
 }
 
 fn embedded_gemini_registry() -> Result<ModelRegistry> {
@@ -302,13 +335,11 @@ async fn fetch_litellm(client: &Client, config: &Config) -> Result<Option<ModelR
         }
     }
 
-    if let Some(err) = last_err {
-        return Err(err);
-    }
-    if api_key.is_none() {
+    // Without any LiteLLM setting, the localhost URLs above are only a probe.
+    if api_key.is_none() && provider.is_none() && config.registry.litellm_models_url.is_none() {
         return Ok(None);
     }
-    Ok(None)
+    last_err.map_or(Ok(None), Err)
 }
 
 fn parse_openrouter_models(value: &Value) -> OpenRouterCatalog {
@@ -845,7 +876,7 @@ mod tests {
             },
         );
 
-        let fetch = fetch_registry(&Client::new(), &config).await.unwrap();
+        let fetch = fetch_registry(&Client::new(), &config, None).await.unwrap();
 
         assert!(fetch
             .registry

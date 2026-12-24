@@ -113,7 +113,7 @@ struct Cli {
     #[arg(long, global = true, default_value = "180")]
     timeout_secs: u64,
 
-    /// Allow unrecognized model IDs (for self-hosted models not in the registry)
+    /// Do not warn about a model ID that is not in the registry (for self-hosted models)
     #[arg(long, global = true)]
     allow_unknown: bool,
 
@@ -10499,46 +10499,32 @@ mod tests {
     }
 }
 
-/// Validate a model ID against the registry.
-///
-/// - Exact match: pass.
-/// - Fuzzy matches: error with "Did you mean?" suggestions.
-/// - No matches at all: error with sync hint.
-///
-/// When `allow_unknown` is true, unknown models pass silently (for self-hosted models).
-pub(crate) fn validate_model_or_suggest(
+/// Warn on stderr when a model ID is not in the registry, with similar IDs.
+/// The provider decides which models exist, so this never refuses one.
+/// `allow_unknown` silences the warning.
+pub(crate) fn warn_unknown_model(
     model_id: &str,
     registry: Option<&yoetz_core::registry::ModelRegistry>,
     allow_unknown: bool,
-) -> Result<()> {
+) {
     let Some(registry) = registry else {
-        return Ok(());
+        return;
     };
-    // Exact match found — all good
-    if registry.find(model_id).is_some() {
-        return Ok(());
+    if allow_unknown || registry.find(model_id).is_some() {
+        return;
     }
-    // Try fuzzy search
-    let matches = fuzzy::fuzzy_search(registry, model_id, 3);
-    if matches.is_empty() {
-        if allow_unknown {
-            return Ok(());
-        }
-        return Err(anyhow!(
-            "model '{}' not found in registry.\n\
-             Hint: run `yoetz models sync` to update the registry, \
-             or use --allow-unknown for self-hosted models.",
-            model_id,
-        ));
-    }
-    let suggestions: Vec<String> = matches.iter().map(|m| m.id.clone()).collect();
-    Err(anyhow!(
-        "model '{}' not found in registry. Did you mean: {}?\n\
-         Hint: run `yoetz models resolve {}` to search, or `yoetz models sync` to update the registry.",
-        model_id,
-        suggestions.join(", "),
-        model_id,
-    ))
+    let suggestions: Vec<String> = fuzzy::fuzzy_search(registry, model_id, 3)
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    let hint = if suggestions.is_empty() {
+        String::new()
+    } else {
+        format!(" Did you mean: {}?", suggestions.join(", "))
+    };
+    eprintln!(
+        "warning: model '{model_id}' is not in the registry; its price and limits are unknown.{hint}"
+    );
 }
 
 async fn call_litellm(
