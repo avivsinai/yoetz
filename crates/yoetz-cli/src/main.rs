@@ -129,13 +129,18 @@ struct AppContext {
     gemini_litellm: std::sync::Arc<LiteLLM>,
     litellm: std::sync::Arc<LiteLLM>,
     output_final: Option<PathBuf>,
-    output_schema: Option<PathBuf>,
+    output_schema: Option<OutputSchema>,
     debug: bool,
     allow_unknown: bool,
     timeout_duration: Duration,
     cursor_discovery:
         std::sync::Arc<tokio::sync::OnceCell<providers::cursor::CursorDiscoveryOutcome>>,
     agy_discovery: std::sync::Arc<tokio::sync::OnceCell<providers::agy::AgyDiscoveryOutcome>>,
+}
+
+struct OutputSchema {
+    path: PathBuf,
+    validator: Validator,
 }
 
 #[derive(Subcommand)]
@@ -1373,10 +1378,9 @@ async fn main() -> Result<()> {
         }
     }
 
-    if let Some(schema_path) = &cli.output_schema {
-        // A bad schema must fail here, before a paid call.
-        load_output_schema(schema_path)?;
-    }
+    // Read the schema once, before a paid call: a bad one must fail here, and a
+    // pipe cannot be read again.
+    let output_schema = cli.output_schema.map(OutputSchema::load).transpose()?;
 
     let client = build_client(cli.timeout_secs)?;
     let gemini_client =
@@ -1391,7 +1395,7 @@ async fn main() -> Result<()> {
         gemini_litellm,
         litellm,
         output_final: cli.output_final,
-        output_schema: cli.output_schema,
+        output_schema,
         debug: cli.debug,
         allow_unknown: cli.allow_unknown,
         timeout_duration: Duration::from_secs(cli.timeout_secs),
@@ -6252,8 +6256,8 @@ fn maybe_write_output<T: Serialize>(ctx: &AppContext, value: &T) -> Result<()> {
         return Ok(());
     }
     let json = serde_json::to_value(value)?;
-    if let Some(schema_path) = ctx.output_schema.as_ref() {
-        validate_output_schema(schema_path, &json)?;
+    if let Some(schema) = ctx.output_schema.as_ref() {
+        schema.validate(&json)?;
     }
     if let Some(path) = ctx.output_final.as_ref() {
         if let Some(parent) = path.parent() {
@@ -6264,24 +6268,26 @@ fn maybe_write_output<T: Serialize>(ctx: &AppContext, value: &T) -> Result<()> {
     Ok(())
 }
 
-fn load_output_schema(path: &std::path::Path) -> Result<Validator> {
-    let schema_text =
-        fs::read_to_string(path).with_context(|| format!("read schema {}", path.display()))?;
-    let schema_json: Value = serde_json::from_str(&schema_text)
-        .with_context(|| format!("invalid schema {}", path.display()))?;
-    Validator::new(&schema_json).map_err(|e| anyhow!("invalid schema {}: {e}", path.display()))
-}
-
-fn validate_output_schema(path: &std::path::Path, value: &Value) -> Result<()> {
-    let result = load_output_schema(path)?.validate(value);
-    if let Err(err) = result {
-        return Err(anyhow!(
-            "output does not match schema {}: {}",
-            path.display(),
-            err
-        ));
+impl OutputSchema {
+    fn load(path: PathBuf) -> Result<Self> {
+        let schema_text =
+            fs::read_to_string(&path).with_context(|| format!("read schema {}", path.display()))?;
+        let schema_json: Value = serde_json::from_str(&schema_text)
+            .with_context(|| format!("invalid schema {}", path.display()))?;
+        let validator = Validator::new(&schema_json)
+            .map_err(|e| anyhow!("invalid schema {}: {e}", path.display()))?;
+        Ok(Self { path, validator })
     }
-    Ok(())
+
+    fn validate(&self, value: &Value) -> Result<()> {
+        self.validator.validate(value).map_err(|err| {
+            anyhow!(
+                "output does not match schema {}: {}",
+                self.path.display(),
+                err
+            )
+        })
+    }
 }
 
 fn resolve_prompt(prompt: Option<String>, prompt_file: Option<PathBuf>) -> Result<String> {
@@ -6977,7 +6983,10 @@ mod tests {
         )
         .unwrap();
 
-        validate_output_schema(&schema_path, &json!({"ok": true})).unwrap();
+        OutputSchema::load(schema_path.clone())
+            .unwrap()
+            .validate(&json!({"ok": true}))
+            .unwrap();
     }
 
     #[test]
@@ -6986,7 +6995,10 @@ mod tests {
         let schema_path = dir.path().join("schema.json");
         fs::write(&schema_path, r#"{"type":"integer"}"#).unwrap();
 
-        let error = validate_output_schema(&schema_path, &json!("not-an-integer")).unwrap_err();
+        let error = OutputSchema::load(schema_path.clone())
+            .unwrap()
+            .validate(&json!("not-an-integer"))
+            .unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -7007,7 +7019,10 @@ mod tests {
         )
         .unwrap();
 
-        let error = validate_output_schema(&schema_path, &json!({})).unwrap_err();
+        let error = OutputSchema::load(schema_path.clone())
+            .unwrap()
+            .validate(&json!({}))
+            .unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -7024,7 +7039,10 @@ mod tests {
         let schema_path = dir.path().join("schema.json");
         fs::write(&schema_path, r#"{"type":"integer","multipleOf":4}"#).unwrap();
 
-        let error = validate_output_schema(&schema_path, &json!(u64::MAX)).unwrap_err();
+        let error = OutputSchema::load(schema_path.clone())
+            .unwrap()
+            .validate(&json!(u64::MAX))
+            .unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -7072,7 +7090,10 @@ mod tests {
         )
         .unwrap();
 
-        validate_output_schema(&schema_path, &json!([1, "x"])).unwrap();
+        OutputSchema::load(schema_path.clone())
+            .unwrap()
+            .validate(&json!([1, "x"]))
+            .unwrap();
     }
 
     #[test]

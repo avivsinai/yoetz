@@ -19,7 +19,7 @@ struct CouncilFixture {
     config_path: PathBuf,
     state_dir: PathBuf,
     requests: Arc<Mutex<Vec<String>>>,
-    saved_before_slow_answer: Arc<Mutex<Option<bool>>>,
+    saved_while_waiting: Arc<Mutex<Option<bool>>>,
 }
 
 impl CouncilFixture {
@@ -28,16 +28,18 @@ impl CouncilFixture {
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
-        let saved_before_slow_answer = Arc::new(Mutex::new(None));
-        let saved = Arc::clone(&saved_before_slow_answer);
+        let saved_while_waiting = Arc::new(Mutex::new(None));
+        let saved = Arc::clone(&saved_while_waiting);
         let dir = tempfile::tempdir().unwrap();
         let state_dir = dir.path().join("state");
         let sessions = state_dir.join("sessions");
         let answer = move |mut stream: TcpStream| {
             let request = read_http_request(&mut stream);
             seen.lock().unwrap().push(request.clone());
-            if request.contains("slow-model") {
-                *saved.lock().unwrap() = Some(wait_for_two_saved_answers(&sessions));
+            let cost_lookup = request.starts_with("GET /openrouter/v1/generation");
+            if request.contains("slow-model") || cost_lookup {
+                let both_saved = wait_for_two_saved_answers(&sessions);
+                saved.lock().unwrap().get_or_insert(both_saved);
             }
             let (status, body) = if request.contains("fail-model") {
                 (
@@ -49,6 +51,8 @@ impl CouncilFixture {
                         }
                     }),
                 )
+            } else if cost_lookup {
+                ("200 OK", serde_json::json!({"data": {"total_cost": 0.5}}))
             } else {
                 (
                     "200 OK",
@@ -71,9 +75,14 @@ impl CouncilFixture {
                 )
             };
             let body = body.to_string();
+            let cost_header = if request.contains(" /openrouter/") {
+                ""
+            } else {
+                "x-litellm-response-cost: 0.25\r\n"
+            };
             write!(
                     stream,
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nx-litellm-response-cost: 0.25\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{cost_header}content-length: {}\r\nconnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )
@@ -96,6 +105,10 @@ base_url = "http://{address}/v1"
 api_key_env = "MOCK_API_KEY"
 kind = "openai_compatible"
 
+[providers.openrouter]
+base_url = "http://{address}/openrouter/v1"
+api_key_env = "MOCK_API_KEY"
+
 [registry]
 auto_sync_secs = 0
 "#
@@ -108,7 +121,7 @@ auto_sync_secs = 0
             config_path,
             state_dir,
             requests,
-            saved_before_slow_answer,
+            saved_while_waiting,
         }
     }
 
@@ -162,9 +175,11 @@ fn wait_for_two_saved_answers(sessions: &Path) -> bool {
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         let saved = fs::read_dir(sessions).unwrap().flatten().any(|session| {
-            let models = session.path().join("models");
-            models.join("success-model.json").exists()
-                && models.join("success-model-2.json").exists()
+            let models = fs::read_dir(session.path().join("models"));
+            let answers = models.into_iter().flatten().flatten().filter(|file| {
+                fs::read_to_string(file.path()).is_ok_and(|text| text.contains("successful answer"))
+            });
+            answers.count() == 2
         });
         if saved {
             return true;
@@ -330,11 +345,38 @@ fn council_saves_each_answer_before_the_slowest_member_ends() {
         .unwrap();
 
     assert_eq!(
-        *fixture.saved_before_slow_answer.lock().unwrap(),
+        *fixture.saved_while_waiting.lock().unwrap(),
         Some(true),
         "both finished answers must be on disk while the slow member still runs"
     );
     assert_eq!(parse_stdout(&output)["summary"]["succeeded"], 3);
+}
+
+#[test]
+fn council_saves_every_answer_before_a_cost_lookup_ends() {
+    let fixture = CouncilFixture::new();
+    let output = fixture
+        .yoetz()
+        .args(["council", "--prompt", "compare", "--provider", "openrouter"])
+        .args(["--models", "openrouter/x/a,openrouter/x/b"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        *fixture.saved_while_waiting.lock().unwrap(),
+        Some(true),
+        "both paid answers must be on disk while the first cost lookup is open"
+    );
+    let payload = parse_stdout(&output);
+    assert_eq!(payload["summary"]["cost_usd"], 1.0);
+    assert_eq!(payload["usage"]["cost_usd"], 1.0);
+    let session_dir = Path::new(payload["artifacts"]["session_dir"].as_str().unwrap());
+    for name in ["openrouter-x-a.json", "openrouter-x-b.json"] {
+        let saved: Value =
+            serde_json::from_slice(&fs::read(session_dir.join("models").join(name)).unwrap())
+                .unwrap();
+        assert_eq!(saved["usage"]["cost_usd"], 0.5);
+    }
 }
 
 fn paid_commands(fixture: &CouncilFixture) -> [Command; 3] {
@@ -389,4 +431,26 @@ fn missing_output_schema_fails_before_the_paid_call() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("no-such-schema.json"));
     }
     assert_eq!(fixture.request_bodies().len(), 0, "no paid call");
+}
+
+#[cfg(unix)]
+#[test]
+fn output_schema_that_can_be_read_only_once_validates_the_answer() {
+    let fixture = CouncilFixture::new();
+    let result = fixture.config_path.with_file_name("result.json");
+    for mut command in paid_commands(&fixture) {
+        let output = command
+            .args(["--output-schema", "/dev/stdin", "--output-final"])
+            .arg(&result)
+            .write_stdin(r#"{"type":"object"}"#)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "a valid schema on a pipe must pass: {command:?}\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::remove_file(&result).expect("--output-final must be written");
+    }
 }

@@ -295,35 +295,18 @@ pub(crate) async fn handle_council(
                     if usage.cost_usd.is_none() {
                         usage.cost_usd = call.header_cost;
                     }
-                    let mut result = CouncilModelResult {
+                    let result = CouncilModelResult {
                         model: model.clone(),
                         content: call.content,
                         usage,
                         pricing: per_model_pricing[idx].clone(),
                         response_id: call.response_id,
                     };
-                    // Save the paid answer now: the run can be stopped while
-                    // the cost lookup or a slower member is still open.
-                    let save = |result: &CouncilModelResult| {
-                        write_model_artifact(
-                            &session.path,
-                            &artifact_names[idx],
-                            &successful_model_artifact(model.clone(), provider.clone(), result),
-                        );
-                    };
-                    save(&result);
-                    if result.usage.cost_usd.is_none() && provider == "openrouter" {
-                        if let Some(id) = result.response_id.as_deref() {
-                            if let Ok(cost) =
-                                crate::fetch_openrouter_cost(&ctx.client, config, id).await
-                            {
-                                result.usage.cost_usd = cost;
-                                save(&result);
-                            }
-                        }
-                    }
-
-                    total_usage = add_usage(total_usage, &result.usage);
+                    write_model_artifact(
+                        &session.path,
+                        &artifact_names[idx],
+                        &successful_model_artifact(model, provider, &result),
+                    );
                     ordered[idx] = Some(result);
                 }
                 Ok(Err((idx, model, provider, err))) => {
@@ -366,7 +349,27 @@ pub(crate) async fn handle_council(
             }
         }
 
-        results = ordered.into_iter().flatten().collect();
+        // A cost lookup can be slow: start it only when every answer is saved.
+        for (idx, result) in ordered.into_iter().enumerate() {
+            let Some(mut result) = result else {
+                continue;
+            };
+            let (model, provider) = &resolved_models[idx];
+            if result.usage.cost_usd.is_none() && provider == "openrouter" {
+                if let Some(id) = result.response_id.as_deref() {
+                    if let Ok(cost) = crate::fetch_openrouter_cost(&ctx.client, config, id).await {
+                        result.usage.cost_usd = cost;
+                        write_model_artifact(
+                            &session.path,
+                            &artifact_names[idx],
+                            &successful_model_artifact(model.clone(), provider.clone(), &result),
+                        );
+                    }
+                }
+            }
+            total_usage = add_usage(total_usage, &result.usage);
+            results.push(result);
+        }
     }
 
     if results.is_empty() && !errors.is_empty() {
