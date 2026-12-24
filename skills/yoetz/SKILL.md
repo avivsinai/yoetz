@@ -75,7 +75,8 @@ test -n "$MODEL_ID" || { echo "no model resolved; see the yoetz message above" >
   LiteLLM proxy. Only Google (Gemini, Vertex) models are built in.
 
 With only a direct key such as `OPENAI_API_KEY`, these lookups find no OpenAI
-model and `models sync` does not change that. Ask the user for the ID, or take
+model and `models sync` does not change that. The fuzzy lookups can return a
+model of another family instead, so check the family of a returned ID. Ask the user for the ID, or take
 it from the provider's own model list, and pass it with `--provider openai`.
 Yoetz warns that the ID is not in the registry and sends the request. It has no
 price for it, so `--max-cost-usd` and `--daily-budget-usd` refuse the run.
