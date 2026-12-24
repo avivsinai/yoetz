@@ -245,7 +245,7 @@ Failures come back as an error code; the code is what you act on:
 
 | Error code | `completion_reason` | Action |
 |------------|---------------------|--------|
-| `response_timeout` | `timeout` | If `still_generating: true`, the answer will finish in the tab: resume with `--var conversation=<id>` or inspect. Else inspect. With `rate_limit_modal_dismissed: true`, the rate limit ended the wait: hard stop, ask a human. |
+| `response_timeout` | `timeout` | If `still_generating: true`, the answer will finish in the tab: resume with `--var conversation=<id>` or inspect. Else inspect. If the message says `paused after the rate-limit modal`, the rate limit still holds: hard stop, ask a human. |
 | `response_finality_stalled` | `non_streaming_turn_with_persistent_stop` | Inspect the tab; do not rerun. |
 | `response_extraction_failed` | `final_affordance_without_scoped_text` | Inspect. A tiny or cut fragment in the tab = unusable answer; a full answer in the tab = extraction miss. Report which. |
 | `content_policy_flagged` | `content_policy_flagged` | Rephrase; do not resend the same prompt. |

@@ -5091,7 +5091,6 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
     side_effect_started: true,
     completion_reason: "timeout",
     still_generating: stillGenerating,
-    rate_limit_modal_dismissed: job.rate_limit_modal_dismissed === true ? true : undefined,
     timeout_ms: timeoutMs,
     inspect_command: inspectCommand,
     baseline_method: job.response_baseline?.method ?? "none",

@@ -13136,7 +13136,7 @@ test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observat
     port.emit(envelope("job_start", "job_tpo_dismiss", {
       prompt: "test prompt",
       wait_interval_ms: 50,
-      wait_timeout_ms: 600
+      wait_timeout_ms: 1000
     }));
 
     await eventually(() => port.messages.some((m) =>
@@ -13155,7 +13155,7 @@ test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observat
     await eventually(() => port.messages.some(isTerminal));
     const terminal = port.messages.find(isTerminal);
     assert.equal(terminal.payload.code, "response_timeout", "the page alone must not complete the run");
-    assert.equal(terminal.payload.rate_limit_modal_dismissed, true, "must record the dismiss");
+    assert.match(terminal.payload.message, /backend reads paused after the rate-limit modal/);
 
     // The observation-site arm must have armed the cooldown despite the
     // dismiss: storage throttle_until_ms in the future.
