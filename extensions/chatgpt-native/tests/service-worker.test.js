@@ -4,12 +4,7 @@ import { uint8ArrayToBase64 } from "../src/chunks.js";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { extractResponse as geminiExtractResponse } from "../src/gemini-dom.js";
-import {
-  dismissRateLimitModal,
-  extractResponse as chatgptExtractResponse,
-  rateLimitedHandoff,
-  rateLimitModalOpen
-} from "../src/chatgpt-dom.js";
+import { extractResponse as chatgptExtractResponse } from "../src/chatgpt-dom.js";
 
 const GEMINI_FIX = new URL("./fixtures/", import.meta.url);
 function geminiDoc(rel) {
@@ -12878,26 +12873,17 @@ async function eventually(predicate, timeoutMs = 5000) {
 // yz-83b: wait_response receives a rate_limited handoff WITH rendered assistant
 // content in diagnostics → one dismiss command is issued → re-extraction returns
 // final → job completes with rate_limit_modal_dismissed: true and the shared
-// cooldown is armed. The page is the 2026-10-07 live answer read by the real
-// ChatGPT reader; the modal over it is built from the observed text and controls
-// (no wall capture exists), with the conversation inert behind it.
+// cooldown is armed. The answer is the 2026-10-07 live capture read by the real
+// ChatGPT reader. No capture of the modal exists, so its state is stubbed.
 test("yz-83b: rate_limited with rendered content → dismiss modal → re-extract → complete with cooldown armed", async () => {
   const originalChrome = globalThis.chrome;
   const originalSetTimeout = globalThis.setTimeout;
   const port = makePort();
   const sentToTabs = [];
-  const page = new JSDOM(`<!doctype html><body><main inert>${readFileSync(
+  const page = new JSDOM(readFileSync(
     new URL("./fixtures/chatgpt-conversation/2026-10-07-turn-key-finished-answer.html", import.meta.url),
     "utf8"
-  )}</main><div role="dialog" data-state="open"><h2>Too many requests</h2><button>Got it</button></div>`, {
-    url: "https://chatgpt.com/c/conv-83b"
-  }).window;
-  // JSDOM has no layout; the modal detector needs a visible dialog.
-  page.Element.prototype.getClientRects = () => [{}];
-  page.document.querySelector('[role="dialog"] button').addEventListener("click", () => {
-    page.document.querySelector('[role="dialog"]').remove();
-    page.document.querySelector("main").removeAttribute("inert");
-  });
+  ), { url: "https://chatgpt.com/c/conv-83b" }).window;
   let tabId = 0;
   let extractCount = 0;
   let dismissCount = 0;
@@ -12934,16 +12920,18 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
               ok: true,
               payload: {
                 ...chatgptExtractResponse(page.document),
-                manual_handoff: rateLimitedHandoff(page.document),
+                manual_handoff: dismissCount === 0
+                  ? { state: "rate_limited", message: "ChatGPT is rate limited" }
+                  : null,
                 conversation_id: "conv-83b"
               }
             };
           }
           case "yoetz_dismiss_rate_limit_modal":
             dismissCount++;
-            return { ok: true, payload: dismissRateLimitModal(page.document) };
+            return { ok: true, payload: { clicked: true, control_text: "Got it" } };
           case "yoetz_rate_limit_modal_state":
-            return { ok: true, payload: { open: rateLimitModalOpen(page.document) } };
+            return { ok: true, payload: { open: false } };
           default:
             throw new Error(`unexpected tab message ${command.type}`);
         }

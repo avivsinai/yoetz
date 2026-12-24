@@ -4965,7 +4965,9 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
         renderRefreshCandidateSinceMs = Date.now();
       }
       renderRefreshStableForMs = Date.now() - renderRefreshCandidateSinceMs;
+      // A refresh is a page load: never add one after the rate-limit modal.
       if (renderRefreshStableForMs >= MIN_RENDER_FREEZE_IDLE_MS
+          && !job.rate_limit_modal_dismissed
           && completion.canRefreshFrozenRender(job, MAX_RENDER_REFRESH_ATTEMPTS)) {
         await refreshFrozenRender(job, extraction, renderRefreshStableForMs, continuationEpoch);
         if (!jobContinuationIsLive(job, continuationEpoch)) {
@@ -5815,7 +5817,7 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
     }
     if (!job.backend_api_pending && String(error?.code ?? "").startsWith("backend_api_")) {
       job.backend_api_pending = true;
-      job.backend_api_unanswered = true;
+      job.backend_api_unanswered ??= true;
     }
     if (job.backend_api_pending) {
       // Transient fetch failures keep the DOM barred, and none ends the job
