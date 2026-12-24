@@ -6593,6 +6593,45 @@ test("a backend outage while ChatGPT is still generating does not end the run", 
   assert.equal(terminal.payload.response, FINAL);
 });
 
+test("an interim caption after a dismissed rate-limit modal does not complete the run", async () => {
+  const CAPTION = "Checking the bundle, then I will write the review.";
+  const FINAL = "No blockers.";
+  const provisionalId = "WEB:job_modal_first";
+  const previousBase = globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS;
+  // Longer than the DOM confirm window, so the caption could win.
+  globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS = 1000;
+  let polls = 0;
+  try {
+    const terminal = await runBackendReadCase({
+      jobId: "job_modal_first",
+      submittedConversationId: provisionalId,
+      extraction: () => {
+        polls += 1;
+        return {
+          text: CAPTION,
+          is_generating: false,
+          has_copy_button: true,
+          ...(polls === 1 && {
+            manual_handoff: { state: "rate_limited", message: "ChatGPT is rate limited" },
+            diagnostics: { counts: { assistant_roles: 1 } }
+          }),
+          ...(polls <= 3 && { conversation_id: provisionalId })
+        };
+      },
+      read: () => ({ node_fresh: true, text: FINAL })
+    });
+    assert.equal(terminal.payload.response, FINAL);
+    assert.equal(terminal.payload.finality_anchor, "backend_api");
+    assert.equal(terminal.payload.rate_limit_modal_dismissed, true);
+  } finally {
+    if (previousBase === undefined) {
+      delete globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS;
+    } else {
+      globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS = previousBase;
+    }
+  }
+});
+
 test("service worker refreshes a frozen render while backend finality is pending", async () => {
   const originalChrome = globalThis.chrome;
   const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
@@ -11486,7 +11525,7 @@ test("service worker still fails receiving_file jobs after a restart when the ta
 
 // Runs one ChatGPT job to its terminal message. `read(count)` answers the
 // count-th backend read; null means the read failed.
-async function runBackendReadCase({ jobId, extraction, read }) {
+async function runBackendReadCase({ jobId, extraction, read, submittedConversationId = `conv-${jobId}` }) {
   const originalChrome = globalThis.chrome;
   const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
   globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = 100;
@@ -11511,7 +11550,11 @@ async function runBackendReadCase({ jobId, extraction, read }) {
             return { ok: true, payload: { filename: message.file.filename, size: 4 } };
           case "yoetz_send_prompt":
             sent = true;
-            return { ok: true, payload: { sent: true, conversation_id: conversationId, submitted_assistant_count: 0 } };
+            return { ok: true, payload: { sent: true, conversation_id: submittedConversationId, submitted_assistant_count: 0 } };
+          case "yoetz_dismiss_rate_limit_modal":
+            return { ok: true, payload: { clicked: true } };
+          case "yoetz_rate_limit_modal_state":
+            return { ok: true, payload: { open: false } };
           case "yoetz_fetch_conversation": {
             readCount += 1;
             const answer = read(readCount);
@@ -12871,23 +12914,25 @@ async function eventually(predicate, timeoutMs = 5000) {
 }
 
 // yz-83b: wait_response receives a rate_limited handoff WITH rendered assistant
-// content in diagnostics → one dismiss command is issued → re-extraction returns
-// final → job completes with rate_limit_modal_dismissed: true and the shared
-// cooldown is armed. The answer is the 2026-10-07 live capture read by the real
-// ChatGPT reader. No capture of the modal exists, so its state is stubbed.
-test("yz-83b: rate_limited with rendered content → dismiss modal → re-extract → complete with cooldown armed", async () => {
+// content in diagnostics → one dismiss command is issued → the first backend read
+// after the cooldown proves the answer → job completes with
+// rate_limit_modal_dismissed: true. The answer is the 2026-10-07 live capture
+// read by the real ChatGPT reader. No capture of the modal exists, so its state
+// is stubbed.
+test("yz-83b: rate_limited with rendered content → dismiss modal → cooldown ends → backend proves the answer → complete", async () => {
   const originalChrome = globalThis.chrome;
   const originalSetTimeout = globalThis.setTimeout;
   const port = makePort();
   const sentToTabs = [];
-  const page = new JSDOM(readFileSync(
+  const answer = chatgptExtractResponse(new JSDOM(readFileSync(
     new URL("./fixtures/chatgpt-conversation/2026-10-07-turn-key-finished-answer.html", import.meta.url),
     "utf8"
-  ), { url: "https://chatgpt.com/c/conv-83b" }).window;
+  ), { url: "https://chatgpt.com/c/conv-83b" }).window.document);
   let tabId = 0;
   let extractCount = 0;
   let dismissCount = 0;
 
+  globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS = 500;
   globalThis.setTimeout = (fn, _ms, ...args) => originalSetTimeout(fn, 0, ...args);
   globalThis.chrome = chromeStub({
     port,
@@ -12919,7 +12964,7 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
             return {
               ok: true,
               payload: {
-                ...chatgptExtractResponse(page.document),
+                ...answer,
                 manual_handoff: dismissCount === 0
                   ? { state: "rate_limited", message: "ChatGPT is rate limited" }
                   : null,
@@ -12930,6 +12975,18 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
           case "yoetz_dismiss_rate_limit_modal":
             dismissCount++;
             return { ok: true, payload: { clicked: true, control_text: "Got it" } };
+          case "yoetz_fetch_conversation":
+            return {
+              ok: true,
+              payload: {
+                method: "backend_api",
+                node_fresh: true,
+                is_generating: false,
+                node_id: "answer-node",
+                conversation_id: "conv-83b",
+                text: answer.text
+              }
+            };
           case "yoetz_rate_limit_modal_state":
             return { ok: true, payload: { open: false } };
           default:
@@ -12967,6 +13024,7 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
     assert.equal(complete.payload.code, undefined, "job should complete, not error");
     assert.equal(complete.payload.rate_limit_modal_dismissed, true, "must record the dismiss");
     assert.match(complete.payload.response, /^safe to merge\./);
+    assert.equal(complete.payload.finality_anchor, "backend_api", "the page alone is no proof during the cooldown");
 
     // Exactly one dismiss command was issued
     assert.equal(dismissCount, 1, "exactly one dismiss per job");
@@ -12981,14 +13039,15 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
   } finally {
     globalThis.chrome = originalChrome;
     globalThis.setTimeout = originalSetTimeout;
+    delete globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS;
   }
 });
 
 // yz-tpo test 4: the wait_response rate_limited modal observation arms the
-// cooldown even when the yz-83b dismiss salvages the answer — the
-// dismiss-success path continues the wait loop and completes without ever
-// reaching failJob, so without the observation-site arm nothing would arm and
-// the next job_start would open a tab against a live wall.
+// cooldown when the yz-83b dismiss succeeds — that path continues the wait
+// loop, and no later step arms the cooldown, so without the observation-site
+// arm the next job_start would open a tab against a live wall. The cooldown
+// outlasts this run, so the run ends at its deadline and names the modal.
 test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observation site)", async () => {
   const originalChrome = globalThis.chrome;
   const originalSetTimeout = globalThis.setTimeout;
@@ -13018,7 +13077,7 @@ test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observat
           case "yoetz_extract_response": {
             extractCount++;
             // Call 1: pre-send baseline; call 2: rate_limited handoff with
-            // rendered content; call 3+: salvaged final answer.
+            // rendered content; call 3+: copyable text without backend proof.
             if (extractCount === 1) {
               return {
                 ok: true,
@@ -13077,7 +13136,7 @@ test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observat
     port.emit(envelope("job_start", "job_tpo_dismiss", {
       prompt: "test prompt",
       wait_interval_ms: 50,
-      wait_timeout_ms: 5000
+      wait_timeout_ms: 600
     }));
 
     await eventually(() => port.messages.some((m) =>
@@ -13092,15 +13151,14 @@ test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observat
       bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
     }));
 
-    // The dismiss salvages the answer: the job COMPLETES (never reaches
-    // failJob).
-    await eventually(() => port.messages.some((m) => m.type === "job_complete"), 8000);
-    const complete = port.messages.find((m) => m.type === "job_complete");
-    assert.equal(complete.payload.code, undefined, "job should complete, not error");
-    assert.equal(complete.payload.rate_limit_modal_dismissed, true, "must record the dismiss");
+    const isTerminal = (m) => m.type === "job_complete" || m.type === "job_error";
+    await eventually(() => port.messages.some(isTerminal));
+    const terminal = port.messages.find(isTerminal);
+    assert.equal(terminal.payload.code, "response_timeout", "the page alone must not complete the run");
+    assert.equal(terminal.payload.rate_limit_modal_dismissed, true, "must record the dismiss");
 
     // The observation-site arm must have armed the cooldown despite the
-    // success: storage throttle_until_ms in the future.
+    // dismiss: storage throttle_until_ms in the future.
     const cooldown = await readCooldownState("chatgpt");
     assert.notEqual(cooldown, null, "cooldown state must exist in storage.session");
     assert.ok(

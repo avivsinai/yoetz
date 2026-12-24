@@ -4677,6 +4677,11 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
             // existing wait-loop legs. Mark the job so completeJobWithExtraction
             // carries rate_limit_modal_dismissed when it eventually completes.
             job.rate_limit_modal_dismissed = true;
+            // The cooldown now blocks every backend read. Latch the job pending,
+            // as after a 429, so an interim caption cannot complete it meanwhile.
+            job.backend_api_pending = true;
+            job.backend_api_unanswered = false;
+            job.backend_api_detail = "backend reads paused after the rate-limit modal";
             await persistJob(job);
             // Do NOT fabricate a `last` observation — `last` still holds the
             // previous honest poll and runs after this branch. Just continue.
@@ -5085,6 +5090,7 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
     side_effect_started: true,
     completion_reason: "timeout",
     still_generating: stillGenerating,
+    rate_limit_modal_dismissed: job.rate_limit_modal_dismissed === true ? true : undefined,
     timeout_ms: timeoutMs,
     inspect_command: inspectCommand,
     baseline_method: job.response_baseline?.method ?? "none",
@@ -5645,12 +5651,14 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
   if (!completion.supportsBackendApiFallback || job?.backend_api_disabled) {
     return null;
   }
-  const conversationId = conversationIdForJob(job, domExtraction);
-  if (!domExtraction
-      || domExtraction.manual_handoff
-      || !conversationId
-      || adapter.isProvisionalConversationId(conversationId)) {
+  if (!domExtraction || domExtraction.manual_handoff) {
     return null;
+  }
+  const conversationId = conversationIdForJob(job, domExtraction);
+  if (!conversationId || adapter.isProvisionalConversationId(conversationId)) {
+    return job.backend_api_pending
+      ? backendApiPendingExtraction(job, domExtraction)
+      : null;
   }
   // DOM generation state is a useful rendering hint, not an authority boundary.
   // A settled reasoning-recap widget can be misclassified as still generating

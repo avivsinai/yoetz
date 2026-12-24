@@ -183,7 +183,8 @@ quota lock, `effort_options_disabled`) all fail closed.
   control completes a run only when the backend never answered (three failed
   reads and an idle page) or cannot be read yet (a provisional conversation
   id). Once the backend has answered or throttled a read, the same loss fails
-  the run.
+  the run. A dismissed rate-limit modal counts as a throttled read, also while
+  the id is provisional.
 - Hidden tabs: ChatGPT defers hydration in background tabs. The visibility
   shim (injected only into `?_yoetz=` tabs) presents the page as visible and
   delivers the IntersectionObserver and idle callbacks Chrome withholds;
