@@ -6575,6 +6575,27 @@ test("one failed first backend read does not let an interim caption complete the
   assert.equal(terminal.payload.finality_anchor, "backend_api");
 });
 
+test("an interim caption does not complete a run whose first backend read the shared cooldown refuses", async () => {
+  // Short enough for a render refresh, which would load the page again.
+  const CAPTION = "Checking the bundle.";
+  const FINAL = "No blockers.";
+  const terminal = await runBackendReadCase({
+    jobId: "job_first_read_refused",
+    // A parallel run meets the wall after this run got its tab. The cooldown is
+    // longer than the DOM confirm window, so the caption could win.
+    onSend: () => writeGateState("chatgpt", { throttle_until_ms: Date.now() + 1000 }),
+    extraction: () => ({
+      text: CAPTION,
+      is_generating: false,
+      has_copy_button: true,
+      diagnostics: { counts: { stop_controls: 0 } }
+    }),
+    read: () => ({ node_fresh: true, text: FINAL })
+  });
+  assert.equal(terminal.payload.response, FINAL, `run ended with ${JSON.stringify(terminal.payload.message ?? null)}`);
+  assert.equal(terminal.payload.finality_anchor, "backend_api");
+});
+
 test("a backend outage while ChatGPT is still generating does not end the run", async () => {
   const FINAL = "The answer that arrived after the outage.";
   let reads = 0;
@@ -11525,7 +11546,7 @@ test("service worker still fails receiving_file jobs after a restart when the ta
 
 // Runs one ChatGPT job to its terminal message. `read(count)` answers the
 // count-th backend read; null means the read failed.
-async function runBackendReadCase({ jobId, extraction, read, submittedConversationId = `conv-${jobId}` }) {
+async function runBackendReadCase({ jobId, extraction, read, onSend = null, submittedConversationId = `conv-${jobId}` }) {
   const originalChrome = globalThis.chrome;
   const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
   globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = 100;
@@ -11550,6 +11571,7 @@ async function runBackendReadCase({ jobId, extraction, read, submittedConversati
             return { ok: true, payload: { filename: message.file.filename, size: 4 } };
           case "yoetz_send_prompt":
             sent = true;
+            await onSend?.();
             return { ok: true, payload: { sent: true, conversation_id: submittedConversationId, submitted_assistant_count: 0 } };
           case "yoetz_dismiss_rate_limit_modal":
             return { ok: true, payload: { clicked: true } };
@@ -14592,6 +14614,7 @@ test("yz-esc: a job completing while a cooldown is still holding does not reset 
   const originalSetTimeout = globalThis.setTimeout;
   const port = makePort();
   let tabId = 0;
+  let backendReads = 0;
   const sentJobs = new Set();
   globalThis.setTimeout = (fn, _ms, ...args) => originalSetTimeout(fn, 0, ...args);
   globalThis.chrome = chromeStub({
@@ -14612,18 +14635,6 @@ test("yz-esc: a job completing while a cooldown is still holding does not reset 
             return { ok: true, payload: { filename: command.file.filename, size: 4 } };
           case "yoetz_send_prompt":
             sentJobs.add(command.job.job_id);
-            // The wall rises AFTER this job got its tab. job_start would
-            // refuse a new job now, so this in-flight job is the only kind
-            // that can still reach completion during the cooldown.
-            await writeGateState("chatgpt", {
-              throttle_until_ms: Date.now() + 10 * 60 * 1000,
-              next_ready_at_ms: Date.now() + 10 * 60 * 1000,
-              throttle_level: 1,
-              rate_limit_escalation: 3,
-              rate_limit_last_until_ms: Date.now() + 10 * 60 * 1000,
-              in_flight_until_ms: 0,
-              generation: 1
-            });
             return {
               ok: true,
               payload: {
@@ -14653,7 +14664,32 @@ test("yz-esc: a job completing while a cooldown is still holding does not reset 
                 : { method: "none", text: "", is_generating: false, assistant_count: 0, turn_index: -1 }
             };
           case "yoetz_fetch_conversation":
-            throw new Error("backend API unavailable");
+            // The wall rises while this job makes its confirming read. job_start
+            // would refuse a new job now, and a job without a finished read
+            // waits, so only such a job can still complete in the cooldown.
+            backendReads += 1;
+            if (backendReads === 2) {
+              await writeGateState("chatgpt", {
+                throttle_until_ms: Date.now() + 10 * 60 * 1000,
+                next_ready_at_ms: Date.now() + 10 * 60 * 1000,
+                throttle_level: 1,
+                rate_limit_escalation: 3,
+                rate_limit_last_until_ms: Date.now() + 10 * 60 * 1000,
+                in_flight_until_ms: 0,
+                generation: 1
+              });
+            }
+            return {
+              ok: true,
+              payload: {
+                method: "backend_api",
+                node_fresh: true,
+                is_generating: false,
+                node_id: "answer-node",
+                conversation_id: `conv-${command.job.job_id}`,
+                text: `answer ${command.job.job_id}`
+              }
+            };
           default:
             throw new Error(`unexpected tab message ${command.type}`);
         }

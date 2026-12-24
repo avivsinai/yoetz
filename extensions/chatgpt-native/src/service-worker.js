@@ -4867,7 +4867,9 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
         MIN_UNSCOPED_COPY_STABLE_TEXT_CHARS
       )
     );
-    const renderRefreshCandidateEligible = completion.isRenderFreezeRefreshCandidate(
+    // A run that waits for its first backend read must not load the page instead.
+    const firstBackendReadRefused = Boolean(job.backend_api_unanswered && job.backend_api_read_skipped);
+    const renderRefreshCandidateEligible = !firstBackendReadRefused && completion.isRenderFreezeRefreshCandidate(
       job,
       extraction,
       scopedDomExtractionCandidate,
@@ -5696,16 +5698,17 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
   // spans the whole auth+conversation operation and error handling, so a read
   // lasting over the min gap cannot overlap another job. A job that cannot
   // acquire (gate throttled, another read in flight, or spacing not elapsed)
-  // skips WITHOUT being charged as if it fetched; its pending state holds the
-  // DOM bar exactly as today. Finality semantics are unchanged: pending keeps
-  // blocking DOM completion until the positive anchor is re-proven or the run
-  // deadline ends the wait honestly.
+  // skips WITHOUT being charged as if it fetched. A refused read proves nothing,
+  // so it bars DOM completion also when it is the first read of the run: pending
+  // holds until a read decides or the run deadline ends the wait honestly.
   const acquired = await acquireBackendApiReadLease(adapterRecipeKey(job), now);
   if (!acquired.ok) {
     job.backend_api_read_skipped = acquired.reason;
-    return job.backend_api_pending
-      ? backendApiPendingExtraction(job, domExtraction)
-      : null;
+    if (!job.backend_api_pending) {
+      job.backend_api_pending = true;
+      job.backend_api_unanswered ??= true;
+    }
+    return backendApiPendingExtraction(job, domExtraction);
   }
   // Mark the early confirmation as used at fetch time so a subsequent node
   // change cannot re-arm another fast confirmation this cycle (yz-5bd blocker 2).
