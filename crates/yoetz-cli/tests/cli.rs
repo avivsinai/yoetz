@@ -1,7 +1,10 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
 fn yoetz() -> Command {
@@ -1156,13 +1159,156 @@ fn models_frontier_text_flags_alias_disagreement_on_warned_entry() {
         ));
 }
 
+fn dry_run_with_unlisted_model(fixture: &FrontierFixture) -> Command {
+    let mut cmd = yoetz_with_frontier_fixture(fixture);
+    cmd.args(["ask", "-p", "hi", "--dry-run", "--no-session"])
+        .args(["--provider", "openai", "--model", "gpt-5.4-nova"]);
+    cmd
+}
+
 #[test]
-fn allow_unknown_flag_accepted() {
-    yoetz()
-        .args(["--allow-unknown", "--help"])
+fn unlisted_model_gets_a_suggestion_and_still_runs() {
+    let fixture = frontier_fixture();
+
+    dry_run_with_unlisted_model(&fixture)
         .assert()
         .success()
-        .stdout(predicate::str::contains("--allow-unknown"));
+        .stderr(predicate::str::contains("warning: model 'gpt-5.4-nova'"))
+        .stderr(predicate::str::contains("Did you mean: openai/gpt-5.4"));
+}
+
+#[test]
+fn allow_unknown_accepts_an_id_similar_to_a_listed_model() {
+    let fixture = frontier_fixture();
+
+    dry_run_with_unlisted_model(&fixture)
+        .arg("--allow-unknown")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("gpt-5.4-nova").not());
+}
+
+#[test]
+fn models_frontier_without_a_match_names_the_missing_catalog() {
+    let fixture = frontier_fixture_with_registry(
+        r#"{"version": 1, "models": [{"id": "gemini/gemini-3-pro", "pricing": {}}]}"#.to_string(),
+    );
+
+    yoetz_with_frontier_fixture(&fixture)
+        .args(["models", "frontier", "--family", "openai"])
+        .args(["--format", "json"])
+        .assert()
+        .success()
+        .stdout("[]\n")
+        .stderr(predicate::str::contains("OPENROUTER_API_KEY"));
+}
+
+/// A stale registry cache with `cached` rows, and a local server that answers
+/// `/openrouter` and `/litellm` with the given status and body.
+fn catalog_fixture(
+    cached: Vec<serde_json::Value>,
+    openrouter: (u16, serde_json::Value),
+    litellm: (u16, serde_json::Value),
+) -> FrontierFixture {
+    let fixture = frontier_fixture_with_registry(
+        serde_json::json!({"version": 1, "models": cached}).to_string(),
+    );
+    fs::File::options()
+        .write(true)
+        .open(&fixture.registry_path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(2 * 86400))
+        .unwrap();
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    fs::write(
+        &fixture.config_path,
+        format!(
+            "[registry]\nopenrouter_models_url = \"http://{address}/openrouter\"\n\
+             litellm_models_url = \"http://{address}/litellm\"\n"
+        ),
+    )
+    .unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap();
+            let (status, body) = if request[..read].starts_with(b"GET /openrouter") {
+                &openrouter
+            } else {
+                &litellm
+            };
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status} mock\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    fixture
+}
+
+fn cached_row(id: &str, provider: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "pricing": {"completion_per_1k": 0.5}, "provider": provider})
+}
+
+#[test]
+fn models_sync_keeps_cached_rows_of_a_failed_source() {
+    let fixture = catalog_fixture(
+        vec![
+            cached_row("acme/router-model", "openrouter"),
+            cached_row("old-proxy-model", "litellm"),
+        ],
+        (503, serde_json::json!({"error": "down"})),
+        (
+            200,
+            serde_json::json!({"data": [{"model_name": "new-proxy-model"}]}),
+        ),
+    );
+
+    yoetz_with_frontier_fixture(&fixture)
+        .env("OPENROUTER_API_KEY", "test")
+        .args(["models", "sync"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("openrouter failed: http 503"));
+
+    let saved = fs::read_to_string(&fixture.registry_path).unwrap();
+    assert!(
+        saved.contains("acme/router-model"),
+        "sync dropped a row of the source that failed"
+    );
+    assert!(saved.contains("new-proxy-model"));
+    assert!(!saved.contains("old-proxy-model"));
+}
+
+#[test]
+fn auto_sync_accepts_a_catalog_shorter_than_the_cache() {
+    let cached = (0..1000)
+        .map(|n| cached_row(&format!("acme/old-{n}"), "openrouter"))
+        .collect();
+    let fixture = catalog_fixture(
+        cached,
+        (200, serde_json::json!({"data": [{"id": "acme/new"}]})),
+        (200, serde_json::json!({"data": []})),
+    );
+
+    yoetz_with_frontier_fixture(&fixture)
+        .env("OPENROUTER_API_KEY", "test")
+        .args(["models", "frontier"])
+        .assert()
+        .success();
+
+    let saved = fs::read_to_string(&fixture.registry_path).unwrap();
+    assert!(
+        saved.contains("acme/new"),
+        "auto-sync threw away a healthy but shorter catalog"
+    );
+    assert!(!saved.contains("acme/old-"));
 }
 
 // ---- issue #391: session opt-out and retention ----

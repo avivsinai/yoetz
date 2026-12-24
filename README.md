@@ -139,8 +139,9 @@ kind = "openai-compatible"
 `--all` and `--family` bypass it.
 
 Global flags: `--timeout-secs` (default `180`) bounds provider HTTP calls and
-local CLI calls (Cursor, Antigravity, Codex, Claude Code). `--allow-unknown` permits model IDs absent from the
-registry; use it only for self-hosted models.
+local CLI calls (Cursor, Antigravity, Codex, Claude Code). A model ID absent from the
+registry gets a warning with similar IDs, and the provider decides whether it
+exists; `--allow-unknown` silences that warning for self-hosted models.
 
 Sessions: `ask` writes artifacts to `$YOETZ_DIR/sessions/<id>/`. Skip them
 with `ask --no-session` or `[sessions] no_session = true`; JSON output then has
@@ -160,7 +161,11 @@ frontier_id() { yoetz models frontier --family "$1" --format json | jq -er '.[0]
 ```
 
 `yoetz models sync` refreshes the registry; `yoetz models list -s <text>` and
-`yoetz models resolve <query>` search it.
+`yoetz models resolve <query>` search it. The registry gets its models from
+OpenRouter (needs `OPENROUTER_API_KEY`) and a LiteLLM proxy; only Google (Gemini,
+Vertex) models are built in. A source that a sync cannot read keeps its last known models, and
+the sync prints a warning. With only a direct key such as `OPENAI_API_KEY`, the
+lookups find no OpenAI model: pass an ID from the provider's own model list.
 
 ### Ask with files, images, or video
 

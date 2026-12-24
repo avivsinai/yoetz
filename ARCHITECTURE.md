@@ -48,7 +48,9 @@ makes hidden tabs hydrate.
 - `yoetz-core` has no network and no async. Everything that talks to the
   outside world lives in `yoetz-cli`.
 - Model ids are `provider/model` (OpenRouter nests: `openrouter/<vendor>/<model>`).
-  The registry resolves them; callers never hardcode an id.
+  The registry resolves them; callers never hardcode an id. The registry is
+  advice (prices, limits, suggestions): an id it does not list gets a warning,
+  never a refusal.
 - A session lives under `~/.yoetz/sessions/<id>/` (`bundle.md`, `bundle.json`,
   `response.json`, and per-command files such as `council.json`, `review.json`,
   `followup.json`). `--no-session` and the `sessions.no_session` config skip it.

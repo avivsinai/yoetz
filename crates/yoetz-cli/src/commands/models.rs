@@ -68,7 +68,9 @@ pub(crate) async fn handle_models(
             }
         }
         ModelsCommand::Sync => {
-            let fetch = registry::fetch_registry(&ctx.client, &ctx.config).await?;
+            // A corrupt cache has no rows to keep; the sync replaces it.
+            let cached = registry::load_registry_cache().ok().flatten();
+            let fetch = registry::fetch_registry(&ctx.client, &ctx.config, cached.as_ref()).await?;
             let path = registry::save_registry_cache(&fetch.registry)?;
             let payload = serde_json::json!({
                 "saved_to": path,
@@ -234,16 +236,19 @@ async fn handle_frontier(
             .collect()
     };
 
+    if entries.is_empty() {
+        eprintln!(
+            "No frontier models found. Only Google (Gemini, Vertex) models are built in; `yoetz \
+             models sync` gets the others from OpenRouter (needs OPENROUTER_API_KEY) or a LiteLLM proxy. Without \
+             these, pass --model with an ID from your provider's own model list."
+        );
+    }
     maybe_write_output(ctx, &entries)?;
     match format {
         OutputFormat::Json => write_json(&entries),
         OutputFormat::Jsonl => write_jsonl("models_frontier", &entries),
         OutputFormat::Text | OutputFormat::Markdown => {
-            if entries.is_empty() {
-                println!(
-                    "No frontier models found (registry may be empty — try `yoetz models sync`)"
-                );
-            } else {
+            if !entries.is_empty() {
                 println!("{:<13}{:<43}{:<9}$/1k-out", "FAMILY", "MODEL", "CTX");
                 for e in &entries {
                     let ctx_str = e
