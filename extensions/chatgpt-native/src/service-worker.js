@@ -4688,6 +4688,7 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
             phase: "wait_response",
             side_effect_started: true,
             terminal_status: "manual_handoff",
+            inspect_command: inspectCommandForJob(job),
             rate_limit_modal_dismissed: true,
             diagnostics: diagnosticPayload(extraction.diagnostics)
           });
@@ -4699,6 +4700,7 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
         phase: "wait_response",
         side_effect_started: true,
         terminal_status: "manual_handoff",
+        inspect_command: inspectCommandForJob(job),
         diagnostics: diagnosticPayload(extraction.diagnostics)
       });
       return null;
@@ -5231,8 +5233,8 @@ function diagnosticSummary(diagnostics) {
 }
 
 // yz-83b: Check whether the extraction diagnostics show rendered assistant
-// content — the precondition for attempting a modal dismiss. The bead says:
-// markdown_snippets non-empty, or assistant_roles > 0, or conversation_turns > 0.
+// content — the precondition for attempting a modal dismiss. The turn counts and
+// text of the extraction are no use here: they skip nodes the modal made inert.
 function extractionHasRenderedContent(extraction) {
   const diagnostics = extraction?.diagnostics;
   if (!diagnostics) {
@@ -5636,12 +5638,16 @@ async function backendApiGateThrottled(recipe, nowMs = Date.now()) {
 }
 
 async function maybeBackendApiExtractionForJob(job, domExtraction) {
-  const completion = adapterForJob(job).completion;
+  const adapter = adapterForJob(job);
+  const completion = adapter.completion;
   if (!completion.supportsBackendApiFallback || job?.backend_api_disabled) {
     return null;
   }
   const conversationId = conversationIdForJob(job, domExtraction);
-  if (!domExtraction || domExtraction.manual_handoff || !conversationId) {
+  if (!domExtraction
+      || domExtraction.manual_handoff
+      || !conversationId
+      || adapter.isProvisionalConversationId(conversationId)) {
     return null;
   }
   // DOM generation state is a useful rendering hint, not an authority boundary.
@@ -5660,8 +5666,15 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
     earlyConfirmationEligible
     && now - Number(confirmation.observed_at ?? 0) >= BACKEND_API_CONFIRMATION_MS
   );
+  // A backend that never answered bars the DOM only for a few quick retries.
+  // Past the failure limit, one more read on an idle DOM decides.
+  const retrySoon = Boolean(
+    job.backend_api_unanswered
+    && (job.backend_api_consecutive_failures < MAX_BACKEND_API_CONSECUTIVE_FAILURES
+      || !domExtraction.is_generating)
+  );
   const ordinaryReadDue = (!confirmation || !earlyConfirmationEligible)
-    ? now - lastFetchAt >= BACKEND_API_FETCH_COOLDOWN_MS
+    ? now - lastFetchAt >= (retrySoon ? BACKEND_API_CONFIRMATION_MS : BACKEND_API_FETCH_COOLDOWN_MS)
     : false;
   if ((earlyConfirmationEligible && !confirmationDue)
       || (!earlyConfirmationEligible && !ordinaryReadDue)) {
@@ -5723,6 +5736,7 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
     const normalized = normalizeBackendApiExtraction(backendExtraction, domExtraction, conversationId);
     const fresh = completion.isFreshBackendApiExtraction(normalized);
     job.backend_api_consecutive_failures = 0;
+    job.backend_api_unanswered = false;
     if (!fresh) {
       job.backend_api_confirmation = null;
       job.backend_api_pending = true;
@@ -5786,6 +5800,7 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
       );
       job.backend_api_confirmation = null;
       job.backend_api_pending = true;
+      job.backend_api_unanswered = false;
       job.backend_api_detail = "backend read throttled (429)";
       job.updated_at = Date.now();
       await persistJob(job);
@@ -5798,11 +5813,16 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
       }));
       return backendApiPendingExtraction(job, domExtraction);
     }
+    if (!job.backend_api_pending && String(error?.code ?? "").startsWith("backend_api_")) {
+      job.backend_api_pending = true;
+      job.backend_api_unanswered = true;
+    }
     if (job.backend_api_pending) {
-      // Do not silently downgrade to DOM finality after the backend has already
-      // proved that the active lineage is unfinished. Transient fetch failures
-      // keep the DOM barred and retry on the normal cooldown; only a sustained
-      // loss of the positive anchor terminates the job.
+      // Transient fetch failures keep the DOM barred, and none ends the job
+      // while the DOM still shows generation. A sustained failure on an idle DOM
+      // terminates the job once the backend has answered or throttled a read:
+      // it must not silently downgrade to DOM finality then. A backend that
+      // never answered falls through to DOM finality.
       job.backend_api_consecutive_failures = Math.max(
         0,
         Number(job.backend_api_consecutive_failures ?? 0) || 0
@@ -5811,21 +5831,22 @@ async function maybeBackendApiExtractionForJob(job, domExtraction) {
       // The code only: an error message can quote the response body.
       job.backend_api_detail = `backend read failed (${error?.code ?? "unknown error"}, ${job.backend_api_consecutive_failures} in a row)`;
       job.updated_at = Date.now();
-      if (job.backend_api_consecutive_failures < MAX_BACKEND_API_CONSECUTIVE_FAILURES) {
+      if (job.backend_api_consecutive_failures < MAX_BACKEND_API_CONSECUTIVE_FAILURES
+          || domExtraction.is_generating) {
         await persistJob(job);
         return backendApiPendingExtraction(job, domExtraction);
       }
-      job.backend_api_disabled = true;
-      job.backend_api_disabled_reason = error?.code ?? String(error?.message ?? error);
-      await persistJob(job);
-      throw error;
     }
+    const failClosed = job.backend_api_pending && !job.backend_api_unanswered;
     job.backend_api_disabled = true;
     job.backend_api_disabled_reason = error?.code ?? String(error?.message ?? error);
-    job.backend_api_pending = false;
+    job.backend_api_pending = failClosed;
     job.backend_api_confirmation = null;
     job.updated_at = Date.now();
     await persistJob(job);
+    if (failClosed) {
+      throw error;
+    }
     return null;
   } finally {
     // The in-flight read lease spans the whole operation including error

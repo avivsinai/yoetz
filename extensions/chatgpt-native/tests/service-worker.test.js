@@ -4,6 +4,12 @@ import { uint8ArrayToBase64 } from "../src/chunks.js";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { extractResponse as geminiExtractResponse } from "../src/gemini-dom.js";
+import {
+  dismissRateLimitModal,
+  extractResponse as chatgptExtractResponse,
+  rateLimitedHandoff,
+  rateLimitModalOpen
+} from "../src/chatgpt-dom.js";
 
 const GEMINI_FIX = new URL("./fixtures/", import.meta.url);
 function geminiDoc(rel) {
@@ -482,6 +488,7 @@ test("service worker reconciles ChatGPT conversation assignment after the URL ma
   const submittedConversationId = "WEB:ca5209ac-2836-440d-b674-ffc54ee5dd2d";
   const assignedConversationId = "6a5f60dc-8174-8329-949a-1f282d1dccbd";
   const sentJobs = new Set();
+  const backendReadIds = [];
   globalThis.chrome = chromeStub({
     port,
     tabs: {
@@ -530,6 +537,9 @@ test("service worker reconciles ChatGPT conversation assignment after the URL ma
                 turn_index: -1
               }
             };
+          case "yoetz_fetch_conversation":
+            backendReadIds.push(message.conversation_id);
+            throw new Error(`unexpected tab message ${message.type}`);
           default:
             throw new Error(`unexpected tab message ${message.type}`);
         }
@@ -571,7 +581,7 @@ test("service worker reconciles ChatGPT conversation assignment after the URL ma
     assert.equal(terminal.type, "job_complete", JSON.stringify(terminal));
     assert.equal(terminal.payload.conversation_id, assignedConversationId);
     assert.equal(terminal.payload.conversation_url, `https://chatgpt.com/c/${assignedConversationId}`);
-
+    assert.deepEqual(backendReadIds, [assignedConversationId], "the backend must never be read with a provisional id");
   } finally {
     globalThis.chrome = originalChrome;
   }
@@ -6558,6 +6568,36 @@ test("service worker fails closed if the backend positive-finality anchor disapp
   }
 });
 
+test("one failed first backend read does not let an interim caption complete the run", async () => {
+  const CAPTION = "Checking the bundle, then I will write the review.";
+  const FINAL = "No blockers.";
+  const terminal = await runBackendReadCase({
+    jobId: "job_first_read_failed",
+    extraction: () => ({ text: CAPTION, is_generating: false, has_copy_button: true }),
+    read: (count) => count === 1 ? null : { node_fresh: count >= 4, text: FINAL }
+  });
+  assert.equal(terminal.payload.response, FINAL);
+  assert.equal(terminal.payload.finality_anchor, "backend_api");
+});
+
+test("a backend outage while ChatGPT is still generating does not end the run", async () => {
+  const FINAL = "The answer that arrived after the outage.";
+  let reads = 0;
+  const terminal = await runBackendReadCase({
+    jobId: "job_outage_while_generating",
+    extraction: () => reads <= 5
+      ? { text: "partial", is_generating: true, has_copy_button: false }
+      : { text: FINAL, is_generating: false, has_copy_button: true },
+    read: (count) => {
+      reads = count;
+      if (count === 1) return { node_fresh: false, text: "" };
+      return count <= 5 ? null : { node_fresh: true, text: FINAL };
+    }
+  });
+  assert.equal(terminal.type, "job_complete", `run ended with ${terminal.payload.code}`);
+  assert.equal(terminal.payload.response, FINAL);
+});
+
 test("service worker refreshes a frozen render while backend finality is pending", async () => {
   const originalChrome = globalThis.chrome;
   const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
@@ -11449,6 +11489,99 @@ test("service worker still fails receiving_file jobs after a restart when the ta
   }
 });
 
+// Runs one ChatGPT job to its terminal message. `read(count)` answers the
+// count-th backend read; null means the read failed.
+async function runBackendReadCase({ jobId, extraction, read }) {
+  const originalChrome = globalThis.chrome;
+  const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
+  globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = 100;
+  const port = makePort();
+  const conversationId = `conv-${jobId}`;
+  let sent = false;
+  let readCount = 0;
+  globalThis.chrome = chromeStub({
+    port,
+    tabs: {
+      create: async (opts) => ({ id: 1, ...opts }),
+      get: async (id) => ({ id, status: "complete", url: `https://chatgpt.com/c/${conversationId}?_yoetz=run_${jobId}` }),
+      sendMessage: async (_id, message) => {
+        switch (message.type) {
+          case "yoetz_probe":
+            return { ok: true, payload: {} };
+          case "yoetz_prepare_job":
+            return { ok: true, payload: { manual_handoff: null } };
+          case "yoetz_configure_model":
+            return { ok: true, payload: verifiedLatestProSelection() };
+          case "yoetz_upload_file":
+            return { ok: true, payload: { filename: message.file.filename, size: 4 } };
+          case "yoetz_send_prompt":
+            sent = true;
+            return { ok: true, payload: { sent: true, conversation_id: conversationId, submitted_assistant_count: 0 } };
+          case "yoetz_fetch_conversation": {
+            readCount += 1;
+            const answer = read(readCount);
+            return answer
+              ? {
+                  ok: true,
+                  payload: {
+                    method: "backend_api",
+                    is_generating: !answer.node_fresh,
+                    node_id: "answer-node",
+                    conversation_id: conversationId,
+                    assistant_count: 1,
+                    turn_index: 0,
+                    ...answer
+                  }
+                }
+              : { ok: false, code: "backend_api_unavailable", error: "backend-api conversation returned 502" };
+          }
+          case "yoetz_extract_response":
+            return {
+              ok: true,
+              payload: sent
+                ? {
+                    method: "assistant_dom_fallback",
+                    assistant_count: 1,
+                    user_count: 1,
+                    preceding_user_count: 1,
+                    copy_button_count: 1,
+                    turn_index: 0,
+                    conversation_id: conversationId,
+                    ...extraction()
+                  }
+                : { method: "none", text: "", is_generating: false, assistant_count: 0, turn_index: -1 }
+            };
+          default:
+            throw new Error(`unexpected tab message ${message.type}`);
+        }
+      }
+    }
+  });
+  try {
+    await import(`../src/service-worker.js?backend_read_case=${jobId}_${Date.now()}`);
+    port.emit(envelope("job_start", jobId, { prompt: "prompt", wait_interval_ms: 50, wait_timeout_ms: 4000 }));
+    await eventually(() => port.messages.some((message) => message.payload?.phase === "ready_for_file"));
+    port.emit(envelope("job_file_chunk", jobId, {
+      sequence: 0,
+      total_chunks: 1,
+      total_bytes: 4,
+      filename: `${jobId}.md`,
+      mime_type: "text/markdown",
+      bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
+    }));
+    const isTerminal = (message) => message.type === "job_complete" || message.type === "job_error";
+    await eventually(() => port.messages.some(isTerminal));
+    return port.messages.find(isTerminal);
+  } finally {
+    globalThis.chrome = originalChrome;
+    if (previousCooldown === undefined) {
+      delete globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
+    } else {
+      globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = previousCooldown;
+    }
+  }
+}
+
 async function runSuccessfulCompletionCase({
   jobId,
   closeTabOnComplete,
@@ -12745,12 +12878,26 @@ async function eventually(predicate, timeoutMs = 5000) {
 // yz-83b: wait_response receives a rate_limited handoff WITH rendered assistant
 // content in diagnostics → one dismiss command is issued → re-extraction returns
 // final → job completes with rate_limit_modal_dismissed: true and the shared
-// cooldown is armed.
+// cooldown is armed. The page is the 2026-10-07 live answer read by the real
+// ChatGPT reader; the modal over it is built from the observed text and controls
+// (no wall capture exists), with the conversation inert behind it.
 test("yz-83b: rate_limited with rendered content → dismiss modal → re-extract → complete with cooldown armed", async () => {
   const originalChrome = globalThis.chrome;
   const originalSetTimeout = globalThis.setTimeout;
   const port = makePort();
   const sentToTabs = [];
+  const page = new JSDOM(`<!doctype html><body><main inert>${readFileSync(
+    new URL("./fixtures/chatgpt-conversation/2026-10-07-turn-key-finished-answer.html", import.meta.url),
+    "utf8"
+  )}</main><div role="dialog" data-state="open"><h2>Too many requests</h2><button>Got it</button></div>`, {
+    url: "https://chatgpt.com/c/conv-83b"
+  }).window;
+  // JSDOM has no layout; the modal detector needs a visible dialog.
+  page.Element.prototype.getClientRects = () => [{}];
+  page.document.querySelector('[role="dialog"] button').addEventListener("click", () => {
+    page.document.querySelector('[role="dialog"]').remove();
+    page.document.querySelector("main").removeAttribute("inert");
+  });
   let tabId = 0;
   let extractCount = 0;
   let dismissCount = 0;
@@ -12777,59 +12924,26 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
             return { ok: true, payload: { sent: true, conversation_id: "conv-83b", final_model_selection: { ...verifiedLatestProSelection(), click_bound: true } } };
           case "yoetz_extract_response": {
             extractCount++;
-            // Call 1: pre-send baseline (no content, no handoff)
-            // Call 2: wait_response — rate_limited handoff WITH rendered content
-            // Call 3: re-extraction after dismiss — final answer
             if (extractCount === 1) {
               return {
                 ok: true,
                 payload: { method: "none", text: "", is_generating: false, assistant_count: 0, turn_index: -1, conversation_id: "conv-83b" }
               };
             }
-            if (extractCount === 2) {
-              // wait_response: rate_limited handoff WITH rendered content
-              return {
-                ok: true,
-                payload: {
-                  manual_handoff: { state: "rate_limited", message: "Too many requests" },
-                  is_final: false,
-                  method: "page_text_fallback",
-                  text: "",
-                  assistant_count: 0,
-                  conversation_id: "conv-83b",
-                  diagnostics: {
-                    page_text_chars: 0,
-                    page_text_content_chars: 0,
-                    counts: { assistant_roles: 1, conversation_turns: 2, markdown: 3 },
-                    markdown_snippets: [{ tag: "div", text: "rendered answer" }],
-                    assistant_turn_snippets: [{ tag: "div", text: "rendered answer" }]
-                  }
-                }
-              };
-            }
-            // Call 3+: re-extraction after dismiss — final answer judged by
-            // the normal wait-loop finality legs (copy button + stable text).
             return {
               ok: true,
               payload: {
-                manual_handoff: null,
-                method: "assistant_dom_fallback",
-                text: "The answer that was rendered before the modal.",
-                is_generating: false,
-                assistant_count: 1,
-                copy_button_count: 1,
-                has_copy_button: true,
-                turn_index: 0,
-                conversation_id: "conv-83b",
-                model_slug: "gpt-5-6-pro"
+                ...chatgptExtractResponse(page.document),
+                manual_handoff: rateLimitedHandoff(page.document),
+                conversation_id: "conv-83b"
               }
             };
           }
           case "yoetz_dismiss_rate_limit_modal":
             dismissCount++;
-            return { ok: true, payload: { clicked: true, control_text: "Got it" } };
+            return { ok: true, payload: dismissRateLimitModal(page.document) };
           case "yoetz_rate_limit_modal_state":
-            return { ok: true, payload: { open: false } };
+            return { ok: true, payload: { open: rateLimitModalOpen(page.document) } };
           default:
             throw new Error(`unexpected tab message ${command.type}`);
         }
@@ -12857,13 +12971,14 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
       bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
     }));
 
-    await eventually(() => port.messages.some((m) => m.type === "job_complete"));
-    const complete = port.messages.find((m) => m.type === "job_complete");
+    const isTerminal = (m) => m.type === "job_complete" || m.type === "job_error";
+    await eventually(() => port.messages.some(isTerminal));
+    const complete = port.messages.find(isTerminal);
 
     // Job completed successfully
     assert.equal(complete.payload.code, undefined, "job should complete, not error");
     assert.equal(complete.payload.rate_limit_modal_dismissed, true, "must record the dismiss");
-    assert.equal(complete.payload.response, "The answer that was rendered before the modal.");
+    assert.match(complete.payload.response, /^safe to merge\./);
 
     // Exactly one dismiss command was issued
     assert.equal(dismissCount, 1, "exactly one dismiss per job");
