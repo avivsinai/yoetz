@@ -1373,6 +1373,11 @@ async fn main() -> Result<()> {
         }
     }
 
+    if let Some(schema_path) = &cli.output_schema {
+        // A bad schema must fail here, before a paid call.
+        load_output_schema(schema_path)?;
+    }
+
     let client = build_client(cli.timeout_secs)?;
     let gemini_client =
         providers::gemini::build_client(Duration::from_secs(cli.timeout_secs.max(1)))?;
@@ -2759,15 +2764,14 @@ async fn run_recipe_via_chrome_devtools_mcp(
         matches!(format, OutputFormat::Text | OutputFormat::Markdown),
     )
     .await?;
-    let model_selection_status = response.model_selection_status;
-    let payload = chatgpt_recipe::ChatgptRecipeOutput {
+    let output = chatgpt_recipe::ChatgptRecipeOutput {
         transport: "chrome-devtools-mcp".to_string(),
         backend: "chrome-devtools-mcp".to_string(),
         response: response.response,
         model_strategy: recipe_spec.model_strategy,
         model_used: response.model_used,
-        model_selection_status,
-        final_model_selection: response.final_model_selection.clone(),
+        model_selection_status: response.model_selection_status,
+        final_model_selection: response.final_model_selection,
         warnings: Vec::new(),
         fallback_used,
         delivery_mode: chatgpt_recipe::ChatgptDeliveryMode::FileUpload,
@@ -2775,57 +2779,18 @@ async fn run_recipe_via_chrome_devtools_mcp(
         conversation_id: None,
         conversation_url: None,
         diagnostics: chatgpt_recipe::ChatgptRecipeDiagnostics::default(),
-    }
-    .to_value();
-    maybe_write_output(ctx, &payload)?;
-
-    match format {
-        OutputFormat::Json => {
-            write_json(&payload)?;
-        }
-        OutputFormat::Jsonl => {
-            let event = chatgpt_recipe::ChatgptRecipeOutput {
-                transport: "chrome-devtools-mcp".to_string(),
-                backend: "chrome-devtools-mcp".to_string(),
-                response: payload["response"].as_str().unwrap_or_default().to_string(),
-                model_strategy: recipe_spec.model_strategy,
-                model_used: payload["model_used"].as_str().map(str::to_owned),
-                model_selection_status,
-                final_model_selection: payload.get("final_model_selection").cloned(),
-                warnings: payload["warnings"]
-                    .as_array()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-                fallback_used,
-                delivery_mode: chatgpt_recipe::ChatgptDeliveryMode::FileUpload,
-                auto_paste_fallback: false,
-                conversation_id: payload["conversation_id"].as_str().map(str::to_owned),
-                conversation_url: payload["conversation_url"].as_str().map(str::to_owned),
-                diagnostics: chatgpt_recipe::ChatgptRecipeDiagnostics::default(),
-            }
-            .to_recipe_complete_event();
-            write_jsonl("browser.recipe", &event)?;
-        }
-        OutputFormat::Text | OutputFormat::Markdown => {
-            println!("{}", payload["response"].as_str().unwrap_or_default());
-        }
-    }
-    maybe_notify_browser_recipe_completion(
+    };
+    finish_browser_recipe(
         ctx,
-        recipe_args.no_notify,
+        recipe_args,
+        web_recipe::BuiltinWebRecipe::Chatgpt,
+        output.to_value(),
+        &output.to_recipe_complete_event(),
         recipe_spec.model.as_str(),
-        &payload,
-        started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-        None,
-    );
-
-    Ok(payload)
+        started_at,
+        format,
+        Ok(()),
+    )
 }
 
 async fn run_claude_recipe_via_chrome_devtools_mcp(
@@ -2874,24 +2839,18 @@ async fn run_claude_recipe_via_chrome_devtools_mcp(
         elapsed_ms,
     };
     let mut payload = output.to_value();
-    attach_browser_recipe_artifacts(&mut payload, recipe_args.bundle.as_deref())?;
-    maybe_write_output(ctx, &payload)?;
-    match format {
-        OutputFormat::Json => write_json(&payload)?,
-        OutputFormat::Jsonl => write_jsonl("browser.recipe", &output.to_recipe_complete_event())?,
-        OutputFormat::Text | OutputFormat::Markdown => {
-            println!("{}", payload["response"].as_str().unwrap_or_default());
-        }
-    }
-    maybe_notify_browser_recipe_completion(
+    let saved = attach_browser_recipe_artifacts(&mut payload, recipe_args.bundle.as_deref());
+    finish_browser_recipe(
         ctx,
-        recipe_args.no_notify,
+        recipe_args,
+        web_recipe::BuiltinWebRecipe::Claude,
+        payload,
+        &output.to_recipe_complete_event(),
         claude_recipe::CLAUDE_REPORTED_MODEL,
-        &payload,
-        elapsed_ms,
-        None,
-    );
-    Ok(payload)
+        started_at,
+        format,
+        saved,
+    )
 }
 
 fn build_chatgpt_recipe_spec(
@@ -3501,7 +3460,7 @@ fn complete_chrome_extension_native_recipe(
     format: OutputFormat,
     prepared_thread: Option<&followup::PreparedThreadRun>,
 ) -> Result<Value> {
-    let completion = || -> Result<Value> {
+    let mut save_thread = || -> Result<()> {
         if let Some(thread_label) = recipe_args.thread.as_deref() {
             let current_prompt_hash = current_prompt_hash.ok_or_else(|| {
                 anyhow!("persist thread `{thread_label}` metadata: missing current prompt hash")
@@ -3531,36 +3490,66 @@ fn complete_chrome_extension_native_recipe(
                 jsonl_event["thread"] = thread;
             }
         }
-        attach_browser_recipe_artifacts(&mut payload, recipe_args.bundle.as_deref())?;
-        maybe_write_output(ctx, &payload)?;
-        match format {
-            OutputFormat::Json => {
-                write_json(&payload)?;
-            }
-            OutputFormat::Jsonl => {
-                write_jsonl("browser.recipe", &jsonl_event)?;
-            }
-            OutputFormat::Text | OutputFormat::Markdown => {
-                println!("{}", payload["response"].as_str().unwrap_or_default());
-            }
-        }
-        maybe_notify_browser_recipe_completion(
-            ctx,
-            recipe_args.no_notify,
-            notification_target,
-            &payload,
-            started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-            None,
-        );
-        Ok(payload)
+        Ok(())
     };
-    completion().map_err(|err| {
+    let saved = save_thread();
+    let saved = saved.and(attach_browser_recipe_artifacts(
+        &mut payload,
+        recipe_args.bundle.as_deref(),
+    ));
+    finish_browser_recipe(
+        ctx,
+        recipe_args,
+        builtin_recipe,
+        payload,
+        &jsonl_event,
+        notification_target,
+        started_at,
+        format,
+        saved,
+    )
+}
+
+/// Saves and prints a finished answer. `saved` is the result of the saves that
+/// the caller made first. A local error must not hide the answer, and the next
+/// transport must not send the prompt again.
+#[allow(clippy::too_many_arguments)]
+fn finish_browser_recipe(
+    ctx: &AppContext,
+    recipe_args: &BrowserRecipeArgs,
+    recipe: web_recipe::BuiltinWebRecipe,
+    payload: Value,
+    jsonl_event: &Value,
+    notification_target: &str,
+    started_at: Instant,
+    format: OutputFormat,
+    saved: Result<()>,
+) -> Result<Value> {
+    let saved = saved.and(maybe_write_output(ctx, &payload));
+    let printed = match format {
+        OutputFormat::Json => write_json(&payload),
+        OutputFormat::Jsonl => write_jsonl("browser.recipe", jsonl_event),
+        OutputFormat::Text | OutputFormat::Markdown => {
+            println!("{}", payload["response"].as_str().unwrap_or_default());
+            Ok(())
+        }
+    };
+    maybe_notify_browser_recipe_completion(
+        ctx,
+        recipe_args.no_notify,
+        notification_target,
+        &payload,
+        started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+        None,
+    );
+    saved.and(printed).map_err(|err| {
         web_recipe::mark_terminal_fallback_phase(
             err,
-            builtin_recipe,
+            recipe,
             web_recipe::WebRecipeTransportPhase::PostCompletion,
         )
-    })
+    })?;
+    Ok(payload)
 }
 
 fn attach_browser_recipe_artifacts(payload: &mut Value, bundle_path: Option<&Path>) -> Result<()> {
@@ -4068,30 +4057,17 @@ fn run_recipe_via_dev_browser<R: IntoBuiltinWebRecipe>(
         conversation_url: None,
         diagnostics: chatgpt_recipe::ChatgptRecipeDiagnostics::default(),
     };
-    let payload = output.to_value();
-    maybe_write_output(ctx, &payload)?;
-    match format {
-        OutputFormat::Json => {
-            write_json(&payload)?;
-        }
-        OutputFormat::Jsonl => {
-            let event = output.to_recipe_complete_event();
-            write_jsonl("browser.recipe", &event)?;
-        }
-        OutputFormat::Text | OutputFormat::Markdown => {
-            println!("{}", payload["response"].as_str().unwrap_or_default());
-        }
-    }
-    maybe_notify_browser_recipe_completion(
+    finish_browser_recipe(
         ctx,
-        recipe_args.no_notify,
+        recipe_args,
+        web_recipe::BuiltinWebRecipe::Chatgpt,
+        output.to_value(),
+        &output.to_recipe_complete_event(),
         recipe_spec.model.as_str(),
-        &payload,
-        started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-        None,
-    );
-
-    Ok(payload)
+        started_at,
+        format,
+        Ok(()),
+    )
 }
 
 fn run_claude_recipe_via_dev_browser(
@@ -4144,31 +4120,23 @@ fn run_claude_recipe_via_dev_browser(
         elapsed_ms,
     };
     let mut payload = output.to_value();
-    payload["delivery_mode"] = Value::String(delivery_mode.to_string());
-    payload["auto_paste_fallback"] = Value::Bool(auto_paste_fallback);
-    attach_browser_recipe_artifacts(&mut payload, recipe_args.bundle.as_deref())?;
-    maybe_write_output(ctx, &payload)?;
-    match format {
-        OutputFormat::Json => write_json(&payload)?,
-        OutputFormat::Jsonl => {
-            let mut event = output.to_recipe_complete_event();
-            event["delivery_mode"] = Value::String(delivery_mode.to_string());
-            event["auto_paste_fallback"] = Value::Bool(auto_paste_fallback);
-            write_jsonl("browser.recipe", &event)?;
-        }
-        OutputFormat::Text | OutputFormat::Markdown => {
-            println!("{}", payload["response"].as_str().unwrap_or_default());
-        }
+    let mut event = output.to_recipe_complete_event();
+    for value in [&mut payload, &mut event] {
+        value["delivery_mode"] = Value::String(delivery_mode.to_string());
+        value["auto_paste_fallback"] = Value::Bool(auto_paste_fallback);
     }
-    maybe_notify_browser_recipe_completion(
+    let saved = attach_browser_recipe_artifacts(&mut payload, recipe_args.bundle.as_deref());
+    finish_browser_recipe(
         ctx,
-        recipe_args.no_notify,
+        recipe_args,
+        web_recipe::BuiltinWebRecipe::Claude,
+        payload,
+        &event,
         claude_recipe::CLAUDE_REPORTED_MODEL,
-        &payload,
-        elapsed_ms,
-        None,
-    );
-    Ok(payload)
+        started_at,
+        format,
+        saved,
+    )
 }
 
 fn claude_dev_browser_delivery_metadata(used_clipboard: bool) -> (&'static str, bool) {
@@ -6296,13 +6264,16 @@ fn maybe_write_output<T: Serialize>(ctx: &AppContext, value: &T) -> Result<()> {
     Ok(())
 }
 
-fn validate_output_schema(path: &std::path::Path, value: &Value) -> Result<()> {
+fn load_output_schema(path: &std::path::Path) -> Result<Validator> {
     let schema_text =
         fs::read_to_string(path).with_context(|| format!("read schema {}", path.display()))?;
-    let schema_json: Value = serde_json::from_str(&schema_text)?;
-    let compiled = Validator::new(&schema_json)
-        .map_err(|e| anyhow!("invalid schema {}: {e}", path.display()))?;
-    let result = compiled.validate(value);
+    let schema_json: Value = serde_json::from_str(&schema_text)
+        .with_context(|| format!("invalid schema {}", path.display()))?;
+    Validator::new(&schema_json).map_err(|e| anyhow!("invalid schema {}: {e}", path.display()))
+}
+
+fn validate_output_schema(path: &std::path::Path, value: &Value) -> Result<()> {
+    let result = load_output_schema(path)?.validate(value);
     if let Err(err) = result {
         return Err(anyhow!(
             "output does not match schema {}: {}",

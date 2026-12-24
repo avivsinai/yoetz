@@ -198,9 +198,8 @@ async fn handle_review_diff(
 
     let response_json = PathBuf::from(&result.artifacts.session_dir).join("review.json");
     result.artifacts.response_json = Some(response_json.to_string_lossy().to_string());
-    write_json_file(&response_json, &result)?;
-
-    maybe_write_output(ctx, &result)?;
+    // A failed save or schema check must not hide the paid answer: report it last.
+    let saved = write_json_file(&response_json, &result).and(maybe_write_output(ctx, &result));
 
     match format {
         OutputFormat::Json => write_json(&result),
@@ -213,7 +212,8 @@ async fn handle_review_diff(
             println!("{}", result.content);
             Ok(())
         }
-    }
+    }?;
+    saved
 }
 
 fn ensure_review_diff_size(input_tokens: usize) -> Result<()> {
@@ -400,9 +400,8 @@ async fn handle_review_file(
 
     let response_json = PathBuf::from(&result.artifacts.session_dir).join("review.json");
     result.artifacts.response_json = Some(response_json.to_string_lossy().to_string());
-    write_json_file(&response_json, &result)?;
-
-    maybe_write_output(ctx, &result)?;
+    // A failed save or schema check must not hide the paid answer: report it last.
+    let saved = write_json_file(&response_json, &result).and(maybe_write_output(ctx, &result));
 
     match format {
         OutputFormat::Json => write_json(&result),
@@ -415,5 +414,6 @@ async fn handle_review_file(
             println!("{}", result.content);
             Ok(())
         }
-    }
+    }?;
+    saved
 }

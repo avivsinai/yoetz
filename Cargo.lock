@@ -2974,6 +2974,7 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "tungstenite",
  "yoetz-core",
 ]
 

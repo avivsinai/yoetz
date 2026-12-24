@@ -401,13 +401,14 @@ pub(crate) async fn handle_ask(
         artifacts,
     };
 
+    // A failed save or schema check must not hide the paid answer: report it last.
+    let mut saved = Ok(());
     if let Some(session) = &session {
         let response_json = session.path.join("response.json");
         result.artifacts.response_json = Some(response_json.to_string_lossy().to_string());
-        write_json_file(&response_json, &result)?;
+        saved = write_json_file(&response_json, &result);
     }
-
-    maybe_write_output(ctx, &result)?;
+    let saved = saved.and(maybe_write_output(ctx, &result));
     notifications::maybe_notify_completion(
         &ctx.config,
         args.no_notify,
@@ -433,7 +434,8 @@ pub(crate) async fn handle_ask(
             println!("{}", result.content);
             Ok(())
         }
-    }
+    }?;
+    saved
 }
 
 #[cfg(test)]

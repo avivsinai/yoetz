@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `ask`, `review`, `council`, `generate image` and `pricing estimate` no longer refuse a model ID that the registry does not list; the provider decides. Yoetz warns with similar IDs (`generate image` does not check the registry). A user with only `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` could not run any of that provider's models. `--allow-unknown` now always works; it silences the warning. A budget flag still refuses a model without a price.
 - `yoetz models sync` and the daily auto-sync keep the known models of a source that they could not read, and say so. Before, a sync during an OpenRouter outage deleted all its models. Auto-sync also accepts a catalog that got shorter, so new models no longer stay hidden.
 - `yoetz models frontier` without a match now says on stderr, in every output format, where the registry gets its models and what to do without an OpenRouter key.
+- `council` saves each model's answer in `<session_dir>/models/` when that model ends. Before, it wrote the files after the slowest model, so an interrupted run lost the answers that were already paid for.
+- A result that does not match `--output-schema`, or that cannot be saved, no longer hides the paid answer: `ask`, `review`, `council`, `generate` and browser recipes print it, then exit non-zero with the error. A schema that is missing or not valid now stops the command before the paid call.
+- A finished ChatGPT or Claude answer over the CDP transport is no longer lost when the browser connection check after the run is slow or fails, when the live-attach state cannot be saved, or when Claude's conversation URL cannot be read.
+- After a finished CDP or dev-browser run, a local output error (for example `--output-final` to a bad path) no longer starts the next browser transport, which could send the prompt again.
 
 ## [0.5.128] - 2026-12-23
 ### Fixed

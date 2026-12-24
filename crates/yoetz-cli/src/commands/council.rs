@@ -189,7 +189,7 @@ pub(crate) async fn handle_council(
     let mut results = Vec::new();
     let mut total_usage = Usage::default();
     let mut errors = Vec::new();
-    let mut model_artifacts = Vec::new();
+    let artifact_names = model_artifact_names(resolved_models.iter().map(|(model, _)| model));
     let model_prompt = std::sync::Arc::new(if let Some(bundle_ref) = &bundle {
         render_bundle_md(bundle_ref)
     } else {
@@ -224,10 +224,11 @@ pub(crate) async fn handle_council(
                 )?,
                 response_id: None,
             };
-            model_artifacts.push((
-                idx,
-                successful_model_artifact(model.clone(), provider.clone(), &result),
-            ));
+            write_model_artifact(
+                &session.path,
+                &artifact_names[idx],
+                &successful_model_artifact(model.clone(), provider.clone(), &result),
+            );
             results.push(result);
         }
     } else {
@@ -294,53 +295,49 @@ pub(crate) async fn handle_council(
                     if usage.cost_usd.is_none() {
                         usage.cost_usd = call.header_cost;
                     }
-                    if usage.cost_usd.is_none() && provider == "openrouter" {
-                        if let Some(id) = call.response_id.as_deref() {
+                    let mut result = CouncilModelResult {
+                        model: model.clone(),
+                        content: call.content,
+                        usage,
+                        pricing: per_model_pricing[idx].clone(),
+                        response_id: call.response_id,
+                    };
+                    // Save the paid answer now: the run can be stopped while
+                    // the cost lookup or a slower member is still open.
+                    let save = |result: &CouncilModelResult| {
+                        write_model_artifact(
+                            &session.path,
+                            &artifact_names[idx],
+                            &successful_model_artifact(model.clone(), provider.clone(), result),
+                        );
+                    };
+                    save(&result);
+                    if result.usage.cost_usd.is_none() && provider == "openrouter" {
+                        if let Some(id) = result.response_id.as_deref() {
                             if let Ok(cost) =
                                 crate::fetch_openrouter_cost(&ctx.client, config, id).await
                             {
-                                usage.cost_usd = cost;
+                                result.usage.cost_usd = cost;
+                                save(&result);
                             }
                         }
                     }
 
-                    total_usage = add_usage(total_usage, &usage);
-
-                    let registry_id = resolve_registry_model_id(
-                        Some(&provider),
-                        Some(&model),
-                        registry_cache.as_ref(),
-                    );
-                    let output_tokens = per_model_max_output_tokens[idx].unwrap_or(4096);
-                    let pricing = registry::estimate_pricing(
-                        registry_cache.as_ref(),
-                        registry_id.as_deref().unwrap_or(&model),
-                        input_tokens,
-                        output_tokens,
-                    )?;
-
-                    let result = CouncilModelResult {
-                        model: model.clone(),
-                        content: call.content,
-                        usage,
-                        pricing,
-                        response_id: call.response_id,
-                    };
-                    model_artifacts
-                        .push((idx, successful_model_artifact(model, provider, &result)));
+                    total_usage = add_usage(total_usage, &result.usage);
                     ordered[idx] = Some(result);
                 }
                 Ok(Err((idx, model, provider, err))) => {
                     let error = err.to_string();
-                    model_artifacts.push((
-                        idx,
-                        failed_model_artifact(
+                    write_model_artifact(
+                        &session.path,
+                        &artifact_names[idx],
+                        &failed_model_artifact(
                             model.clone(),
                             provider.clone(),
                             per_model_pricing[idx].clone(),
                             error.clone(),
                         ),
-                    ));
+                    );
                     errors.push(CouncilModelError {
                         model,
                         provider,
@@ -349,15 +346,17 @@ pub(crate) async fn handle_council(
                 }
                 Err(err) => {
                     let error = err.to_string();
-                    model_artifacts.push((
-                        usize::MAX,
-                        failed_model_artifact(
+                    write_model_artifact(
+                        &session.path,
+                        // A model slug has no underscore, so this never replaces an answer.
+                        "_task.json",
+                        &failed_model_artifact(
                             "<task>".to_string(),
                             "internal".to_string(),
                             Default::default(),
                             error.clone(),
                         ),
-                    ));
+                    );
                     errors.push(CouncilModelError {
                         model: "<task>".to_string(),
                         provider: "internal".to_string(),
@@ -370,10 +369,7 @@ pub(crate) async fn handle_council(
         results = ordered.into_iter().flatten().collect();
     }
 
-    model_artifacts.sort_by_key(|(index, _)| *index);
-
     if results.is_empty() && !errors.is_empty() {
-        write_model_artifacts(&session.path, &model_artifacts);
         let joined = errors
             .iter()
             .map(|error| format!("- {} ({}): {}", error.model, error.provider, error.error))
@@ -431,10 +427,8 @@ pub(crate) async fn handle_council(
 
     let response_json = PathBuf::from(&council.artifacts.session_dir).join("council.json");
     council.artifacts.response_json = Some(response_json.to_string_lossy().to_string());
-    write_json_file(&response_json, &council)?;
-
-    maybe_write_output(ctx, &council)?;
-    write_model_artifacts(&session.path, &model_artifacts);
+    // A failed save or schema check must not hide the paid answers: report it last.
+    let saved = write_json_file(&response_json, &council).and(maybe_write_output(ctx, &council));
     let notified_target = if council.summary.total == 1 {
         council
             .results
@@ -499,6 +493,7 @@ pub(crate) async fn handle_council(
             Ok(())
         }
     }?;
+    saved?;
 
     if strict_partial_failure {
         return Err(anyhow!(
@@ -509,7 +504,25 @@ pub(crate) async fn handle_council(
     Ok(())
 }
 
-fn write_model_artifacts(session_dir: &Path, artifacts: &[(usize, CouncilModelArtifact)]) {
+/// One file name per member, in command order, so a duplicate model keeps its
+/// own file whichever member ends first.
+fn model_artifact_names<'a>(models: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut slug_counts = BTreeMap::new();
+    models
+        .map(|model| {
+            let slug = model_artifact_slug(model);
+            let count = slug_counts.entry(slug.clone()).or_insert(0_usize);
+            *count += 1;
+            if *count == 1 {
+                format!("{slug}.json")
+            } else {
+                format!("{slug}-{}.json", *count)
+            }
+        })
+        .collect()
+}
+
+fn write_model_artifact(session_dir: &Path, file_name: &str, artifact: &CouncilModelArtifact) {
     let models_dir = session_dir.join("models");
     if let Err(error) = fs::create_dir_all(&models_dir) {
         eprintln!(
@@ -518,23 +531,12 @@ fn write_model_artifacts(session_dir: &Path, artifacts: &[(usize, CouncilModelAr
         );
         return;
     }
-    let mut slug_counts = BTreeMap::new();
-    for (_, artifact) in artifacts {
-        let slug = model_artifact_slug(&artifact.model);
-        let count = slug_counts.entry(slug.clone()).or_insert(0_usize);
-        *count += 1;
-        let filename = if *count == 1 {
-            format!("{slug}.json")
-        } else {
-            format!("{slug}-{}.json", *count)
-        };
-        let path = models_dir.join(filename);
-        if let Err(error) = write_json_file(&path, artifact) {
-            eprintln!(
-                "warning: could not write council model artifact {}: {error}",
-                path.display()
-            );
-        }
+    let path = models_dir.join(file_name);
+    if let Err(error) = write_json_file(&path, artifact) {
+        eprintln!(
+            "warning: could not write council model artifact {}: {error}",
+            path.display()
+        );
     }
 }
 
@@ -625,7 +627,7 @@ fn prefixed_council_provider(model: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{model_artifact_slug, write_model_artifacts, CouncilModelArtifact};
+    use super::{model_artifact_slug, write_model_artifact, CouncilModelArtifact};
     use std::fs;
     use yoetz_core::types::{PricingEstimate, Usage};
 
@@ -642,21 +644,18 @@ mod tests {
     fn model_artifact_write_failure_is_best_effort() {
         let session = tempfile::tempdir().unwrap();
         fs::write(session.path().join("models"), "not a directory").unwrap();
-        let artifacts = vec![(
-            0,
-            CouncilModelArtifact {
-                status: "succeeded",
-                model: "test/model".to_string(),
-                provider: "test".to_string(),
-                content: Some("paid result".to_string()),
-                usage: Usage::default(),
-                pricing: PricingEstimate::default(),
-                response_id: None,
-                error: None,
-            },
-        )];
+        let artifact = CouncilModelArtifact {
+            status: "succeeded",
+            model: "test/model".to_string(),
+            provider: "test".to_string(),
+            content: Some("paid result".to_string()),
+            usage: Usage::default(),
+            pricing: PricingEstimate::default(),
+            response_id: None,
+            error: None,
+        };
 
-        write_model_artifacts(session.path(), &artifacts);
+        write_model_artifact(session.path(), "test-model.json", &artifact);
         assert!(session.path().join("models").is_file());
     }
 }
