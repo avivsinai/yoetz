@@ -449,7 +449,8 @@ extension reports `connected` for the site: then the recipe uses only
 - `--transport <name>` selects one transport explicitly.
 - `--transport chrome-extension-native --allow-cdp-fallback` is the only way
   to fall back to CDP after a native-extension failure, and only if the failure
-  came before any browser-side side effect.
+  came before any browser-side side effect. A connection lost after the job
+  started counts as a side effect.
 - `--browser-id <id>` selects a local Chrome by its `/devtools/browser/<id>`
   suffix; `--cdp <url>` connects to an explicit endpoint.
 

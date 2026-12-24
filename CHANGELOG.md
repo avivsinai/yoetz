@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- A web run that fails after the prompt was sent no longer continues on another browser transport or advises a rerun, which could submit the prompt twice. This now also holds when the native extension connection is lost, and when the live-attach daemon reports the failure, stops, or does not answer. An error from a live-attach daemon of an older version is recognized too.
+- When the native extension connection is lost and the extension does not answer the reconnect, the run fails after 60 seconds instead of waiting for up to the full `wait_timeout_ms`.
 
 ## [0.5.128] - 2026-12-23
 ### Fixed

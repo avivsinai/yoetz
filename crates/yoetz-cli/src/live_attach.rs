@@ -23,8 +23,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{futures::OwnedNotified, Mutex as AsyncMutex, Notify};
 
 use crate::browser::ResolvedCdpTarget;
-#[cfg(test)]
-use crate::chatgpt_recipe;
+use crate::chatgpt_recipe::{self, ChatgptTransportPhase};
 use crate::chatgpt_web;
 use crate::chrome_devtools_mcp::{
     self,
@@ -415,6 +414,9 @@ enum DaemonResponse {
     },
     Error {
         message: String,
+        /// Set when the recipe failed after browser side effects.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal_phase: Option<ChatgptTransportPhase>,
     },
 }
 
@@ -688,6 +690,7 @@ struct TestSessionClient {
 enum TestRecipeBehavior {
     Succeed,
     Error(String),
+    WaitFailure(String),
     CdpTargetCreateDeniedClosed,
     Panic(String),
     Block {
@@ -799,6 +802,13 @@ impl TestSessionClient {
                 final_model_selection: None,
             }),
             TestRecipeBehavior::Error(message) => Err(anyhow!(message)),
+            TestRecipeBehavior::WaitFailure(message) => {
+                Err(chatgpt_recipe::mark_terminal_fallback_phase(
+                    anyhow!(message),
+                    chatgpt_recipe::ChatgptTransportPhase::WaitResponse,
+                ))
+                .context("stable-idle polling for ChatGPT response")
+            }
             TestRecipeBehavior::CdpTargetCreateDeniedClosed => {
                 Err(anyhow!(CdpFailure::TargetCreateDenied {
                     url: "about:blank".to_string(),
@@ -2285,6 +2295,7 @@ async fn run_session_request(
     request: SessionRequest,
 ) -> Result<DaemonResponse> {
     let runtime = Arc::clone(&lease.runtime);
+    let runs_recipe = matches!(request, SessionRequest::RunRecipe { .. });
     // This boundary catches panics that bubble through the awaited session
     // future. The production ChatGPT recipe path should not detach unguarded
     // `tokio::spawn` work underneath it; any future spawned task needs its own
@@ -2296,11 +2307,15 @@ async fn run_session_request(
     match caught {
         Ok(Ok(success)) => {
             let mut daemon = daemon.lock().await;
-            daemon.record_session_success(
-                &success.snapshot,
-                &success.target_alias,
-                &success.target_alias_contexts,
-            )?;
+            daemon
+                .record_session_success(
+                    &success.snapshot,
+                    &success.target_alias,
+                    &success.target_alias_contexts,
+                )
+                .map_err(|err| {
+                    mark_recipe_failure(err, runs_recipe, ChatgptTransportPhase::PostCompletion)
+                })?;
             Ok(success.response)
         }
         Ok(Err(SessionExecutionError::TransportClosed {
@@ -2309,9 +2324,9 @@ async fn run_session_request(
             snapshot,
         })) => {
             let mut daemon = daemon.lock().await;
-            daemon.record_session_terminal_error(&target_alias, &snapshot, &err)?;
+            let recorded = daemon.record_session_terminal_error(&target_alias, &snapshot, &err);
             daemon.sessions_by_endpoint.remove(&snapshot.endpoint_key);
-            Err(err)
+            Err(with_record_failure(err, recorded))
         }
         Ok(Err(SessionExecutionError::Other {
             err,
@@ -2319,25 +2334,51 @@ async fn run_session_request(
             endpoint,
         })) => {
             let mut daemon = daemon.lock().await;
-            daemon.record_target_error(&target_key, endpoint.as_deref(), &err)?;
-            Err(err)
+            let recorded = daemon.record_target_error(&target_key, endpoint.as_deref(), &err);
+            Err(with_record_failure(err, recorded))
         }
         Err(payload) => {
             let panic_message = format!("panic: {}", panic_payload_to_string(payload));
             let snapshot = poison_runtime_session(&runtime, &panic_message).await;
             let mut daemon = daemon.lock().await;
-            if let Some(snapshot) = snapshot {
-                daemon.record_session_poisoned(&lease.target_alias, &snapshot, &panic_message)?;
+            let recorded = if let Some(snapshot) = snapshot {
                 daemon.sessions_by_endpoint.remove(&snapshot.endpoint_key);
+                daemon.record_session_poisoned(&lease.target_alias, &snapshot, &panic_message)
             } else {
                 daemon.sessions_by_endpoint.remove(&runtime.endpoint_key);
                 let err = anyhow!(panic_message.clone());
-                daemon.record_target_error(&lease.target_key, None, &err)?;
-            }
-            Err(anyhow!(
-                "live-attach session panicked and was poisoned: {panic_message}. Run `yoetz browser reset` before reattaching"
-            ))
+                daemon.record_target_error(&lease.target_key, None, &err)
+            };
+            // The panic does not say how far the recipe got.
+            let err = mark_recipe_failure(
+                anyhow!(
+                    "live-attach session panicked and was poisoned: {panic_message}. Run `yoetz browser reset` before reattaching"
+                ),
+                runs_recipe,
+                ChatgptTransportPhase::WaitResponse,
+            );
+            Err(with_record_failure(err, recorded))
         }
+    }
+}
+
+fn mark_recipe_failure(
+    err: anyhow::Error,
+    runs_recipe: bool,
+    phase: ChatgptTransportPhase,
+) -> anyhow::Error {
+    if runs_recipe {
+        chatgpt_recipe::mark_terminal_fallback_phase(err, phase)
+    } else {
+        err
+    }
+}
+
+/// Keeps `err`, and with it its terminal phase, when saving the state fails too.
+fn with_record_failure(err: anyhow::Error, recorded: Result<()>) -> anyhow::Error {
+    match recorded {
+        Ok(()) => err,
+        Err(record_err) => err.context(format!("save live-attach state: {record_err:#}")),
     }
 }
 
@@ -2430,7 +2471,11 @@ async fn run_session_request_locked(
     match response {
         Ok((response, target_alias_contexts)) => {
             if let Err(err) = session.client.probe_liveness(750) {
-                let err = single_approval_transport_closed_error(err);
+                let err = mark_recipe_failure(
+                    single_approval_transport_closed_error(err),
+                    matches!(response, DaemonResponse::Recipe { .. }),
+                    ChatgptTransportPhase::PostCompletion,
+                );
                 session.state = terminal_session_state_from_error(
                     session.fingerprint.clone(),
                     &err,
@@ -2607,6 +2652,7 @@ async fn daemon_response_for_request(
         Ok(Err(err)) => (
             DaemonResponse::Error {
                 message: format!("{err:#}"),
+                terminal_phase: chatgpt_recipe::terminal_fallback_phase(&err),
             },
             false,
         ),
@@ -2616,6 +2662,7 @@ async fn daemon_response_for_request(
                     "live-attach daemon request panicked: {}",
                     panic_payload_to_string(payload)
                 ),
+                terminal_phase: None,
             },
             false,
         ),
@@ -2750,9 +2797,16 @@ async fn daemon_round_trip_with_timeout(
     request: DaemonRequest,
     timeout: Duration,
 ) -> Result<DaemonResponse> {
+    let runs_recipe = matches!(request, DaemonRequest::RunRecipe { .. });
     tokio::time::timeout(timeout, daemon_round_trip_inner(metadata, request))
         .await
-        .map_err(|_| daemon_rpc_timeout_error(&metadata.addr, timeout))?
+        .map_err(|_| {
+            mark_recipe_failure(
+                daemon_rpc_timeout_error(&metadata.addr, timeout),
+                runs_recipe,
+                ChatgptTransportPhase::WaitResponse,
+            )
+        })?
 }
 
 fn daemon_round_trip_blocking(
@@ -2818,7 +2872,7 @@ fn daemon_round_trip_blocking_with_timeout(
     let response = serde_json::from_str::<DaemonResponse>(line.trim_end())
         .context("parse yoetz live-attach response")?;
     match response {
-        DaemonResponse::Error { message } => Err(anyhow!(message)),
+        DaemonResponse::Error { message, .. } => Err(anyhow!(message)),
         other => Ok(other),
     }
 }
@@ -2850,6 +2904,7 @@ async fn daemon_round_trip_inner(
     metadata: &DaemonMetadata,
     request: DaemonRequest,
 ) -> Result<DaemonResponse> {
+    let runs_recipe = matches!(request, DaemonRequest::RunRecipe { .. });
     let stream = TcpStream::connect(&metadata.addr)
         .await
         .with_context(|| format!("connect to yoetz live-attach daemon at {}", metadata.addr))?;
@@ -2865,10 +2920,26 @@ async fn daemon_round_trip_inner(
         .await
         .context("flush yoetz live-attach request")?;
 
-    read_daemon_response(&mut reader, |message| {
+    let response = read_daemon_response(&mut reader, |message| {
         eprintln!("info: chrome-devtools-mcp: {message}")
     })
     .await
+    // A daemon that got the recipe but gave no answer may have sent the prompt.
+    .map_err(|err| mark_recipe_failure(err, runs_recipe, ChatgptTransportPhase::WaitResponse))?;
+    let DaemonResponse::Error {
+        message,
+        terminal_phase,
+    } = response
+    else {
+        return Ok(response);
+    };
+    let err = anyhow!(message);
+    Err(match terminal_phase {
+        Some(phase) if chatgpt_recipe::terminal_fallback_phase(&err) != Some(phase) => {
+            chatgpt_recipe::mark_terminal_fallback_phase(err, phase)
+        }
+        _ => err,
+    })
 }
 
 /// Reads response lines until the final one, handing each streamed
@@ -2896,7 +2967,6 @@ where
             .context("parse yoetz live-attach response")?
         {
             DaemonResponse::Progress { message } => on_progress(message),
-            DaemonResponse::Error { message } => return Err(anyhow!(message)),
             other => return Ok(other),
         }
     }
@@ -3306,6 +3376,15 @@ mod tests {
         );
     }
 
+    fn test_daemon_metadata(listener: &TcpListener) -> DaemonMetadata {
+        DaemonMetadata {
+            pid: std::process::id(),
+            addr: listener.local_addr().unwrap().to_string(),
+            token: "token".to_string(),
+            started_at_unix_ms: 1,
+        }
+    }
+
     fn recipe_request(target: LiveAttachTarget) -> DaemonRequest {
         DaemonRequest::RunRecipe {
             token: "token".to_string(),
@@ -3509,7 +3588,7 @@ mod tests {
                     .await;
 
             match response {
-                DaemonResponse::Error { message } => {
+                DaemonResponse::Error { message, .. } => {
                     assert!(message.contains("safe tab anchor"), "{message}");
                     assert!(message.contains("single-approval invariant"), "{message}");
                     assert!(
@@ -3837,7 +3916,7 @@ mod tests {
                     .await;
 
             match response {
-                DaemonResponse::Error { message } => {
+                DaemonResponse::Error { message, .. } => {
                     assert!(
                         message.contains("approved Chrome CDP websocket closed"),
                         "{message}"
@@ -3886,7 +3965,7 @@ mod tests {
                     .await;
 
             match response {
-                DaemonResponse::Error { message } => {
+                DaemonResponse::Error { message, .. } => {
                     assert!(
                         message.contains("approved Chrome CDP websocket closed"),
                         "{message}"
@@ -3947,7 +4026,7 @@ mod tests {
             )
             .await;
             match response {
-                DaemonResponse::Error { message } => {
+                DaemonResponse::Error { message, .. } => {
                     assert!(
                         message.contains("approved Chrome CDP websocket closed"),
                         "{message}"
@@ -3984,7 +4063,7 @@ mod tests {
             let (response, _) =
                 daemon_response_for_request(recipe_request(target), "token", daemon.clone()).await;
             match response {
-                DaemonResponse::Error { message } => {
+                DaemonResponse::Error { message, .. } => {
                     assert!(
                         message.contains("automatic Chrome reattach is disabled"),
                         "{message}"
@@ -4501,7 +4580,7 @@ mod tests {
 
             assert!(!shutdown);
             match response {
-                DaemonResponse::Error { message } => {
+                DaemonResponse::Error { message, .. } => {
                     assert!(message.contains("panic: recipe exploded"), "{message}");
                     assert!(message.contains("yoetz browser reset"), "{message}");
                 }
@@ -4538,7 +4617,7 @@ mod tests {
             let (response, _) =
                 daemon_response_for_request(recipe_request(target), "token", daemon.clone()).await;
             match response {
-                DaemonResponse::Error { message } => {
+                DaemonResponse::Error { message, .. } => {
                     assert!(
                         message.contains("automatic Chrome reattach is disabled"),
                         "{message}"
@@ -4726,7 +4805,7 @@ mod tests {
             let (response, _) =
                 daemon_response_for_request(recipe_request(target), "token", daemon).await;
             match response {
-                DaemonResponse::Error { message } => {
+                DaemonResponse::Error { message, .. } => {
                     assert!(
                         message.contains("automatic Chrome reattach is disabled"),
                         "{message}"
@@ -5109,6 +5188,121 @@ mod tests {
 
         assert_eq!(progress, ["uploading bundle.md (12 bytes)", "prompt sent"]);
         assert!(matches!(response, DaemonResponse::Recipe { result: got } if got == result));
+    }
+
+    #[test]
+    #[serial]
+    fn failure_after_send_stays_terminal_across_the_daemon_socket() {
+        use crate::web_recipe::WebRecipeTransportPhase::{PostCompletion, WaitResponse};
+
+        let _guard = lock_env();
+        let dir = tempdir().unwrap();
+        let state_path = dir.path().join("live-attach.json");
+        let _state = EnvVarGuard::set("YOETZ_LIVE_ATTACH_STATE_PATH", &state_path);
+        let not_a_dir = dir.path().join("not-a-dir");
+        fs::write(&not_a_dir, "").unwrap();
+        let timed_out = "ChatGPT response did not complete within 1000ms";
+        let cases = [
+            (
+                "wait timeout",
+                TestRecipeBehavior::WaitFailure(timed_out.to_string()),
+                TestProbeBehavior::Succeed,
+                state_path.clone(),
+                WaitResponse,
+            ),
+            (
+                "websocket closed",
+                TestRecipeBehavior::WaitFailure(
+                    "Unable to make method calls because underlying connection is closed"
+                        .to_string(),
+                ),
+                TestProbeBehavior::Succeed,
+                state_path.clone(),
+                WaitResponse,
+            ),
+            (
+                "state file not writable",
+                TestRecipeBehavior::WaitFailure(timed_out.to_string()),
+                TestProbeBehavior::Succeed,
+                not_a_dir.join("live-attach.json"),
+                WaitResponse,
+            ),
+            (
+                "panic",
+                TestRecipeBehavior::Panic("recipe exploded".to_string()),
+                TestProbeBehavior::Succeed,
+                state_path.clone(),
+                WaitResponse,
+            ),
+            (
+                "probe after the answer",
+                TestRecipeBehavior::Succeed,
+                TestProbeBehavior::SucceedThenTransportClosed,
+                state_path.clone(),
+                PostCompletion,
+            ),
+        ];
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut seen = Vec::new();
+        let mut expected = Vec::new();
+        for (name, recipe, probe, state_path, phase) in cases {
+            let _state = EnvVarGuard::set("YOETZ_LIVE_ATTACH_STATE_PATH", &state_path);
+            let err = runtime.block_on(async {
+                let endpoint = "ws://127.0.0.1:9222/devtools/browser/after-send";
+                let target = test_target("browser-id:after-send", endpoint);
+                let mut daemon = empty_daemon();
+                let endpoint_key =
+                    insert_test_runtime_session(&mut daemon, target.clone(), recipe, true);
+                let daemon = Arc::new(AsyncMutex::new(daemon));
+                set_test_session_probe_behavior(&daemon, &endpoint_key, probe).await;
+
+                let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+                let metadata = test_daemon_metadata(&listener);
+                let server = tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    handle_daemon_connection(socket, "token", daemon, Arc::new(Notify::new())).await
+                });
+                let err = daemon_round_trip(&metadata, recipe_request(target))
+                    .await
+                    .expect_err("the recipe should fail");
+                server.await.unwrap().unwrap();
+                err
+            });
+            seen.push((name, chatgpt_recipe::terminal_fallback_phase(&err)));
+            expected.push((name, Some(phase)));
+        }
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn daemon_that_dies_during_a_recipe_is_terminal() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let err = runtime.block_on(async {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let metadata = test_daemon_metadata(&listener);
+            let server = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut line = String::new();
+                AsyncBufReader::new(socket)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+            });
+            let target = test_target(
+                "browser-id:dead",
+                "ws://127.0.0.1:9222/devtools/browser/dead",
+            );
+            let err = daemon_round_trip(&metadata, recipe_request(target))
+                .await
+                .expect_err("a dead daemon cannot answer");
+            server.await.unwrap();
+            err
+        });
+        assert_eq!(
+            chatgpt_recipe::terminal_fallback_phase(&err),
+            Some(chatgpt_recipe::ChatgptTransportPhase::WaitResponse),
+            "{err:#}"
+        );
     }
 
     fn spawn_unresponsive_server() -> (String, mpsc::Sender<()>, thread::JoinHandle<()>) {
