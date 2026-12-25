@@ -7,7 +7,7 @@ use std::path::Path;
 use tokio::time::{sleep, Duration};
 
 use yoetz_core::media::{MediaInput, MediaMetadata, MediaOutput, MediaSource, MediaType};
-use yoetz_core::types::Usage;
+use yoetz_core::types::{Incomplete, Usage};
 
 use crate::http::send_json;
 use crate::providers::ProviderAuth;
@@ -104,6 +104,7 @@ pub struct OpenAITextResult {
     pub content: String,
     pub usage: Usage,
     pub response_id: Option<String>,
+    pub incomplete: Option<Incomplete>,
 }
 
 #[derive(Debug, Clone)]
@@ -173,8 +174,15 @@ pub async fn call_responses_vision(
     let (resp, _headers) =
         send_json::<Value>(client.post(url).bearer_auth(&auth.api_key).json(&body)).await?;
 
+    let refusal = message_text(&resp, "refusal", "refusal");
+    let (content, incomplete) = if refusal.is_empty() {
+        (extract_output_text(&resp), incomplete(&resp))
+    } else {
+        (refusal, Some(Incomplete::Refused))
+    };
     Ok(OpenAITextResult {
-        content: extract_output_text(&resp),
+        content,
+        incomplete,
         usage: parse_usage(&resp),
         response_id: resp
             .get("id")
@@ -576,14 +584,33 @@ fn extract_output_text(resp: &Value) -> String {
     if let Some(text) = resp.get("output_text").and_then(|v| v.as_str()) {
         return text.to_string();
     }
+    message_text(resp, "output_text", "text")
+}
+
+fn incomplete(resp: &Value) -> Option<Incomplete> {
+    if resp.get("status")?.as_str()? != "incomplete" {
+        return None;
+    }
+    let reason = resp
+        .pointer("/incomplete_details/reason")
+        .and_then(Value::as_str);
+    Some(if reason == Some("content_filter") {
+        Incomplete::Refused
+    } else {
+        Incomplete::Truncated
+    })
+}
+
+/// Join `field` of every message part of type `kind`.
+fn message_text(resp: &Value, kind: &str, field: &str) -> String {
     let mut out = String::new();
     if let Some(output) = resp.get("output").and_then(|v| v.as_array()) {
         for item in output {
             if item.get("type").and_then(|v| v.as_str()) == Some("message") {
                 if let Some(content) = item.get("content").and_then(|v| v.as_array()) {
                     for part in content {
-                        if part.get("type").and_then(|v| v.as_str()) == Some("output_text") {
-                            if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
+                        if part.get("type").and_then(|v| v.as_str()) == Some(kind) {
+                            if let Some(text) = part.get(field).and_then(|v| v.as_str()) {
                                 out.push_str(text);
                             }
                         }

@@ -51,6 +51,16 @@ impl CouncilFixture {
                         }
                     }),
                 )
+            } else if request.contains("cut-model") {
+                ("200 OK", cut_answer(&request))
+            } else if request.contains("silent-model") {
+                (
+                    "200 OK",
+                    serde_json::json!({
+                        "candidates": [{"content": {"parts": []}, "finishReason": "STOP"}],
+                        "usageMetadata": {"promptTokenCount": 7, "thoughtsTokenCount": 9}
+                    }),
+                )
             } else if cost_lookup {
                 ("200 OK", serde_json::json!({"data": {"total_cost": 0.5}}))
             } else {
@@ -107,6 +117,18 @@ kind = "openai_compatible"
 
 [providers.openrouter]
 base_url = "http://{address}/openrouter/v1"
+api_key_env = "MOCK_API_KEY"
+
+[providers.openai]
+base_url = "http://{address}/openai"
+api_key_env = "MOCK_API_KEY"
+
+[providers.gemini]
+base_url = "http://{address}/gemini"
+api_key_env = "MOCK_API_KEY"
+
+[providers.anthropic]
+base_url = "http://{address}/anthropic"
 api_key_env = "MOCK_API_KEY"
 
 [registry]
@@ -168,6 +190,40 @@ auto_sync_secs = 0
             .env_remove("XAI_API_KEY")
             .args(["--format", "json", "--allow-unknown"]);
         command
+    }
+}
+
+/// The same answer, cut at the token limit, in the format of the called API.
+fn cut_answer(request: &str) -> Value {
+    if request.starts_with("POST /openai/responses") {
+        serde_json::json!({
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [{
+                "type": "message",
+                "content": [{"type": "output_text", "text": "cut answer"}]
+            }]
+        })
+    } else if request.starts_with("POST /gemini/") {
+        serde_json::json!({
+            "candidates": [{
+                "content": {"parts": [{"text": "cut answer"}]},
+                "finishReason": "MAX_TOKENS"
+            }]
+        })
+    } else if request.starts_with("POST /anthropic/") {
+        serde_json::json!({
+            "content": [{"type": "text", "text": "cut answer"}],
+            "stop_reason": "max_tokens",
+            "usage": {"input_tokens": 7, "output_tokens": 3}
+        })
+    } else {
+        serde_json::json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": "cut answer"},
+                "finish_reason": "length"
+            }]
+        })
     }
 }
 
@@ -452,4 +508,111 @@ fn output_schema_that_can_be_read_only_once_validates_the_answer() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(result.exists(), "--output-final must be written");
+}
+
+#[test]
+fn a_cut_off_answer_is_printed_and_fails_the_command() {
+    let fixture = CouncilFixture::new();
+    let source = fixture.config_path.with_file_name("source.rs");
+    fs::write(&source, "fn main() {}\n").unwrap();
+    let image = fixture.config_path.with_file_name("image.png");
+    fs::write(&image, "png").unwrap();
+    let (source, image) = (source.to_str().unwrap(), image.to_str().unwrap());
+    for args in [
+        vec!["ask", "--prompt", "hi", "--provider", "mock"],
+        vec!["review", "file", "--path", source, "--provider", "mock"],
+        vec![
+            "ask",
+            "--prompt",
+            "hi",
+            "--image",
+            image,
+            "--provider",
+            "openai",
+        ],
+        vec![
+            "ask",
+            "--prompt",
+            "hi",
+            "--image",
+            image,
+            "--provider",
+            "gemini",
+        ],
+    ] {
+        let output = fixture
+            .yoetz()
+            .args(&args)
+            .args(["--model", "cut-model"])
+            .output()
+            .unwrap();
+
+        let payload = parse_stdout(&output);
+        assert_eq!(payload["content"], "cut answer");
+        assert!(
+            !output.status.success(),
+            "a cut-off answer must not look complete: {args:?}"
+        );
+        assert_eq!(payload["incomplete"], "truncated");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("the answer is cut off"));
+    }
+}
+
+#[test]
+fn a_cut_off_answer_is_charged_to_the_daily_budget() {
+    let fixture = CouncilFixture::new();
+    let registry = fixture.config_path.with_file_name("registry.json");
+    fs::write(
+        &registry,
+        r#"{"version": 1, "models": [{
+            "id": "anthropic/cut-model",
+            "provider": "anthropic",
+            "pricing": {"prompt_per_1k": 0.0, "completion_per_1k": 1.0}
+        }]}"#,
+    )
+    .unwrap();
+    for command in [
+        ["ask", "--model"].as_slice(),
+        ["council", "--models"].as_slice(),
+    ] {
+        let ledger = fixture
+            .config_path
+            .with_file_name(format!("{}.json", command[0]));
+        let output = fixture
+            .yoetz()
+            .env("YOETZ_REGISTRY_PATH", &registry)
+            .env("YOETZ_BUDGET_PATH", &ledger)
+            .args(command)
+            .args(["anthropic/cut-model", "--provider", "anthropic"])
+            .args(["--prompt", "hi", "--max-output-tokens", "1000"])
+            .args(["--daily-budget-usd", "5"])
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        let ledger: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+        assert_eq!(
+            ledger["spent_usd"], 1.0,
+            "the paid call must be in the ledger of {command:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_gemini_answer_that_was_not_cut_gives_no_token_limit_advice() {
+    let fixture = CouncilFixture::new();
+    let output = fixture
+        .yoetz()
+        .args(["ask", "--prompt", "hi", "--provider", "gemini"])
+        .args(["--model", "silent-model"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("used 9 thought tokens"), "{stderr}");
+    assert!(
+        !stderr.contains("--max-output-tokens"),
+        "the limit did not cut this answer: {stderr}"
+    );
 }

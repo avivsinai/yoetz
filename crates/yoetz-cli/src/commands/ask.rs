@@ -5,9 +5,9 @@ use crate::notifications;
 use crate::providers::{gemini, openai};
 use crate::{
     apply_capability_warnings, call_model, maybe_write_output, normalize_model_name_with_aliases,
-    parse_media_input, parse_media_inputs, resolve_max_output_tokens_for_provider, resolve_prompt,
-    resolve_registry_model_id, resolve_response_format, select_provider, validate_cursor_options,
-    AppContext, AskArgs,
+    parse_media_input, parse_media_inputs, printed_result, resolve_max_output_tokens_for_provider,
+    resolve_prompt, resolve_registry_model_id, resolve_response_format, select_provider,
+    validate_cursor_options, AppContext, AskArgs,
 };
 use crate::{budget, providers, registry};
 use std::env;
@@ -16,7 +16,7 @@ use yoetz_core::bundle::{build_bundle, estimate_tokens, BundleOptions};
 use yoetz_core::media::MediaType;
 use yoetz_core::output::{write_json, write_jsonl, OutputFormat};
 use yoetz_core::session::{create_session_dir, write_json as write_json_file, write_text};
-use yoetz_core::types::{ArtifactPaths, PricingEstimate, RunResult, Usage};
+use yoetz_core::types::{ArtifactPaths, Incomplete, PricingEstimate, RunResult, Usage};
 
 fn enforce_multimodal_budget_support(
     has_images: bool,
@@ -221,10 +221,11 @@ pub(crate) async fn handle_ask(
         prompt.clone()
     };
 
-    let (content, mut usage, response_id, header_cost) = if args.dry_run {
+    let (content, mut usage, response_id, header_cost, incomplete) = if args.dry_run {
         (
             "(dry-run) no provider call executed".to_string(),
             Usage::default(),
+            None,
             None,
             None,
         )
@@ -259,7 +260,13 @@ pub(crate) async fn handle_ask(
                     max_output_tokens,
                 )
                 .await?;
-                (result.content, result.usage, result.response_id, None)
+                (
+                    result.content,
+                    result.usage,
+                    result.response_id,
+                    None,
+                    result.incomplete,
+                )
             }
             "gemini" => {
                 let auth = providers::resolve_provider_auth(config, provider)?;
@@ -281,7 +288,7 @@ pub(crate) async fn handle_ask(
                         let _ = write_json_file(&raw_path, &result.raw);
                     }
                 }
-                (result.content, result.usage, None, None)
+                (result.content, result.usage, None, None, result.incomplete)
             }
             _ => {
                 let call = call_model(
@@ -301,7 +308,13 @@ pub(crate) async fn handle_ask(
                     video_input.as_ref(),
                 )
                 .await?;
-                (call.content, call.usage, call.response_id, call.header_cost)
+                (
+                    call.content,
+                    call.usage,
+                    call.response_id,
+                    call.header_cost,
+                    call.incomplete,
+                )
             }
         }
     } else {
@@ -333,6 +346,7 @@ pub(crate) async fn handle_ask(
             result.usage,
             result.response_id,
             result.header_cost,
+            result.incomplete,
         )
     };
 
@@ -354,18 +368,27 @@ pub(crate) async fn handle_ask(
 
     if provider_id.as_deref() == Some("gemini") && content.trim().is_empty() {
         if let Some(thoughts) = usage.thoughts_tokens.filter(|t| *t > 0) {
-            let model_max_hint = registry_model_id
+            let model_max = registry_model_id
                 .as_deref()
                 .and_then(|id| registry_cache.as_ref()?.find(id))
-                .and_then(|e| e.max_output_tokens)
-                .map(|m| format!(" (model supports up to {m})"))
-                .unwrap_or_default();
-            let current_display = max_output_tokens
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "default".to_string());
+                .and_then(|e| e.max_output_tokens);
+            // More tokens help only an answer that the limit cut, below the model's own maximum.
+            let at_model_max = max_output_tokens
+                .zip(model_max)
+                .is_some_and(|(current, max)| current >= max);
+            let hint = if incomplete == Some(Incomplete::Truncated) && !at_model_max {
+                let current = max_output_tokens
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "default".to_string());
+                let supported = model_max
+                    .map(|m| format!(" (model supports up to {m})"))
+                    .unwrap_or_default();
+                format!("; try increasing --max-output-tokens (current: {current}){supported}")
+            } else {
+                String::new()
+            };
             eprintln!(
-                "warning: gemini returned empty content but used {thoughts} thought tokens; \
-                 try increasing --max-output-tokens (current: {current_display}){model_max_hint}"
+                "warning: gemini returned empty content but used {thoughts} thought tokens{hint}"
             );
         }
     }
@@ -398,6 +421,7 @@ pub(crate) async fn handle_ask(
         pricing,
         usage,
         content,
+        incomplete,
         artifacts,
     };
 
@@ -435,7 +459,7 @@ pub(crate) async fn handle_ask(
             Ok(())
         }
     }?;
-    saved
+    printed_result(saved, result.incomplete)
 }
 
 #[cfg(test)]

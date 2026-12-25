@@ -20,6 +20,9 @@ use yoetz_core::registry::{ModelCapability, ModelEntry, ModelKind, ModelPricing,
 pub struct RegistryFetchResult {
     pub registry: ModelRegistry,
     pub warnings: Vec<String>,
+    /// A configured source failed and no other was read. A source that is not
+    /// configured does not count.
+    pub all_failed: bool,
 }
 
 struct OpenRouterCatalog {
@@ -151,6 +154,8 @@ pub async fn fetch_registry(
     let mut registry = ModelRegistry::default();
     let mut warnings = Vec::new();
     let mut openrouter_live_ids: Option<HashSet<String>> = None;
+    let mut any_read = false;
+    let mut any_failed = false;
 
     // Embedded Gemini registry merged first as a low-priority fallback.
     // Dynamic sources (OpenRouter, LiteLLM) merged after and override these entries.
@@ -164,11 +169,13 @@ pub async fn fetch_registry(
             let content = fs::read_to_string(org_path)?;
             let org_registry: ModelRegistry = serde_json::from_str(&content)?;
             registry.merge(org_registry);
+            any_read = true;
         } else {
             let kept = keep_cached_rows(&mut registry, cached, |provider| {
                 !matches!(provider, Some("openrouter" | "litellm"))
             });
             warnings.push(format!("org registry not found: {org_path}{kept}"));
+            any_failed = true;
         }
     }
 
@@ -179,8 +186,10 @@ pub async fn fetch_registry(
     match openrouter {
         Ok(Some(openrouter)) if !openrouter.live_ids.is_empty() => {
             openrouter_live_ids = merge_openrouter_catalog(&mut registry, openrouter);
+            any_read = true;
         }
         not_read => {
+            any_failed |= !matches!(not_read, Ok(None));
             let reason = match not_read {
                 Ok(Some(_)) => "openrouter returned an empty catalog".to_string(),
                 Ok(None) => "openrouter skipped: missing API key".to_string(),
@@ -192,8 +201,12 @@ pub async fn fetch_registry(
     }
 
     match litellm {
-        Ok(Some(litellm)) if !litellm.models.is_empty() => registry.merge(litellm),
+        Ok(Some(litellm)) if !litellm.models.is_empty() => {
+            registry.merge(litellm);
+            any_read = true;
+        }
         not_read => {
+            any_failed |= !matches!(not_read, Ok(None));
             let reason = match not_read {
                 Ok(Some(_)) => "litellm returned an empty catalog".to_string(),
                 Ok(None) => "litellm skipped: not configured".to_string(),
@@ -216,7 +229,11 @@ pub async fn fetch_registry(
     }
     registry.rebuild_index();
 
-    Ok(RegistryFetchResult { registry, warnings })
+    Ok(RegistryFetchResult {
+        registry,
+        warnings,
+        all_failed: any_failed && !any_read,
+    })
 }
 
 async fn within<T>(limit: Option<Duration>, fetch: impl Future<Output = Result<T>>) -> Result<T> {

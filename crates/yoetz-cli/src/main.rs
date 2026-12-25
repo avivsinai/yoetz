@@ -4,7 +4,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jsonschema::Validator;
 use litellm_rust::{
     ChatContentPart, ChatContentPartFile, ChatContentPartImageUrl, ChatContentPartText, ChatFile,
-    ChatImageUrl, ChatMessageContent, ChatRequest, ImageData, LiteLLM,
+    ChatImageUrl, ChatMessageContent, ChatRequest, ImageData, LiteLLM, LiteLLMError,
     ProviderConfig as LiteProviderConfig, ProviderKind as LiteProviderKind,
 };
 use serde::Serialize;
@@ -78,7 +78,7 @@ use yoetz_core::media::{MediaInput, MediaType};
 use yoetz_core::output::{write_json, write_jsonl, OutputFormat};
 use yoetz_core::registry::ModelRegistry;
 use yoetz_core::session::{list_sessions, write_json as write_json_file};
-use yoetz_core::types::{ArtifactPaths, PricingEstimate, Usage};
+use yoetz_core::types::{ArtifactPaths, Incomplete, PricingEstimate, Usage};
 
 use http::send_json;
 
@@ -1145,6 +1145,7 @@ struct CallResult {
     usage: Usage,
     response_id: Option<String>,
     header_cost: Option<f64>,
+    incomplete: Option<Incomplete>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1155,6 +1156,8 @@ struct ReviewResult {
     pricing: PricingEstimate,
     usage: Usage,
     content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incomplete: Option<Incomplete>,
     artifacts: ArtifactPaths,
 }
 
@@ -6254,6 +6257,18 @@ fn add_usage(mut total: Usage, usage: &Usage) -> Usage {
     total
 }
 
+/// The result of a command that has printed its answer: an incomplete answer
+/// fails it, and so does a failed save.
+fn printed_result(saved: Result<()>, incomplete: Option<Incomplete>) -> Result<()> {
+    let Some(incomplete) = incomplete else {
+        return saved;
+    };
+    if let Err(err) = saved {
+        eprintln!("warning: {err:#}");
+    }
+    Err(anyhow!("{incomplete}"))
+}
+
 fn maybe_write_output<T: Serialize>(ctx: &AppContext, value: &T) -> Result<()> {
     if ctx.output_final.is_none() && ctx.output_schema.is_none() {
         return Ok(());
@@ -10577,12 +10592,26 @@ async fn call_litellm(
         req = req.message_with_content("user", ChatMessageContent::Parts(parts));
     }
 
-    let resp = litellm.completion(req).await?;
+    let (content, usage, incomplete) = match litellm.completion(req).await {
+        Ok(resp) => {
+            return Ok(CallResult {
+                content: resp.content,
+                usage: usage_from_litellm(resp.usage),
+                response_id: resp.response_id,
+                header_cost: resp.header_cost,
+                incomplete: None,
+            })
+        }
+        Err(LiteLLMError::Truncated { text, usage }) => (text, usage, Incomplete::Truncated),
+        Err(LiteLLMError::Refusal { text, usage }) => (text, usage, Incomplete::Refused),
+        Err(err) => return Err(err.into()),
+    };
     Ok(CallResult {
-        content: resp.content,
-        usage: usage_from_litellm(resp.usage),
-        response_id: resp.response_id,
-        header_cost: resp.header_cost,
+        content,
+        usage: usage_from_litellm(*usage),
+        response_id: None,
+        header_cost: None,
+        incomplete: Some(incomplete),
     })
 }
 
@@ -10621,6 +10650,7 @@ async fn call_model(
             usage: result.usage,
             response_id: result.response_id,
             header_cost: None,
+            incomplete: None,
         });
     }
     if is_agy_provider(provider) {
@@ -10639,6 +10669,7 @@ async fn call_model(
             usage: result.usage,
             response_id: result.response_id,
             header_cost: None,
+            incomplete: None,
         });
     }
     if is_codex_provider(provider) {
@@ -10657,6 +10688,7 @@ async fn call_model(
             usage: result.usage,
             response_id: result.response_id,
             header_cost: None,
+            incomplete: None,
         });
     }
     if is_claude_provider(provider) {
@@ -10675,6 +10707,7 @@ async fn call_model(
             usage: result.usage,
             response_id: result.response_id,
             header_cost: None,
+            incomplete: None,
         });
     }
     call_litellm(

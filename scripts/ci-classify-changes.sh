@@ -13,6 +13,28 @@ emit_outputs() {
   printf 'workflow_changed=%s\n' "$6"
 }
 
+# True when the PR changes only version-stamp lines of the file, and every added
+# stamp is the release version. False without the two commits to compare.
+only_version_stamps() {
+  local file="$1" version="$2" added=0 removed=0 line
+  local stamp='^([-+]) *("version": |version = |version: |const (TEST_)?CONTENT_SCRIPT_BUILD = )"?([0-9A-Za-z.-]+)"?[,;]?$'
+  [[ -n "${PR_BASE_SHA:-}" && -n "${PR_HEAD_SHA:-}" ]] || return 1
+  while IFS= read -r line; do
+    if [[ "$line" =~ $stamp ]]; then
+      if [[ "${BASH_REMATCH[1]}" == "-" ]]; then
+        removed=$((removed + 1))
+      elif [[ "${BASH_REMATCH[4]}" == "$version" ]]; then
+        added=$((added + 1))
+      else
+        return 1
+      fi
+    elif [[ "$line" == [-+]* ]]; then
+      return 1
+    fi
+  done < <(git diff -U0 --no-color --no-ext-diff "$PR_BASE_SHA" "$PR_HEAD_SHA" -- "$file" | sed '1,/^@@/d')
+  ((added > 0 && added == removed))
+}
+
 if (($# < 3)); then
   emit_outputs false true "$LINUX_MATRIX" false false false
   exit 0
@@ -73,7 +95,11 @@ for file in "${files[@]}"; do
   esac
 
   case "$file" in
-    CHANGELOG.md | Cargo.toml | Cargo.lock | .claude-plugin/plugin.json | .codex-plugin/plugin.json | extensions/chatgpt-native/manifest.json | skills/*/SKILL.md)
+    CHANGELOG.md) ;;
+    Cargo.toml | Cargo.lock | .claude-plugin/plugin.json | .codex-plugin/plugin.json | skills/*/SKILL.md | \
+      extensions/chatgpt-native/manifest.json | extensions/chatgpt-native/src/content-script.js | \
+      extensions/chatgpt-native/src/service-worker.js | extensions/chatgpt-native/tests/service-worker.test.js)
+      only_version_stamps "$file" "${head_ref#release/v}" || release_metadata_only=false
       ;;
     *)
       release_metadata_only=false
