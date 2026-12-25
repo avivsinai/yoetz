@@ -1,4 +1,5 @@
 import * as dom from "../gemini-dom.js";
+import { COMPLETION_DEFAULTS, normalizedResponseText } from "../site-shared.js";
 export * from "../gemini-dom.js";
 
 const GEMINI_MODEL = "neon-high";
@@ -42,14 +43,6 @@ function isAcceptableModelSelection(selection) {
     && selection?.neonVerified === true
     && selection?.highVerified === true
     && selection?.menuClosed === true;
-}
-
-function normalizedResponseText(value) {
-  return String(value ?? "")
-    .replace(/\r\n/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 // A response is final only when the pure reader proves it: no Stop control,
@@ -117,8 +110,7 @@ export const geminiSiteAdapter = Object.freeze({
     }
   }),
   completion: Object.freeze({
-    supportsBackendApiFallback: false,
-    renderRefreshMode: "none",
+    ...COMPLETION_DEFAULTS,
     finalAffordanceRequiresStableIdle: true,
     emptyResponseWarning: "empty Gemini response extracted",
     extractionWarnings: () => [],
@@ -140,18 +132,12 @@ export const geminiSiteAdapter = Object.freeze({
       }
       return null;
     },
-    isFreshBackendApiExtraction: () => false,
     hasFinalAssistantAffordance,
-    hasStableIdleUnscopedCopyAffordance: () => false,
-    isRenderFreezeRefreshCandidate: () => false,
-    canRefreshFrozenRender: () => false,
-    sameRenderRefreshCandidate: () => false,
     selectFinalAffordanceCandidate,
     finalAffordanceExtractionFailureMessage(_job, extraction, stableForMs, inspectCommand) {
       return `Gemini rendered a final response but Yoetz could not extract response text (method=${extraction?.method ?? "none"}, response_count=${extraction?.response_count ?? 0}, final=${extraction?.final ?? false}, stable_for_ms=${stableForMs}). Inspect the owned tab with \`${inspectCommand}\` before rerunning.`;
     },
-    completedExtraction,
-    isBackendApiFallbackError: () => false
+    completedExtraction
   })
 });
 
