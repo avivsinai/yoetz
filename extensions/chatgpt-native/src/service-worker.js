@@ -471,14 +471,17 @@ function connectNative() {
       }
       handleNativeDisconnect(port, generation);
     });
+    let restoreTimer = null;
     const restorePromise = Promise.race([
       reconcileAcknowledgedTerminalTombstones()
         .then(() => restoreJobsFromStorage({ emitLostState: true }))
         .then(() => retryPendingTerminalJobs()),
-      sleep(RESTORE_GATE_TIMEOUT_MS).then(() => {
-        throw new Error(`native state restore did not settle within ${RESTORE_GATE_TIMEOUT_MS}ms`);
+      new Promise((_, reject) => {
+        restoreTimer = setTimeout(() => reject(
+          new Error(`native state restore did not settle within ${RESTORE_GATE_TIMEOUT_MS}ms`)
+        ), RESTORE_GATE_TIMEOUT_MS);
       })
-    ]);
+    ]).finally(() => clearTimeout(restoreTimer));
     nativeRestorePromises.set(generation, restorePromise);
     // yz-y0p: clear the gate on EVERY settle, not only on success. Keeping a
     // rejected (or timed-out) restore in the map poisoned the connection
