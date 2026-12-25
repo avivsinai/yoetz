@@ -3582,7 +3582,10 @@ function cleanAssistantText(node, turn = null) {
   // Without an answer node in the turn, status rows are known only by wording.
   return text
     .split("\n")
-    .filter((line) => !isThoughtStatusLine(line) && !isModelStatusText(line))
+    .filter((line) => {
+      const row = line.replace(/^#+ |\*\*/g, "");
+      return !isThoughtStatusLine(row) && !isModelStatusText(row);
+    })
     .join("\n")
     .trim();
 }

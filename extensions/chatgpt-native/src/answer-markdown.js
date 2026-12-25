@@ -37,7 +37,11 @@ export function nodesToMarkdown(rootNode) {
   };
   const walk = (node) => {
     if (node.nodeType === 3) {
-      add(node.textContent
+      // Markdown renderers put a newline after <br>; it is not a second break.
+      const text = node.previousSibling?.nodeName === "BR"
+        ? node.textContent.replace(/^[ \t]*\n/, "")
+        : node.textContent;
+      add(text
         .replace(/[ \t]{2,}/g, " ")
         .replace(/ ?\n/g, "\n")
         .replace(/\n{3,}/g, "\n\n"));

@@ -1220,6 +1220,17 @@ test("a ChatGPT answer keeps headings, lists, code and tables (synthetic markup)
   ].join("\n"));
 });
 
+test("a <br> before a newline is one line break, and a formatted status row is no answer (synthetic markup)", () => {
+  const read = (turn) => extractResponse(new JSDOM(`<!doctype html><body><main>
+    <article data-message-author-role="user">Question</article>
+    <article data-message-author-role="assistant">${turn}</article>
+  </main>`).window.document).text;
+
+  assert.equal(read('<div class="markdown"><p>one<br>\ntwo</p></div>'), "one\ntwo");
+  assert.equal(read("<div><strong>Thinking</strong></div>"), "");
+  assert.equal(read("<h4>Thinking</h4>"), "");
+});
+
 test("the final-answer candidate settles on repeated reads and restarts when a line named like a control arrives", () => {
   const { selectFinalAffordanceCandidate } = chatgptSiteAdapter.completion;
   const first = syntheticChatgptAnswer(["Edit the file"]);
