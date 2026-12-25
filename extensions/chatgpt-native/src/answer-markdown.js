@@ -116,7 +116,8 @@ function listItem(node, marker) {
 function tableRows(table) {
   const rows = Array.from(table.querySelectorAll("tr"), (row) =>
     Array.from(row.querySelectorAll("th, td"), (cell) =>
-      cellText(cell).replace(/\s+/g, " ").trim().replace(/\|/g, "\\|")));
+      // A backslash before a pipe would cancel the escape of the pipe.
+      cellText(cell).replace(/\s+/g, " ").trim().replace(/(\\*)\|/g, "$1$1\\|")));
   if (rows.length === 0) return "";
   rows.splice(1, 0, rows[0].map(() => "---"));
   return rows.map((cells) => `| ${cells.join(" | ")} |`).join("\n");

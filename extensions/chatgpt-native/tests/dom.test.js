@@ -1188,7 +1188,7 @@ function syntheticChatgptAnswer(items) {
 
 f()
 </code></pre>
-      <table><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody><tr><td>a</td><td>x|y</td></tr></tbody></table>
+      <table><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody><tr><td>a</td><td>x|y</td></tr><tr><td>b</td><td>C:\\d x\\|y</td></tr></tbody></table>
       <p>Done.</p>
     </div><button aria-label="Copy">Copy</button></article>
   </main>`).window.document);
@@ -1215,6 +1215,7 @@ test("a ChatGPT answer keeps headings, lists, code and tables (synthetic markup)
     "| Key | Value |",
     "| --- | --- |",
     "| a | x\\|y |",
+    "| b | C:\\d x\\\\\\|y |",
     "",
     "Done."
   ].join("\n"));
