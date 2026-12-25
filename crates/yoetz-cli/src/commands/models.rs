@@ -96,7 +96,14 @@ pub(crate) async fn handle_models(
                     }
                     Ok(())
                 }
+            }?;
+            if fetch.all_failed {
+                return Err(anyhow!(
+                    "no model source could be read, so the registry has no new models: {}",
+                    fetch.warnings.join("; ")
+                ));
             }
+            Ok(())
         }
         ModelsCommand::Resolve(resolve_args) => handle_resolve(ctx, resolve_args, format).await,
         ModelsCommand::Frontier(frontier_args) => handle_frontier(ctx, frontier_args, format).await,

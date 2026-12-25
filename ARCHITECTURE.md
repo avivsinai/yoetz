@@ -22,8 +22,9 @@ dispatch; `commands/` has one module per subcommand (`ask`, `council`, `review`,
   the Antigravity, Codex and Claude Code CLIs the same way, with their tools off.
 - `budget` — daily spend tracking; `registry` — runtime model resolution.
 - `browser` — recipe execution and transport selection.
-- `web_recipe`, `chatgpt_recipe`, `claude_recipe` — the typed recipe contracts;
-  `chatgpt_web`, `claude_web` — DOM builders for the CDP transports.
+- `web_recipe`, `chatgpt_recipe`, `claude_recipe`, `gemini_recipe` — the typed
+  recipe contracts; `chatgpt_web`, `claude_web` — DOM builders for the CDP
+  transports.
 - `chrome_devtools_mcp/` — yoetz's own in-process CDP client (a vendored
   `headless_chrome`). The module name is historical: it is not the
   chrome-devtools-mcp MCP server.
@@ -35,8 +36,8 @@ dispatch; `commands/` has one module per subcommand (`ask`, `council`, `review`,
 
 **`extensions/chatgpt-native/`** — the Chrome extension ("Yoetz Native
 Transport"). `service-worker.js` runs jobs; `content-script.js` acts in the
-page; `sites/` holds the per-site adapters (`chatgpt`, `claude`, and the ChatGPT
-backend-read helper); `chatgpt-dom.js` drives the ChatGPT page;
+page; `sites/` holds the per-site adapters (`chatgpt`, `claude`, `gemini`, and the
+ChatGPT backend-read helper); `chatgpt-dom.js` drives the ChatGPT page;
 `chatgpt-picker-reader.js` reads the model picker; `answer-markdown.js` turns an
 answer node of any site into markdown; `page-visibility-shim.js` makes hidden
 tabs hydrate.

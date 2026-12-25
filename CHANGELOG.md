@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Claude: an answer keeps its paragraphs, lists, tables, headings and code blocks as markdown. Before, a Claude answer came back with this structure glued together.
 - ChatGPT: the same now holds for an answer that Yoetz reads from the page (`extension inspect`, and a run with the `finality_anchor=dom_only` warning). An answer line that reads "Edit", "Share" or "Retry" is no longer dropped: Yoetz removes page buttons by their element, not by their wording.
 - Gemini: code blocks keep their indentation, nested list items keep their level, and a numbered list keeps its first number.
+- An answer that an API provider cut off at a token limit, refused or filtered no longer looks complete. `ask` and `review` print and save the text that arrived, set `incomplete` to `truncated` or `refused` in the JSON, and exit non-zero; `council` lists the model under `errors`, with its text. Before, most providers' cut answers passed as whole answers, and a cut Anthropic answer was only an error message.
+- `--daily-budget-usd` now counts a cut or refused answer that was paid for, also when every model of a `council` ended that way.
+- Anthropic API models without a known output limit may now answer with up to the model's own maximum, or 32,000 tokens for an unknown model, instead of 1,024. Longer answers cost more; `--max-output-tokens` still sets the limit.
+- Yoetz no longer sends an API request again when the connection drops after the request was made, because the provider may already have billed it. When a provider asks for a wait of more than 30 seconds (`retry-after`), the command fails at once and names the wait.
+- Every command starts with less work: Yoetz reads the built-in price list only when it needs it. `yoetz status` now uses about 3 MB of memory at its peak instead of 33 MB.
+- `yoetz models sync` exits non-zero when it could read none of the configured sources. It still keeps the known models.
+- A damaged `followup.json` in one session no longer stops every follow-up on a conversation ID or URL. Yoetz skips the file and names its path in a warning.
+- The warning about an empty Gemini answer advises a higher `--max-output-tokens` only when the token limit cut the answer.
 - Claude and Gemini: a short answer comes back up to about 25 seconds sooner. Yoetz looks at the page again after 2 seconds, not 30, when the first look finds no answer.
 
 ## [0.5.128] - 2026-12-23

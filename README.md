@@ -164,7 +164,7 @@ frontier_id() { yoetz models frontier --family "$1" --format json | jq -er '.[0]
 `yoetz models resolve <query>` search it. The registry gets its models from
 OpenRouter (needs `OPENROUTER_API_KEY`) and a LiteLLM proxy; only Google (Gemini,
 Vertex) models are built in. A source that a sync cannot read keeps its last known models, and
-the sync prints a warning. Yoetz also refreshes the registry once a day in front of another
+the sync prints a warning; when it could read none of the configured sources, it exits non-zero. Yoetz also refreshes the registry once a day in front of another
 command; that refresh stops after 5 seconds and tries again the next day. With only a direct key such as `OPENAI_API_KEY`, the
 lookups find no OpenAI model: pass an ID from the provider's own model list.
 
@@ -424,6 +424,10 @@ yoetz ask -p "Return JSON only" -f src/lib.rs --format json --output-final resul
   A schema that cannot be read stops the command before the paid call. On a
   mismatch, Yoetz still prints the result, does not write `--output-final`, and
   exits non-zero.
+- When an API provider cuts an answer off at a token limit, or refuses or filters
+  it, `ask` and `review` print and save the text that arrived, set `incomplete` to
+  `truncated` or `refused` in the JSON, and exit non-zero. `council` lists such a
+  model under `errors`, with its text.
 - `--max-cost-usd` and `--daily-budget-usd` are local preflight checks, not
   provider-side limits.
 

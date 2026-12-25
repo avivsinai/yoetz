@@ -1230,8 +1230,8 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "litellm-rust"
-version = "0.5.10"
-source = "git+https://github.com/avivsinai/litellm-rust?tag=v0.5.10#8bc8ee362473e4a22d293de6a49aefedfe324344"
+version = "0.6.0"
+source = "git+https://github.com/avivsinai/litellm-rust?tag=v0.6.0#d07917ff7b66dfcbc21bd226331f0282e4fc04ed"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2993,7 +2993,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror",
  "time",
  "toml",
 ]

@@ -189,6 +189,7 @@ pub(crate) async fn handle_council(
     let mut results = Vec::new();
     let mut total_usage = Usage::default();
     let mut errors = Vec::new();
+    let mut spend = Vec::new();
     let artifact_names = model_artifact_names(resolved_models.iter().map(|(model, _)| model));
     let model_prompt = std::sync::Arc::new(if let Some(bundle_ref) = &bundle {
         render_bundle_md(bundle_ref)
@@ -295,6 +296,31 @@ pub(crate) async fn handle_council(
                     if usage.cost_usd.is_none() {
                         usage.cost_usd = call.header_cost;
                     }
+                    if let Some(incomplete) = call.incomplete {
+                        let error = format!("{incomplete}: {}", call.content);
+                        write_model_artifact(
+                            &session.path,
+                            &artifact_names[idx],
+                            &CouncilModelArtifact {
+                                content: Some(call.content),
+                                usage: usage.clone(),
+                                ..failed_model_artifact(
+                                    model.clone(),
+                                    provider.clone(),
+                                    per_model_pricing[idx].clone(),
+                                    error.clone(),
+                                )
+                            },
+                        );
+                        spend.extend(usage.cost_usd.or(per_model_pricing[idx].estimate_usd));
+                        total_usage = add_usage(total_usage, &usage);
+                        errors.push(CouncilModelError {
+                            model,
+                            provider,
+                            error,
+                        });
+                        continue;
+                    }
                     let result = CouncilModelResult {
                         model: model.clone(),
                         content: call.content,
@@ -367,8 +393,20 @@ pub(crate) async fn handle_council(
                     }
                 }
             }
+            spend.extend(result.usage.cost_usd.or(result.pricing.estimate_usd));
             total_usage = add_usage(total_usage, &result.usage);
             results.push(result);
+        }
+    }
+
+    if budget_enabled && !spend.is_empty() {
+        let spend = spend.iter().sum();
+        if let Some(reservation) = budget_reservation {
+            if let Err(e) = reservation.commit(spend) {
+                eprintln!("warning: budget commit failed: {e}");
+            }
+        } else if let Err(e) = budget::record_spend_standalone(spend) {
+            eprintln!("warning: budget commit failed: {e}");
         }
     }
 
@@ -381,34 +419,11 @@ pub(crate) async fn handle_council(
         return Err(anyhow!("all council models failed:\n{joined}"));
     }
 
-    if budget_enabled && !args.dry_run {
-        let mut spend = 0.0;
-        let mut has_spend = false;
-        for r in &results {
-            if let Some(cost) = r.usage.cost_usd.or(r.pricing.estimate_usd) {
-                spend += cost;
-                has_spend = true;
-            }
-        }
-        if has_spend {
-            if let Some(reservation) = budget_reservation {
-                if let Err(e) = reservation.commit(spend) {
-                    eprintln!("warning: budget commit failed: {e}");
-                }
-            } else if let Err(e) = budget::record_spend_standalone(spend) {
-                eprintln!("warning: budget commit failed: {e}");
-            }
-        }
-    }
-
     let summary = CouncilSummary {
         succeeded: results.len(),
         failed: errors.len(),
         total: results.len() + errors.len(),
-        cost_usd: results
-            .iter()
-            .filter_map(|result| result.usage.cost_usd)
-            .sum(),
+        cost_usd: total_usage.cost_usd.unwrap_or_default(),
         elapsed_ms: u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
     };
     let strict_partial_failure = matches!(args.partial, PartialPolicy::Fail) && !errors.is_empty();

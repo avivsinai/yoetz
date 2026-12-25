@@ -36,6 +36,11 @@ defaults and the rules that `--help` does not state.
   result envelope before `--output-final <path>` is written. Do not mix them up.
   On an envelope mismatch the result is still on stdout, `--output-final` is not
   written, and the exit code is non-zero: read stdout, do not pay again.
+- `incomplete: "truncated"` or `"refused"` in an `ask` or `review` result, with a
+  non-zero exit, means an API provider cut the answer off or refused it. Stdout
+  holds the text that arrived: never present it as the whole answer. For
+  `truncated`, raise `--max-output-tokens` or ask for less. `council` lists such
+  a model under `errors`, with its text.
 - Global `--timeout-secs` (default 180) bounds provider HTTP calls and local
   CLI calls (Cursor, Antigravity, Codex, Claude Code).
 - Sessions live in `~/.yoetz/sessions/<id>/`. `ask --no-session` (or trusted

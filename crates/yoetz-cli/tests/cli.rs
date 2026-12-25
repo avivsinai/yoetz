@@ -1287,6 +1287,28 @@ fn models_sync_keeps_cached_rows_of_a_failed_source() {
 }
 
 #[test]
+fn models_sync_fails_when_every_configured_source_failed() {
+    let down = || (503, serde_json::json!({"error": "down"}));
+    let fixture = catalog_fixture(
+        vec![cached_row("acme/router-model", "openrouter")],
+        down(),
+        down(),
+    );
+
+    let output = yoetz_with_frontier_fixture(&fixture)
+        .env("OPENROUTER_API_KEY", "test")
+        .args(["models", "sync"])
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "a sync that read no source must exit non-zero"
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Saved"));
+}
+
+#[test]
 fn auto_sync_accepts_a_catalog_shorter_than_the_cache() {
     let cached = (0..1000)
         .map(|n| cached_row(&format!("acme/old-{n}"), "openrouter"))

@@ -6,7 +6,7 @@ use std::path::Path;
 use tokio::time::{sleep, Duration};
 
 use yoetz_core::media::{MediaInput, MediaMetadata, MediaOutput, MediaSource, MediaType};
-use yoetz_core::types::Usage;
+use yoetz_core::types::{Incomplete, Usage};
 
 use crate::http::send_json;
 use crate::providers::ProviderAuth;
@@ -67,6 +67,7 @@ fn validate_gemini_url(url: &str, base_url: &str, purpose: &str) -> Result<()> {
 pub struct GeminiTextResult {
     pub content: String,
     pub usage: Usage,
+    pub incomplete: Option<Incomplete>,
     pub raw: Value,
 }
 
@@ -130,6 +131,7 @@ pub async fn generate_content(
     Ok(GeminiTextResult {
         content: extract_text(&resp)?,
         usage: parse_usage(&resp),
+        incomplete: incomplete(&resp),
         raw: resp,
     })
 }
@@ -531,6 +533,27 @@ async fn download_with_limit(
     Ok(buf)
 }
 
+fn is_blocking_finish(reason: &str) -> bool {
+    matches!(
+        reason,
+        "SAFETY"
+            | "RECITATION"
+            | "PROHIBITED_CONTENT"
+            | "BLOCKLIST"
+            | "SPII"
+            | "OTHER"
+            | "ESCALATION"
+    )
+}
+
+fn incomplete(resp: &Value) -> Option<Incomplete> {
+    match resp.pointer("/candidates/0/finishReason")?.as_str()? {
+        "MAX_TOKENS" => Some(Incomplete::Truncated),
+        reason if is_blocking_finish(reason) => Some(Incomplete::Refused),
+        _ => None,
+    }
+}
+
 fn extract_text(resp: &Value) -> Result<String> {
     if let Some(candidates) = resp.get("candidates").and_then(|v| v.as_array()) {
         if let Some(first) = candidates.first() {
@@ -575,18 +598,7 @@ fn extract_text(resp: &Value) -> Result<String> {
     if let Some(reason) = resp
         .pointer("/candidates/0/finishReason")
         .and_then(Value::as_str)
-        .filter(|reason| {
-            matches!(
-                *reason,
-                "SAFETY"
-                    | "RECITATION"
-                    | "PROHIBITED_CONTENT"
-                    | "BLOCKLIST"
-                    | "SPII"
-                    | "OTHER"
-                    | "ESCALATION"
-            )
-        })
+        .filter(|reason| is_blocking_finish(reason))
     {
         return Err(anyhow!(
             "Gemini blocked the response ({reason}) without visible text"

@@ -243,7 +243,7 @@ where
 
     let conversation = normalize(raw)?;
     let previous =
-        find_latest_followup_metadata_for_conversation(recipe, &conversation.id, &sessions)?;
+        find_latest_followup_metadata_for_conversation(recipe, &conversation.id, &sessions);
     Ok(ResolvedFollowup {
         recipe,
         conversation,
@@ -729,15 +729,20 @@ fn find_latest_followup_metadata_for_conversation(
     recipe: BuiltinWebRecipe,
     conversation_id: &str,
     sessions: &[yoetz_core::types::SessionInfo],
-) -> Result<Option<FollowupMetadata>> {
+) -> Option<FollowupMetadata> {
     for session in sessions {
-        if let Some(metadata) = read_followup_metadata(&session.path)? {
-            if metadata.recipe == recipe && metadata.conversation_id == conversation_id {
-                return Ok(Some(metadata));
+        match read_followup_metadata(&session.path) {
+            Ok(Some(metadata))
+                if metadata.recipe == recipe && metadata.conversation_id == conversation_id =>
+            {
+                return Some(metadata);
             }
+            Ok(_) => {}
+            // The error names the path.
+            Err(err) => eprintln!("warning: skipping unreadable followup metadata: {err:#}"),
         }
     }
-    Ok(None)
+    None
 }
 
 #[cfg(test)]
@@ -1064,6 +1069,45 @@ mod tests {
                 .unwrap();
 
         assert_eq!(resolved.conversation.id, "conv-match");
+    }
+
+    #[test]
+    fn direct_followup_lookup_skips_a_damaged_newer_session() {
+        let root = tempdir().unwrap();
+        let sessions_dir = root.path().join("sessions");
+        let damaged = sessions_dir.join("20260711_040000_damaged");
+        let matching = sessions_dir.join("20260711_030000_matching");
+        fs::create_dir_all(&damaged).unwrap();
+        fs::create_dir_all(&matching).unwrap();
+        fs::write(damaged.join("followup.json"), "{not-json").unwrap();
+        let conversation = WebConversation {
+            id: "conv-match".to_string(),
+            url: "https://chatgpt.com/c/conv-match".to_string(),
+        };
+        write_followup_metadata_for_recipe(
+            &matching,
+            "20260711_030000_matching",
+            BuiltinWebRecipe::Chatgpt,
+            &conversation,
+            "matching-hash",
+            None,
+        )
+        .unwrap();
+
+        let resolved = resolve_followup_target_for_recipe(
+            "conv-match",
+            &sessions_dir,
+            BuiltinWebRecipe::Chatgpt,
+            |_| Ok(conversation.clone()),
+        );
+
+        assert_eq!(
+            resolved
+                .ok()
+                .and_then(|followup| followup.source_session_id),
+            Some("20260711_030000_matching".to_string()),
+            "a damaged file of another session must not hide this conversation"
+        );
     }
 
     #[test]
