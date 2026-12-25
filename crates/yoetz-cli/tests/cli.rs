@@ -1708,3 +1708,47 @@ fn finished_cdp_answer_is_printed_and_not_sent_again_when_output_final_fails() {
         .stderr(predicate::str::contains("do not rerun"))
         .stdout(predicate::str::contains("finished answer"));
 }
+
+#[test]
+fn native_only_recipe_does_not_ask_the_cdp_daemon_or_name_its_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let daemon = dir.path().join("daemon.json");
+    let metadata = serde_json::json!({
+        "pid": std::process::id(),
+        "addr": listener.local_addr().unwrap().to_string(),
+        "token": "token",
+        "started_at_unix_ms": 1,
+    });
+    fs::write(&daemon, metadata.to_string()).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    yoetz()
+        .args(["browser", "recipe", "--no-notify", "--recipe"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../recipes/chatgpt.yaml"
+        ))
+        .args(["--transport", "chrome-extension-native"])
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .env("YOETZ_LIVE_ATTACH_DAEMON_PATH", &daemon)
+        .env(
+            "YOETZ_CHROME_NATIVE_MESSAGING_DIR",
+            dir.path().join("native-hosts"),
+        )
+        .env(
+            "YOETZ_CHROME_EXTENSION_NATIVE_SOCKET",
+            dir.path().join("absent.sock"),
+        )
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "attempting chrome-extension-native transport",
+        ))
+        .stderr(predicate::str::contains("auto-connect path").not());
+    assert!(
+        listener.accept().is_err(),
+        "the native-only route asked the live-attach daemon"
+    );
+}

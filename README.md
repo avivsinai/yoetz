@@ -164,7 +164,8 @@ frontier_id() { yoetz models frontier --family "$1" --format json | jq -er '.[0]
 `yoetz models resolve <query>` search it. The registry gets its models from
 OpenRouter (needs `OPENROUTER_API_KEY`) and a LiteLLM proxy; only Google (Gemini,
 Vertex) models are built in. A source that a sync cannot read keeps its last known models, and
-the sync prints a warning. With only a direct key such as `OPENAI_API_KEY`, the
+the sync prints a warning. Yoetz also refreshes the registry once a day in front of another
+command; that refresh stops after 5 seconds and tries again the next day. With only a direct key such as `OPENAI_API_KEY`, the
 lookups find no OpenAI model: pass an ID from the provider's own model list.
 
 ### Ask with files, images, or video
@@ -246,7 +247,8 @@ stderr, and `ask`/`council` send `agy` that form (their saved session
 folders are used literally, including bracketed, hidden, and outside-root paths.
 A named folder includes every file under it, also hidden and gitignored
 files, except `.git` (a folder inside `.git` is refused); `--exclude` still
-applies. A glob that adds no files warns
+applies. A glob leaves out gitignored files; a hidden file that
+it matches is included. A glob that adds no files warns
 on stderr and is listed in `.bundle.unmatched_patterns`. Files omitted at
 `--max-total-bytes` are listed in `.omitted_by_limit` and shown in markdown as
 `(omitted: bundle size limit reached)`. `--max-file-bytes` keeps complete head

@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs;
@@ -274,6 +275,216 @@ fn native_host_deduplicates_terminals_and_capability_gates_acknowledgements() {
     capable_client.assert_terminal_eof();
 }
 
+#[test]
+fn damaged_instance_record_is_repaired_and_drops_no_job() {
+    let mut host = NativeHost::start();
+    let token = wait_for_token(&host.token_path);
+    host.send(json!({
+        "protocol_version": 1,
+        "transport": "chrome-extension-native",
+        "request_id": "req_hello",
+        "type": "hello",
+        "payload": {"extension_instance_id": "ext_live", "extension_version": "1.2.3"}
+    }));
+    let bundle = write_bundle(host.temp.path(), "a.md", 4, b'a');
+    let client_a = LocalClient::connect(&host.socket_path, "job_a", &bundle, &token);
+    let client_b = LocalClient::connect(&host.socket_path, "job_b", &bundle, &token);
+    host.output.take("job_start", "job_a");
+    host.output.take("job_start", "job_b");
+    // An answer to a later frame shows that the hello is on record.
+    host.send(extension_frame("reconnect", "job_a", json!({})));
+    client_a.take("reconnect");
+    let record = host.instance_record();
+
+    fs::write(&record, "{").unwrap();
+    host.heartbeat_then_complete("job_a");
+    let answer = try_read_frame(&mut &client_a.stream);
+    assert!(
+        answer
+            .as_ref()
+            .is_ok_and(|frame| frame["type"] == "job_complete"),
+        "an unreadable instance record must not drop a live job: {answer:?}"
+    );
+    let repaired: Value = serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(repaired["extension_instance_id"], "ext_live");
+
+    // A folder in its place makes every record write fail.
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    host.heartbeat_then_complete("job_b");
+    let answer = try_read_frame(&mut &client_b.stream);
+    assert!(
+        answer
+            .as_ref()
+            .is_ok_and(|frame| frame["type"] == "job_complete"),
+        "a failed instance record write must not drop a live job: {answer:?}"
+    );
+    host.stderr.take_containing("native host instance");
+}
+
+#[test]
+fn reconnect_checks_an_edited_upload_only_when_the_worker_asks_for_it() {
+    let mut host = NativeHost::start();
+    let token = wait_for_token(&host.token_path);
+    let bundle = write_bundle(host.temp.path(), "edited.md", 1030, b'e');
+    let reconnect = |job_id: &str| {
+        LocalClient::connect_control(
+            &host.socket_path,
+            job_id,
+            &token,
+            "reconnect",
+            json!({
+                "intent": "job_reconnect",
+                "bundle_path": bundle,
+                "bundle_size": 1000,
+                "file_name": "edited.md",
+                "mime": "text/markdown",
+                "attachments": [{
+                    "filename": "edited.md",
+                    "mime_type": "text/markdown",
+                    "bytes": 1000,
+                    "path": bundle,
+                }],
+            }),
+        )
+    };
+
+    let answered = reconnect("job_answered");
+    let asked_again = reconnect("job_asked_again");
+    let forwarded = host
+        .output
+        .try_take("reconnect", "job_answered")
+        .expect("a file that was edited after the upload must not stop the reconnect");
+    assert!(
+        !forwarded
+            .to_string()
+            .contains(&*host.temp.path().to_string_lossy()),
+        "the reconnect must not carry local paths: {forwarded}"
+    );
+    host.send(extension_frame(
+        "job_complete",
+        "job_answered",
+        json!({"response": "finished answer"}),
+    ));
+    assert_eq!(
+        answered.take("job_complete")["payload"]["response"],
+        "finished answer"
+    );
+
+    host.output.take("reconnect", "job_asked_again");
+    host.send(extension_frame(
+        "job_progress",
+        "job_asked_again",
+        json!({"phase": "ready_for_file", "upload_generation": 1}),
+    ));
+    asked_again.take("job_progress");
+    let error = asked_again.take("job_error");
+    assert_eq!(error["payload"]["code"], "bundle_validation_failed");
+    assert!(error["payload"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("edited.md changed since the run started"));
+    host.output.take("job_cancel", "job_asked_again");
+    host.output.assert_absent(
+        "job_file_chunk",
+        "job_asked_again",
+        Duration::from_millis(100),
+    );
+}
+
+#[test]
+fn upload_streams_every_file_without_a_record_rewrite_per_chunk() {
+    let mut host = NativeHost::start();
+    let token = wait_for_token(&host.token_path);
+    // The second file crosses the chunk boundary, the third fills up the rest.
+    let files = [
+        write_bundle(host.temp.path(), "one.md", 100, b'1'),
+        write_bundle(host.temp.path(), "two.md", CHUNK_BYTES, b'2'),
+        write_bundle(host.temp.path(), "three.md", 7, b'3'),
+    ];
+    let attachments: Vec<Value> = files
+        .iter()
+        .map(|path| json!({"path": path, "bytes": fs::metadata(path).unwrap().len()}))
+        .collect();
+    let client = LocalClient::connect_control(
+        &host.socket_path,
+        "job_stream",
+        &token,
+        "job_start",
+        json!({"bundle_path": files[0], "attachments": attachments}),
+    );
+    host.output.take("job_start", "job_stream");
+    let record = host.instance_record();
+    let written = || fs::metadata(&record).unwrap().modified().unwrap();
+    let before = written();
+
+    host.send(extension_frame(
+        "job_progress",
+        "job_stream",
+        json!({"phase": "ready_for_file"}),
+    ));
+    client.take("job_progress");
+    let mut uploaded = Vec::new();
+    for sequence in 0..2 {
+        let chunk = host.output.take("job_file_chunk", "job_stream");
+        assert_chunk(&chunk, sequence, 2);
+        uploaded.extend(chunk_bytes(&chunk));
+        host.send(extension_frame(
+            "job_file_chunk_ack",
+            "job_stream",
+            json!({"sequence": sequence, "complete": sequence == 1}),
+        ));
+        client.take("job_file_chunk_ack");
+    }
+    // The host handles one frame at a time, so the acks are done after this.
+    host.send(extension_frame("job_complete", "job_stream", json!({})));
+    client.take("job_complete");
+
+    let source: Vec<u8> = files
+        .iter()
+        .flat_map(|path| fs::read(path).unwrap())
+        .collect();
+    assert!(uploaded == source, "the uploaded bytes must be the files");
+    assert_eq!(
+        written(),
+        before,
+        "a chunk must not rewrite the instance record"
+    );
+}
+
+#[test]
+fn file_edited_during_the_upload_ends_with_a_typed_error() {
+    let mut host = NativeHost::start();
+    let token = wait_for_token(&host.token_path);
+    let bundle = write_bundle(host.temp.path(), "live.md", CHUNK_BYTES + 5, b'a');
+    let client = LocalClient::connect(&host.socket_path, "job_live", &bundle, &token);
+    host.output.take("job_start", "job_live");
+    host.send(extension_frame(
+        "job_progress",
+        "job_live",
+        json!({"phase": "ready_for_file"}),
+    ));
+    client.take("job_progress");
+    assert_chunk(&host.output.take("job_file_chunk", "job_live"), 0, 2);
+
+    // Same size, so only the content shows the edit.
+    write_bundle(host.temp.path(), "live.md", CHUNK_BYTES + 5, b'b');
+    host.send(extension_frame(
+        "job_file_chunk_ack",
+        "job_live",
+        json!({"sequence": 0, "complete": false}),
+    ));
+    client.take("job_file_chunk_ack");
+    assert!(
+        host.output.try_take("job_cancel", "job_live").is_some(),
+        "a file that was edited during its upload must end the job"
+    );
+    let error = client.take("job_error");
+    assert_eq!(error["payload"]["code"], "bundle_validation_failed");
+    host.output
+        .assert_absent("job_file_chunk", "job_live", Duration::from_millis(100));
+}
+
 struct NativeHost {
     child: Child,
     stdin: ChildStdin,
@@ -326,6 +537,39 @@ impl NativeHost {
 
     fn send(&mut self, frame: Value) {
         write_frame(&mut self.stdin, &frame);
+    }
+
+    /// One write, so the second frame is on its way before the host can stop on
+    /// the first one.
+    fn heartbeat_then_complete(&mut self, job_id: &str) {
+        let mut frames = Vec::new();
+        write_frame(
+            &mut frames,
+            &json!({
+                "protocol_version": 1,
+                "transport": "chrome-extension-native",
+                "request_id": "req_heartbeat",
+                "type": "heartbeat",
+                "payload": {}
+            }),
+        );
+        write_frame(
+            &mut frames,
+            &extension_frame("job_complete", job_id, json!({})),
+        );
+        self.stdin.write_all(&frames).unwrap();
+    }
+
+    fn instance_record(&self) -> PathBuf {
+        let instances = self.token_path.with_file_name("instances");
+        fs::read_dir(instances)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .unwrap()
     }
 }
 
@@ -448,22 +692,24 @@ impl FrameInbox {
     }
 
     fn take(&mut self, kind: &str, job_id: &str) -> Value {
+        self.try_take(kind, job_id)
+            .unwrap_or_else(|| panic!("no {kind} arrived for {job_id}"))
+    }
+
+    fn try_take(&mut self, kind: &str, job_id: &str) -> Option<Value> {
         if let Some(index) = self
             .pending
             .iter()
             .position(|frame| frame["type"] == kind && frame["job_id"] == job_id)
         {
-            return self.pending.remove(index).unwrap();
+            return self.pending.remove(index);
         }
         let deadline = Instant::now() + FRAME_TIMEOUT;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let frame = self
-                .receiver
-                .recv_timeout(remaining)
-                .unwrap_or_else(|err| panic!("timed out waiting for {kind} for {job_id}: {err}"));
+            let frame = self.receiver.recv_timeout(remaining).ok()?;
             if frame["type"] == kind && frame["job_id"] == job_id {
-                return frame;
+                return Some(frame);
             }
             self.pending.push_back(frame);
         }
@@ -539,6 +785,12 @@ fn extension_frame(kind: &str, job_id: &str, payload: Value) -> Value {
 fn assert_chunk(frame: &Value, sequence: u64, total_chunks: u64) {
     assert_eq!(frame["payload"]["sequence"], sequence);
     assert_eq!(frame["payload"]["total_chunks"], total_chunks);
+}
+
+fn chunk_bytes(frame: &Value) -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode(frame["payload"]["bytes_base64"].as_str().unwrap())
+        .unwrap()
 }
 
 fn write_bundle(dir: &Path, name: &str, size: usize, byte: u8) -> PathBuf {
