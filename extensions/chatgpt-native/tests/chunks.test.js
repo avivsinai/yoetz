@@ -50,3 +50,11 @@ test("ChunkAssembler rejects native messages above the extension inbound budget"
     /oversize_chunk/
   );
 });
+
+test("base64 encoding uses the browser path and joins its slices without padding", (t) => {
+  const encode = t.mock.method(globalThis, "btoa");
+  const bytes = Uint8Array.from({ length: 100_000 }, (_, index) => (index * 7) % 256);
+
+  assert.equal(uint8ArrayToBase64(bytes), Buffer.from(bytes).toString("base64"));
+  assert.equal(encode.mock.callCount(), 5, "100,000 bytes in slices of 24,576");
+});
