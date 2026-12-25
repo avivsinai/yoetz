@@ -177,7 +177,7 @@ async fn run_with_client(
     .with_claude_phase(WebRecipeTransportPhase::WaitResponse)
     .context("stable-idle polling for Claude response")?;
     report_progress(ctx, "answer received");
-    let conversation = read_conversation(client).await?;
+    let conversation = read_conversation(client).await;
 
     Ok(ClaudeRunResult {
         response,
@@ -539,26 +539,54 @@ fn classify_completion(state: &ResponseState, baseline: ResponseBaseline) -> Com
     }
 }
 
-async fn read_conversation(
-    client: &ChromeCdpClient,
-) -> Result<Option<crate::web_recipe::WebConversation>> {
-    let value = client
+/// The conversation is optional metadata: a failed read must not lose the answer.
+async fn read_conversation(client: &ChromeCdpClient) -> Option<crate::web_recipe::WebConversation> {
+    let url = client
         .evaluate_script("() => window.location.href || ''", vec![])
         .await
-        .context("read Claude conversation URL")?;
-    let Some(url) = value.as_str() else {
-        return Ok(None);
-    };
-    match claude_web::normalize_conversation(url) {
-        Ok(conversation) => Ok(Some(conversation)),
-        Err(_) => Ok(None),
-    }
+        .ok()?;
+    claude_web::normalize_conversation(url.as_str()?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::net::TcpListener;
+    use tungstenite::Message;
+
+    /// A Chrome websocket that has no page target.
+    fn chrome_without_pages() -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("ws://{}/devtools/browser/x", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            while let Ok(message) = socket.read() {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let call: Value = serde_json::from_str(&text).unwrap();
+                let reply = json!({"id": call["id"], "result": {"targetInfos": []}});
+                if socket.send(Message::text(reply.to_string())).is_err() {
+                    break;
+                }
+            }
+        });
+        endpoint
+    }
+
+    #[tokio::test]
+    async fn failed_conversation_read_is_not_an_error() {
+        let client = ChromeCdpClient::connect_to_running_chrome(Some(&chrome_without_pages()))
+            .await
+            .unwrap();
+        let conversation = read_conversation(&client).await;
+        assert_eq!(
+            format!("{conversation:?}"),
+            "None",
+            "the conversation id is optional; losing it must not lose the answer"
+        );
+    }
 
     fn baseline() -> ResponseBaseline {
         ResponseBaseline {

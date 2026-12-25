@@ -419,6 +419,9 @@ yoetz ask -p "Return JSON only" -f src/lib.rs --format json --output-final resul
 - `--response-schema <path>` asks the model for structured output (`ask`,
   `council`, `review`). `--output-schema <path>` validates Yoetz's own final
   JSON envelope before `--output-final <path>` writes it.
+  A schema that cannot be read stops the command before the paid call. On a
+  mismatch, Yoetz still prints the result, does not write `--output-final`, and
+  exits non-zero.
 - `--max-cost-usd` and `--daily-budget-usd` are local preflight checks, not
   provider-side limits.
 
