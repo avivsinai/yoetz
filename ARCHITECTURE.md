@@ -37,8 +37,9 @@ dispatch; `commands/` has one module per subcommand (`ask`, `council`, `review`,
 Transport"). `service-worker.js` runs jobs; `content-script.js` acts in the
 page; `sites/` holds the per-site adapters (`chatgpt`, `claude`, and the ChatGPT
 backend-read helper); `chatgpt-dom.js` drives the ChatGPT page;
-`chatgpt-picker-reader.js` reads the model picker; `page-visibility-shim.js`
-makes hidden tabs hydrate.
+`chatgpt-picker-reader.js` reads the model picker; `answer-markdown.js` turns an
+answer node of any site into markdown; `page-visibility-shim.js` makes hidden
+tabs hydrate.
 
 **`recipes/`** — browser recipe YAML. **`skills/yoetz/`** — the agent skill.
 **`vendor/headless_chrome/`** — the patched CDP client.

@@ -171,6 +171,7 @@ required = {
     "icons/icon-32.png",
     "icons/icon-48.png",
     "icons/icon-128.png",
+    "src/answer-markdown.js",
     "src/chatgpt-dom.js",
     "src/claude-dom.js",
     "src/gemini-dom.js",

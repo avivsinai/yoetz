@@ -1,3 +1,5 @@
+import { nodesToMarkdown } from "./answer-markdown.js";
+
 export const YOETZ_WINDOW_PREFIX = "yoetz-claude-native:";
 export const OWNERSHIP_ATTR = "data-yoetz-claude-native-job";
 
@@ -789,11 +791,8 @@ function inThinkingStatusRow(block, last) {
 
 function responseBodyText(body) {
   if (!body) return "";
-  const sanitized = body.cloneNode?.(true);
-  if (!sanitized) {
-    return normalizeResponseText(body.innerText || body.textContent || "");
-  }
-  for (const statusRow of sanitized.querySelectorAll?.("button[class*='group/status']") ?? []) {
+  const sanitized = body.cloneNode(true);
+  for (const statusRow of sanitized.querySelectorAll("button[class*='group/status']")) {
     // Claude renders the visible status button and its hidden thinking caption as
     // siblings in the first row of a two-row status/answer grid. Remove that
     // structural row instead of trying to match its flattened text, which drifts
@@ -805,7 +804,8 @@ function responseBodyText(body) {
       statusRow.remove();
     }
   }
-  return normalizeResponseText(sanitized.innerText || sanitized.textContent || "");
+  for (const button of sanitized.querySelectorAll("button")) button.remove();
+  return nodesToMarkdown(sanitized);
 }
 
 function thinkingStatusSubtree(statusRow, body) {

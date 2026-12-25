@@ -192,6 +192,31 @@ class FakeElement {
     return true;
   }
 
+  get nodeType() {
+    return 1;
+  }
+
+  // Without explicit nodes: the text that is not a child's own, then the children.
+  get childNodes() {
+    if (this.nodes) return this.nodes;
+    const ownText = this.children.reduce((text, child) => text.replace(child.textContent, ""), this.textContent);
+    return ownText.trim() ? [new FakeTextNode(ownText), ...this.children] : this.children;
+  }
+
+  cloneNode() {
+    const clone = new FakeElement(this.tagName, this.attrs, this.textContent);
+    if (this.nodes) {
+      return withChildNodes(clone, ...this.nodes.map((node) => node.cloneNode()));
+    }
+    return clone.append(...this.children.map((child) => child.cloneNode()));
+  }
+
+  remove() {
+    const parent = this.parentElement;
+    parent.nodes = parent.childNodes.filter((child) => child !== this);
+    parent.children = parent.children.filter((child) => child !== this);
+  }
+
   querySelectorAll(selector) {
     return flatten(this).filter((element) => element !== this && matchesSelector(element, selector));
   }
@@ -220,12 +245,17 @@ class FakeTextNode {
   constructor(text) {
     this.nodeType = 3;
     this.textContent = text;
+    this.nodeValue = text;
     this.parentElement = null;
+  }
+
+  cloneNode() {
+    return new FakeTextNode(this.textContent);
   }
 }
 
 function withChildNodes(element, ...nodes) {
-  element.childNodes = nodes;
+  element.nodes = nodes;
   element.children = nodes.filter((node) => node?.nodeType !== 3);
   for (const node of nodes) {
     node.parentElement = element;
@@ -907,12 +937,17 @@ test("extractResponse keeps 2026-09-28 user unit copy out of combined turn-key a
 });
 
 // M14: strip leaked "ChatGPT said:" / "You said:" role labels from assistant text.
-// Deleting the /^(chatgpt|you)\s+said:$/i control-line filter must fail this.
+// Deleting the h4.sr-only chrome selector must fail this.
 test("extractResponse strips ChatGPT said and You said labels from 2026-09-28 assistant text", () => {
-  const assistantMarkdown = new FakeElement("div", {
-    "data-markdown-text-style": "assistant-message",
-    class: "MarkdownRoot-rZKhxa"
-  }, "ChatGPT said:\nYOETZ_E2E_OK\nYou said:");
+  const assistantMarkdown = withChildNodes(
+    new FakeElement("div", {
+      "data-markdown-text-style": "assistant-message",
+      class: "MarkdownRoot-rZKhxa"
+    }),
+    new FakeElement("h4", { class: "sr-only m-0 select-none" }, "ChatGPT said:"),
+    new FakeTextNode("YOETZ_E2E_OK"),
+    new FakeElement("h4", { class: "sr-only m-0 select-none" }, "You said:")
+  );
   const assistantUnit = new FakeElement("div", {
     "data-content-search-unit-key": "fallback-turn-0:2:assistant",
     "data-chatgpt-search-unit-key": "fallback-turn-0:2:assistant"
@@ -1091,18 +1126,20 @@ test("extractResponse recovers the full answer when innerText is virtualized to 
   // P1 regression guard for the live 955 KB Pro-review failure: ChatGPT virtualized/clipped the
   // long assistant turn, so the markdown body's innerText collapsed to the rendered head "I" while
   // textContent still held the full answer. The body reader must use textContent, recover the full
-  // review, and strip a code-block "Copy code" toolbar line without eating the code body or prose.
-  const fullReview = [
-    "## Findings",
-    "1. The cutover gate can be green with fabricated evidence.",
-    "Copy code",
-    "const gate = verify(report);",
-    "2. Rollback transcript verification is sound."
-  ].join("\n");
+  // review, and leave out the code-block "Copy code" button without eating the code body or prose.
   const copy = new FakeElement("button", { "aria-label": "Copy" }, "Copy");
-  const markdownAnswer = new FakeElement("div", { class: "markdown prose" }, fullReview);
+  const markdownAnswer = withChildNodes(
+    new FakeElement("div", { class: "markdown prose" }),
+    new FakeTextNode("## Findings\n1. The cutover gate can be green with fabricated evidence."),
+    withChildNodes(
+      new FakeElement("pre"),
+      new FakeElement("button", {}, "Copy code"),
+      new FakeElement("code", {}, "const gate = verify(report);")
+    ),
+    new FakeTextNode("2. Rollback transcript verification is sound.")
+  );
   // Simulate virtualization: layout-derived innerText shows only the rendered head; textContent
-  // (set above via the constructor text) retains the full DOM text.
+  // retains the full DOM text.
   markdownAnswer.innerText = "I";
   const assistant = new FakeElement("article", { "data-message-author-role": "assistant" }, "Thought for 9m 44s\n\nI")
     .append(markdownAnswer, copy);
@@ -1633,7 +1670,7 @@ test("extractResponse preserves interleaved textContent semantics while removing
   const extraction = extractResponse(doc);
 
   assert.equal(extraction.method, "copy_scope_dom_fallback");
-  assert.equal(extraction.text, "Review inline answer after.");
+  assert.equal(extraction.text, "Review **inline** answer after.");
 });
 
 test("extractResponse does not promote a Sources-only citation affordance to assistant text", () => {
@@ -6986,6 +7023,19 @@ function matchesSimpleSelector(element, selector) {
     return exactAttribute[2] === undefined ? value != null : value === exactAttribute[2];
   }
 
+  if (selector === '[class~="group/footnote"]') {
+    return String(attr("class") ?? "").split(/\s+/).includes("group/footnote");
+  }
+  if (selector === "h4.sr-only") {
+    return tag === "h4" && String(attr("class") ?? "").includes("sr-only");
+  }
+  if (selector === "pre button") return tag === "button" && Boolean(element.closest("pre"));
+  if (selector === 'button[data-testid*="copy"]') {
+    return tag === "button" && String(attr("data-testid") ?? "").includes("copy");
+  }
+  if (selector === 'button[aria-label^="Copy" i]') {
+    return tag === "button" && /^copy/i.test(String(attr("aria-label") ?? ""));
+  }
   if (selector.startsWith("button:has(")) {
     const inner = selector.slice("button:has(".length, -1);
     return tag === "button" && element.querySelectorAll(inner).length > 0;
