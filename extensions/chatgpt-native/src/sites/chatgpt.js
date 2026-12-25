@@ -1,4 +1,5 @@
 import * as dom from "../chatgpt-dom.js";
+import { completedExtraction, normalizedResponseText } from "../site-shared.js";
 import { fetchConversationAnswer } from "./chatgpt-backend.js";
 export * from "../chatgpt-dom.js";
 export { fetchConversationAnswer } from "./chatgpt-backend.js";
@@ -76,14 +77,6 @@ function isAcceptableModelSelection(selection) {
     && selection?.family_status === "verified"
     && selection?.effort_status === "verified"
     && modelUsedLooksLikeLatestPro(selection?.model_used);
-}
-
-function normalizedResponseText(value) {
-  return String(value ?? "")
-    .replace(/\r\n/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 function nonNegativeFiniteNumber(value) {
@@ -179,16 +172,6 @@ function selectFinalAffordanceCandidate(candidate, extraction) {
 
 function finalAffordanceExtractionFailureMessage(job, extraction, stableForMs, inspectCommand) {
   return `ChatGPT rendered a final assistant affordance but Yoetz could not extract scoped assistant text (method=${extraction?.method ?? "none"}, assistant_count=${extraction?.assistant_count ?? 0}, turn_index=${extraction?.turn_index ?? -1}, copy_button_count=${extraction?.copy_button_count ?? 0}, stable_for_ms=${stableForMs}). Inspect the owned tab with \`${inspectCommand}\` before rerunning.`;
-}
-
-function completedExtraction(extraction, completionReason, stableForMs) {
-  return {
-    ...extraction,
-    completion_reason: completionReason,
-    stable_for_ms: stableForMs,
-    assistant_turn_count: Number(extraction.assistant_count ?? 0),
-    copy_button_count: Number(extraction.copy_button_count ?? 0)
-  };
 }
 
 function isBackendApiFallbackError(error) {

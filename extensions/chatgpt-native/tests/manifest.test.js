@@ -35,6 +35,7 @@ test("manifest is one multi-site transport package", () => {
       "src/answer-markdown.js",
       "src/claude-dom.js",
       "src/gemini-dom.js",
+      "src/site-shared.js",
       "src/sites/chatgpt.js",
       "src/sites/chatgpt-backend.js",
       "src/sites/claude.js",

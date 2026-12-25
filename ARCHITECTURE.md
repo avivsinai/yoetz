@@ -39,8 +39,9 @@ Transport"). `service-worker.js` runs jobs; `content-script.js` acts in the
 page; `sites/` holds the per-site adapters (`chatgpt`, `claude`, `gemini`, and the
 ChatGPT backend-read helper); `chatgpt-dom.js` drives the ChatGPT page;
 `chatgpt-picker-reader.js` reads the model picker; `answer-markdown.js` turns an
-answer node of any site into markdown; `page-visibility-shim.js` makes hidden
-tabs hydrate.
+answer node of any site into markdown; `site-shared.js` holds the ownership
+marker, wait and stop code that the site drivers and adapters share;
+`page-visibility-shim.js` makes hidden tabs hydrate.
 
 **`recipes/`** — browser recipe YAML. **`skills/yoetz/`** — the agent skill.
 **`vendor/headless_chrome/`** — the patched CDP client.
