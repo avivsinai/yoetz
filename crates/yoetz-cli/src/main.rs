@@ -1914,7 +1914,7 @@ fn recipe_uses_extension_instance_selector(
 /// reason (yz-7xv field repro: update at 09:39:30Z, recipe at 09:39:5x
 /// failed, identical command at 09:40:22Z succeeded).
 fn extension_instance_selector_unavailable_message(site_flag: &str) -> String {
-    match browser_extension_native::status() {
+    match browser_extension_native::connection_status() {
         Ok(status) if status.status == "not_installed" => format!(
             "extension_instance_id and extension_profile_id selectors require chrome-extension-native, which is not installed; run `yoetz browser extension setup {site_flag}` or pass --transport chrome-extension-native"
         ),
@@ -2160,7 +2160,7 @@ fn extension_recipe_ready_for_auto_selection(recipe: Option<web_recipe::BuiltinW
     if recipe == Some(web_recipe::BuiltinWebRecipe::Gemini) {
         return false;
     }
-    browser_extension_native::status()
+    browser_extension_native::connection_status()
         .map(|status| {
             status.status == "connected"
                 && recipe.is_some()
@@ -5713,9 +5713,12 @@ async fn handle_browser(ctx: &AppContext, args: BrowserArgs, format: OutputForma
                     ));
                 }
             }
+            let native_only = transports == [browser::RecipeTransport::ChromeExtensionNative];
             let live_attach_owner_is_present = probe_live_browser_routes
+                && !native_only
                 && live_attach_owner_present(&live_attach::inspect_daemon_sync());
-            let prefer_auto_connect = builtin_recipe.is_some_and(|b| b.has_cdp_drivers())
+            let prefer_auto_connect = !native_only
+                && builtin_recipe.is_some_and(|b| b.has_cdp_drivers())
                 && !managed_profile_only
                 && !recipe_uses_exact_browser_context_selector(&recipe_vars)
                 && should_prefer_running_profile_auto_connect(

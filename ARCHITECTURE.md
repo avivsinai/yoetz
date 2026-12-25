@@ -115,6 +115,15 @@ never from version comparison.
   limit forbids that, they fall back to a per-user temp directory that does not
   depend on `TMPDIR` (on macOS, `confstr(_CS_DARWIN_USER_TEMP_DIR)`), so the
   CLI and the Chrome-spawned host agree.
+- The host is the only writer of its instance record and keeps it in memory. After
+  startup, a failed write of a record is logged and never ends the host, because
+  that would drop every live job.
+- Uploads are read from disk chunk by chunk. The host checks the files at
+  `job_start`, keeps a digest per chunk, and compares it before each send. After
+  a reconnect it checks them only when the worker asks for the files again. A
+  changed file ends the job with `bundle_validation_failed`.
+- Transport selection reads only local records and sockets. `extension status`
+  also asks the worker for its jobs and telemetry.
 - The host runs on macOS and Linux. Custom Chrome user-data directories and
   Chromium builds are targeted with `YOETZ_CHROME_NATIVE_MESSAGING_DIR`.
 - Independent ChatGPT and Claude jobs run concurrently, one background tab
