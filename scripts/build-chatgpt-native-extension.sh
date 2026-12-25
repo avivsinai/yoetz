@@ -179,6 +179,7 @@ required = {
     "src/content-script.js",
     "src/protocol.js",
     "src/service-worker.js",
+    "src/site-shared.js",
     "src/sites/chatgpt-backend.js",
     "src/sites/chatgpt.js",
     "src/sites/claude.js",

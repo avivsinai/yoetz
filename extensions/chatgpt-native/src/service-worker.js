@@ -471,14 +471,17 @@ function connectNative() {
       }
       handleNativeDisconnect(port, generation);
     });
+    let restoreTimer = null;
     const restorePromise = Promise.race([
       reconcileAcknowledgedTerminalTombstones()
         .then(() => restoreJobsFromStorage({ emitLostState: true }))
         .then(() => retryPendingTerminalJobs()),
-      sleep(RESTORE_GATE_TIMEOUT_MS).then(() => {
-        throw new Error(`native state restore did not settle within ${RESTORE_GATE_TIMEOUT_MS}ms`);
+      new Promise((_, reject) => {
+        restoreTimer = setTimeout(() => reject(
+          new Error(`native state restore did not settle within ${RESTORE_GATE_TIMEOUT_MS}ms`)
+        ), RESTORE_GATE_TIMEOUT_MS);
       })
-    ]);
+    ]).finally(() => clearTimeout(restoreTimer));
     nativeRestorePromises.set(generation, restorePromise);
     // yz-y0p: clear the gate on EVERY settle, not only on success. Keeping a
     // rejected (or timed-out) restore in the map poisoned the connection
@@ -581,10 +584,10 @@ async function handleNativeMessage(message, sourcePort = nativePort, sourceGener
         await handleListJobs(message);
         break;
       case "dump_picker_html":
-        await handleDumpPickerHtml(message);
+        await handleDump(message, DUMP_PICKER_HTML);
         break;
       case "dump_conversation":
-        await handleDumpConversation(message);
+        await handleDump(message, DUMP_CONVERSATION);
         break;
       case "request_identity_permission":
         await handleRequestIdentityPermission(message);
@@ -2401,31 +2404,19 @@ function inspectJobIsTerminal(job) {
   return job?.inspect_only === true || TERMINAL_STATUSES.has(job?.status);
 }
 
-async function handleInspectRun(message) {
-  const adapter = siteAdapterForRecipe(message.payload?.recipe);
-  const runId = String(message.payload?.run_id ?? "").trim();
-  if (!runId) {
-    await postTerminalMessage(
-      message,
-      errorEnvelope(messageJob(message), "missing_run_id", "inspect_run requires payload.run_id", {
-        request_id: message.request_id,
-        phase: "profile",
-        side_effect_started: false
-      }),
-      { status: "failed", phase: "profile" }
-    );
-    return;
-  }
-  // inspect_run normally uses a fresh control job_id. Resolve that request to
-  // one durable provider job before reading any tab. A run id alone is not an
-  // ownership credential because two jobs can share a caller-supplied run id.
+// Resolves the one durable job that run_id names in the caller's workspace, for
+// inspect_run and the dumps. Otherwise posts the typed refusal and returns null.
+async function resolveOwnedJob(message, adapter, runId, commandName) {
+  // The request normally uses a fresh control job_id. Resolve it to one durable
+  // provider job before reading any tab. A run id alone is not an ownership
+  // credential because two jobs can share a caller-supplied run id.
   const targetedJob = message?.job_id ? jobs.get(message.job_id) : null;
   if (targetedJob) {
     assertMessageOwnsJob(message, targetedJob);
     if (runId !== targetedJob.run_id) {
       throw commandError(
         "run_mismatch",
-        `inspect target run ${runId} does not match active job ${targetedJob.job_id}`,
+        `${commandName} target run ${runId} does not match active job ${targetedJob.job_id}`,
         {
           phase: "profile",
           side_effect_started: false,
@@ -2469,7 +2460,7 @@ async function handleInspectRun(message) {
         }),
       { status: "failed", phase: "profile" }
     );
-    return;
+    return null;
   }
   const inspectJob = inspectCandidates[0];
   if (!inspectJob.tab_id || !inspectJob.ownership_nonce) {
@@ -2482,6 +2473,28 @@ async function handleInspectRun(message) {
       }),
       { status: "failed", phase: "profile" }
     );
+    return null;
+  }
+  return inspectJob;
+}
+
+async function handleInspectRun(message) {
+  const adapter = siteAdapterForRecipe(message.payload?.recipe);
+  const runId = String(message.payload?.run_id ?? "").trim();
+  if (!runId) {
+    await postTerminalMessage(
+      message,
+      errorEnvelope(messageJob(message), "missing_run_id", "inspect_run requires payload.run_id", {
+        request_id: message.request_id,
+        phase: "profile",
+        side_effect_started: false
+      }),
+      { status: "failed", phase: "profile" }
+    );
+    return;
+  }
+  const inspectJob = await resolveOwnedJob(message, adapter, runId, "inspect");
+  if (!inspectJob) {
     return;
   }
   const tabs = await chrome.tabs.query({ url: adapter.tabQueryPattern });
@@ -2629,10 +2642,53 @@ async function handleListJobs(message) {
   }), { status: "complete", phase: "profile" });
 }
 
-// dump_picker_html mirrors inspect_run's tab resolution one-for-one (same run_id
-// ownership model, same tab query + owned-tab filter) but forwards a capture
-// command to the resolved tab and relays the reply as a terminal job_complete.
-async function handleDumpPickerHtml(message) {
+// The two capture commands. Everything else (addressing, ownership, error
+// envelopes) is handleDump and dumpByTabId.
+const DUMP_PICKER_HTML = {
+  name: "dump_picker_html",
+  command: "yoetz_dump_picker_html",
+  options: (payload) => ({ select_model: payload?.select_model === true }),
+  result: (captured) => ({
+    html: captured.html,
+    bytes: captured.bytes,
+    redactions: captured.redactions ?? 0,
+    opened_by_us: captured.opened_by_us === true,
+    // Forward closed_after_dump so the Rust envelope does not always read null
+    // (the content script computes it; the SW must pass it through).
+    closed_after_dump: captured.closed_after_dump,
+    selection: captured.selection ?? null
+  }),
+  tabIdentity: (_captured, markerRunId) => ({ run_id: markerRunId }),
+  tabDetail: () => ({})
+};
+
+// dump_conversation (yz-7iu) is read-only: it serializes the conversation
+// container and never clicks, types, or navigates.
+const DUMP_CONVERSATION = {
+  name: "dump_conversation",
+  command: "yoetz_dump_conversation",
+  options: () => ({}),
+  result: (captured) => ({
+    html: captured.html,
+    bytes: captured.bytes,
+    conversation_id: captured.conversation_id,
+    // yz-d8i: extracted_text stays OFF the wire in BOTH addressing modes. The
+    // capture text is unredacted prose (unlike the sanitized HTML) and the Rust
+    // finalize_conversation_capture only ever reads the counts — so the wire
+    // carries the extractor's metrics, never its text.
+    extraction_method: captured.extraction_method,
+    extracted_chars: captured.extracted_chars,
+    redactions: captured.redactions ?? 0,
+    raw_inner_text_chars: captured.raw_inner_text_chars
+  }),
+  tabIdentity: (captured, markerRunId) => ({
+    run_id: captured.run_id ?? markerRunId,
+    job_id: captured.job_id ?? null
+  }),
+  tabDetail: (tab) => ({ title: tab.title ?? null })
+};
+
+async function handleDump(message, dump) {
   const adapter = siteAdapterForRecipe(message.payload?.recipe);
   const runId = String(message.payload?.run_id ?? "").trim();
   const requestedTabId = Number(message.payload?.tab_id);
@@ -2640,7 +2696,7 @@ async function handleDumpPickerHtml(message) {
   if (!runId && !tabTargeting) {
     await postTerminalMessage(
       message,
-      errorEnvelope(messageJob(message), "missing_run_id", "dump_picker_html requires payload.run_id or payload.tab_id", {
+      errorEnvelope(messageJob(message), "missing_run_id", `${dump.name} requires payload.run_id or payload.tab_id`, {
         request_id: message.request_id,
         phase: "profile",
         side_effect_started: false
@@ -2649,8 +2705,11 @@ async function handleDumpPickerHtml(message) {
     );
     return;
   }
-  // --tab-id: same escape hatch and ownership proof as dump_conversation. A
-  // run that failed closed in model_selection keeps its tab (--keep-tab) but
+  // yz-bwi part (b): --tab-id escape hatch. The tab itself carries the
+  // ownership proof: the _yoetz=<run_id> URL marker outlives the retired job
+  // record, and the content script re-verifies the full owned window.name
+  // (job_id + run_id + workspace + nonce) before serializing anything. A run
+  // that failed closed in model_selection keeps its tab (--keep-tab) but
   // leaves no durable job record to resolve by run id.
   if (tabTargeting) {
     if (runId) {
@@ -2665,78 +2724,17 @@ async function handleDumpPickerHtml(message) {
       );
       return;
     }
-    await dumpPickerByTabId(message, adapter, requestedTabId);
+    await dumpByTabId(message, adapter, requestedTabId, dump);
     return;
   }
-  const targetedJob = message?.job_id ? jobs.get(message.job_id) : null;
-  if (targetedJob) {
-    assertMessageOwnsJob(message, targetedJob);
-    if (runId !== targetedJob.run_id) {
-      throw commandError(
-        "run_mismatch",
-        `dump_picker_html target run ${runId} does not match active job ${targetedJob.job_id}`,
-        {
-          phase: "profile",
-          side_effect_started: false,
-          expected_run_id: targetedJob.run_id,
-          received_run_id: runId
-        }
-      );
-    }
-  }
-  const liveInspectCandidates = targetedJob
-    ? [targetedJob]
-    : Array.from(jobs.values()).filter((job) => (
-      job?.job_id
-      && job.run_id === runId
-      && job.workspace_id === message.workspace_id
-      && (job.recipe ?? adapter.recipe) === adapter.recipe
-    ));
-  const acknowledgedInspectCandidates = targetedJob
-    ? []
-    : await loadAcknowledgedInspectableJobs(runId, message.workspace_id, adapter.recipe);
-  // yz-bwi: unacked terminal deliveries stay inspectable from their durable
-  // local outbox shard (see loadUnacknowledgedOutboxInspectables).
-  const outboxInspectCandidates = targetedJob
-    ? []
-    : await loadUnacknowledgedOutboxInspectables(runId, message.workspace_id, adapter.recipe);
-  // Pro review (yz-bwi): precedence must be live > ack tombstone > outbox —
-  // the spread order below feeds the Map so the LATER (fresher) source
-  // overwrites the same job_id from a staler source.
-  const inspectCandidates = Array.from(new Map(
-    [...outboxInspectCandidates, ...acknowledgedInspectCandidates, ...liveInspectCandidates]
-      .map((job) => [job.job_id, job])
-  ).values());
-  if (inspectCandidates.length !== 1) {
-    const { code, text } = await runCandidatesError(message, adapter, runId, inspectCandidates);
-    await postTerminalMessage(
-      message,
-      errorEnvelope(messageJob(message), code, text, {
-          request_id: message.request_id,
-          phase: "profile",
-          side_effect_started: false
-        }),
-      { status: "failed", phase: "profile" }
-    );
-    return;
-  }
-  const inspectJob = inspectCandidates[0];
-  if (!inspectJob.tab_id || !inspectJob.ownership_nonce) {
-    await postTerminalMessage(
-      message,
-      errorEnvelope(messageJob(message), "ownership_unverified", `durable ${adapter.displayName} job ${inspectJob.job_id} has no inspectable owned tab`, {
-        request_id: message.request_id,
-        phase: "profile",
-        side_effect_started: false
-      }),
-      { status: "failed", phase: "profile" }
-    );
+  const inspectJob = await resolveOwnedJob(message, adapter, runId, dump.name);
+  if (!inspectJob) {
     return;
   }
   const tabs = await chrome.tabs.query({ url: adapter.tabQueryPattern });
   // allow_live_job is threaded from the CLI payload so the content-script
-  // gate (dumpPickerHtml) sees it; without this the gate is inert and the
-  // flag is silently ignored.
+  // gate sees it; without this the gate is inert and the flag is silently
+  // ignored.
   const allowLiveJob = message.payload?.allow_live_job === true;
   let captured = null;
   const errors = [];
@@ -2746,18 +2744,16 @@ async function handleDumpPickerHtml(message) {
     }
     try {
       captured = await sendToTab(tab.id, {
-        type: "yoetz_dump_picker_html",
+        type: dump.command,
         job_id: inspectJob.job_id,
         run_id: runId,
         workspace_id: message.workspace_id,
         ownership_nonce: inspectJob.ownership_nonce,
         recipe: adapter.recipe,
         allow_live_job: allowLiveJob,
-        select_model: message.payload?.select_model === true,
+        ...dump.options(message.payload),
         job_terminal: inspectJobIsTerminal(inspectJob)
       });
-      // Forward closed_after_dump so the Rust envelope does not always read
-      // null (the content script computes it; the SW must pass it through).
       captured = { ...captured, tab_id: tab.id, url: tab.url ?? null, title: tab.title ?? null };
       break;
     } catch (error) {
@@ -2815,279 +2811,7 @@ async function handleDumpPickerHtml(message) {
     payload: {
       run_id: runId,
       service_worker_build: serviceWorkerBuild(),
-      html: captured.html,
-      bytes: captured.bytes,
-      redactions: captured.redactions ?? 0,
-      opened_by_us: captured.opened_by_us === true,
-      closed_after_dump: captured.closed_after_dump,
-      selection: captured.selection ?? null,
-      tab_id: captured.tab_id,
-      url: sanitizeCaptureUrl(captured.url)
-    }
-  }), { status: "complete", phase: "profile" });
-}
-
-async function dumpPickerByTabId(message, adapter, tabId) {
-  let tab = null;
-  try {
-    tab = await chrome.tabs.get(tabId);
-  } catch {
-    tab = null;
-  }
-  if (!tab?.id || !adapter.isAllowedTabUrl(tab.url) || !isYoetzOwnedTab(tab, adapter)) {
-    await postTerminalMessage(
-      message,
-      errorEnvelope(messageJob(message), "tab_not_owned", `tab ${tabId} is not a Yoetz-owned ${adapter.displayName} tab (no _yoetz marker or wrong site)`, {
-        request_id: message.request_id,
-        tab_id: tabId,
-        phase: "profile",
-        side_effect_started: false
-      }),
-      { status: "failed", phase: "profile" }
-    );
-    return;
-  }
-  const markerRunId = runIdFromMarker(tab.url);
-  try {
-    const captured = await sendToTab(tab.id, {
-      type: "yoetz_dump_picker_html",
-      run_id: markerRunId ?? "",
-      workspace_id: message.workspace_id,
-      recipe: adapter.recipe,
-      allow_live_job: message.payload?.allow_live_job === true,
-      select_model: message.payload?.select_model === true,
-      tab_addressed: true
-    });
-    await postTerminalMessage(message, makeEnvelope("job_complete", {
-      request_id: message.request_id,
-      job_id: message.job_id,
-      run_id: message.run_id,
-      workspace_id: message.workspace_id,
-      payload: {
-        run_id: markerRunId,
-        service_worker_build: serviceWorkerBuild(),
-        html: captured.html,
-        bytes: captured.bytes,
-        redactions: captured.redactions ?? 0,
-        opened_by_us: captured.opened_by_us === true,
-        closed_after_dump: captured.closed_after_dump,
-        selection: captured.selection ?? null,
-        tab_id: tab.id,
-        url: sanitizeCaptureUrl(tab.url ?? null)
-      }
-    }), { status: "complete", phase: "profile" });
-  } catch (error) {
-    await postTerminalMessage(
-      message,
-      errorEnvelope(messageJob(message), error?.code ?? "dump_failed", String(error?.message ?? error), {
-        request_id: message.request_id,
-        run_id: markerRunId ?? null,
-        tab_id: tab.id,
-        url: tab.url ?? null,
-        title: tab.title ?? null,
-        page_state: error?.page_state,
-        phase: error?.phase ?? "profile",
-        side_effect_started: error?.side_effect_started ?? false
-      }),
-      { status: "failed", phase: error?.phase ?? "profile" }
-    );
-  }
-}
-
-// dump_conversation (yz-7iu) mirrors dump_picker_html one-for-one (same run_id
-// ownership model, same tab query + owned-tab filter) but forwards a read-only
-// capture command to the resolved tab — it serializes the conversation
-// container and never clicks, types, or navigates — and relays the reply
-// (HTML + extractor-vs-raw text lengths) as a terminal job_complete.
-async function handleDumpConversation(message) {
-  const adapter = siteAdapterForRecipe(message.payload?.recipe);
-  const runId = String(message.payload?.run_id ?? "").trim();
-  const requestedTabId = Number(message.payload?.tab_id);
-  const tabTargeting = Number.isInteger(requestedTabId) && requestedTabId > 0;
-  if (!runId && !tabTargeting) {
-    await postTerminalMessage(
-      message,
-      errorEnvelope(messageJob(message), "missing_run_id", "dump_conversation requires payload.run_id or payload.tab_id", {
-        request_id: message.request_id,
-        phase: "profile",
-        side_effect_started: false
-      }),
-      { status: "failed", phase: "profile" }
-    );
-    return;
-  }
-  // yz-bwi part (b): --tab-id escape hatch. The tab itself carries the
-  // ownership proof: the _yoetz=<run_id> URL marker outlives the retired job
-  // record, and the content script re-verifies the full owned window.name
-  // (job_id + run_id + workspace + nonce) before serializing anything.
-  if (tabTargeting) {
-    if (runId) {
-      await postTerminalMessage(
-        message,
-        errorEnvelope(messageJob(message), "selector_conflict", "pass either --run-id or --tab-id, not both", {
-          request_id: message.request_id,
-          phase: "profile",
-          side_effect_started: false
-        }),
-        { status: "failed", phase: "profile" }
-      );
-      return;
-    }
-    await dumpConversationByTabId(message, adapter, requestedTabId);
-    return;
-  }
-  const targetedJob = message?.job_id ? jobs.get(message.job_id) : null;
-  if (targetedJob) {
-    assertMessageOwnsJob(message, targetedJob);
-    if (runId !== targetedJob.run_id) {
-      throw commandError(
-        "run_mismatch",
-        `dump_conversation target run ${runId} does not match active job ${targetedJob.job_id}`,
-        {
-          phase: "profile",
-          side_effect_started: false,
-          expected_run_id: targetedJob.run_id,
-          received_run_id: runId
-        }
-      );
-    }
-  }
-  const liveInspectCandidates = targetedJob
-    ? [targetedJob]
-    : Array.from(jobs.values()).filter((job) => (
-      job?.job_id
-      && job.run_id === runId
-      && job.workspace_id === message.workspace_id
-      && (job.recipe ?? adapter.recipe) === adapter.recipe
-    ));
-  const acknowledgedInspectCandidates = targetedJob
-    ? []
-    : await loadAcknowledgedInspectableJobs(runId, message.workspace_id, adapter.recipe);
-  // yz-bwi: unacked terminal deliveries stay inspectable from their durable
-  // local outbox shard (see loadUnacknowledgedOutboxInspectables).
-  const outboxInspectCandidates = targetedJob
-    ? []
-    : await loadUnacknowledgedOutboxInspectables(runId, message.workspace_id, adapter.recipe);
-  // Pro review (yz-bwi): precedence must be live > ack tombstone > outbox —
-  // the spread order below feeds the Map so the LATER (fresher) source
-  // overwrites the same job_id from a staler source.
-  const inspectCandidates = Array.from(new Map(
-    [...outboxInspectCandidates, ...acknowledgedInspectCandidates, ...liveInspectCandidates]
-      .map((job) => [job.job_id, job])
-  ).values());
-  if (inspectCandidates.length !== 1) {
-    const { code, text } = await runCandidatesError(message, adapter, runId, inspectCandidates);
-    await postTerminalMessage(
-      message,
-      errorEnvelope(messageJob(message), code, text, {
-          request_id: message.request_id,
-          phase: "profile",
-          side_effect_started: false
-        }),
-      { status: "failed", phase: "profile" }
-    );
-    return;
-  }
-  const inspectJob = inspectCandidates[0];
-  if (!inspectJob.tab_id || !inspectJob.ownership_nonce) {
-    await postTerminalMessage(
-      message,
-      errorEnvelope(messageJob(message), "ownership_unverified", `durable ${adapter.displayName} job ${inspectJob.job_id} has no inspectable owned tab`, {
-        request_id: message.request_id,
-        phase: "profile",
-        side_effect_started: false
-      }),
-      { status: "failed", phase: "profile" }
-    );
-    return;
-  }
-  const tabs = await chrome.tabs.query({ url: adapter.tabQueryPattern });
-  // allow_live_job is threaded from the CLI payload so the content-script
-  // gate (dumpConversation) sees it; without this the gate is inert and the
-  // flag is silently ignored.
-  const allowLiveJob = message.payload?.allow_live_job === true;
-  let captured = null;
-  const errors = [];
-  for (const tab of tabs) {
-    if (!tab?.id) {
-      continue;
-    }
-    try {
-      captured = await sendToTab(tab.id, {
-        type: "yoetz_dump_conversation",
-        job_id: inspectJob.job_id,
-        run_id: runId,
-        workspace_id: message.workspace_id,
-        ownership_nonce: inspectJob.ownership_nonce,
-        recipe: adapter.recipe,
-        allow_live_job: allowLiveJob,
-        job_terminal: inspectJobIsTerminal(inspectJob)
-      });
-      captured = { ...captured, tab_id: tab.id, url: tab.url ?? null, title: tab.title ?? null };
-      break;
-    } catch (error) {
-      const isRunMismatch = error?.code === "run_mismatch";
-      // Same policy as dump_picker_html: a content-script exception on an
-      // ownership-matched tab surfaces as that tab's own code and message.
-      if (!isRunMismatch && error?.code) {
-        await postTerminalMessage(
-          message,
-          errorEnvelope(messageJob(message), error.code, String(error?.message ?? error), {
-            request_id: message.request_id,
-            run_id: runId,
-            tab_id: tab.id,
-            url: tab.url ?? null,
-            title: tab.title ?? null,
-            page_state: error?.page_state,
-            phase: error?.phase ?? "profile",
-            side_effect_started: error?.side_effect_started ?? false
-          }),
-          { status: "failed", phase: error?.phase ?? "profile" }
-        );
-        return;
-      }
-      errors.push({
-        tab_id: tab.id,
-        url: isRunMismatch ? null : (tab.url ?? null),
-        title: isRunMismatch ? null : (tab.title ?? null),
-        code: error?.code ?? undefined,
-        error: String(error?.message ?? error)
-      });
-    }
-  }
-  if (!captured) {
-    await postTerminalMessage(
-      message,
-      errorEnvelope(messageJob(message), "run_not_found", `no Yoetz ${adapter.displayName} tab found for run ${runId}`, {
-        request_id: message.request_id,
-        run_id: runId,
-        inspected_tabs: errors,
-        phase: "profile",
-        side_effect_started: false
-      }),
-      { status: "failed", phase: "profile" }
-    );
-    return;
-  }
-  await postTerminalMessage(message, makeEnvelope("job_complete", {
-    request_id: message.request_id,
-    job_id: message.job_id,
-    run_id: runId,
-    workspace_id: message.workspace_id,
-    payload: {
-      run_id: runId,
-      service_worker_build: serviceWorkerBuild(),
-      html: captured.html,
-      bytes: captured.bytes,
-      conversation_id: captured.conversation_id,
-      // yz-d8i: extracted_text stays OFF the wire. The capture text is
-      // unredacted prose (unlike the sanitized HTML) and the Rust
-      // finalize_conversation_capture only ever reads the counts — so the
-      // wire carries the extractor's metrics, never its text.
-      extraction_method: captured.extraction_method,
-      extracted_chars: captured.extracted_chars,
-      redactions: captured.redactions ?? 0,
-      raw_inner_text_chars: captured.raw_inner_text_chars,
+      ...dump.result(captured),
       tab_id: captured.tab_id,
       url: sanitizeCaptureUrl(captured.url)
     }
@@ -3101,7 +2825,7 @@ async function handleDumpConversation(message) {
 // gated by the content script's owned window.name re-verification (job_id,
 // run_id, workspace, nonce must ALL match), so a tab that navigated away
 // from the Yoetz job answers run_mismatch instead of surrendering content.
-async function dumpConversationByTabId(message, adapter, tabId) {
+async function dumpByTabId(message, adapter, tabId, dump) {
   let tab = null;
   try {
     tab = await chrome.tabs.get(tabId);
@@ -3124,11 +2848,12 @@ async function dumpConversationByTabId(message, adapter, tabId) {
   const markerRunId = runIdFromMarker(tab.url);
   try {
     const captured = await sendToTab(tab.id, {
-      type: "yoetz_dump_conversation",
+      type: dump.command,
       run_id: markerRunId ?? "",
       workspace_id: message.workspace_id,
       recipe: adapter.recipe,
       allow_live_job: message.payload?.allow_live_job === true,
+      ...dump.options(message.payload),
       // --tab-id mode: the content script resolves ownership from the tab's
       // own window.name against the URL marker run; job_id/nonce equality is
       // asserted between window.name and the verified ownership payload.
@@ -3144,23 +2869,12 @@ async function dumpConversationByTabId(message, adapter, tabId) {
       run_id: message.run_id,
       workspace_id: message.workspace_id,
       payload: {
-        run_id: captured.run_id ?? markerRunId,
-        job_id: captured.job_id ?? null,
+        ...dump.tabIdentity(captured, markerRunId),
         service_worker_build: serviceWorkerBuild(),
-        html: captured.html,
-        bytes: captured.bytes,
-        conversation_id: captured.conversation_id,
-        // yz-d8i: extracted_text stays OFF the wire in BOTH addressing modes.
-        // The capture text is unredacted prose (unlike the sanitized HTML)
-        // and the Rust finalize_conversation_capture only ever reads the
-        // counts — so the wire carries the extractor's metrics, never text.
-        extraction_method: captured.extraction_method,
-        extracted_chars: captured.extracted_chars,
-        redactions: captured.redactions ?? 0,
-        raw_inner_text_chars: captured.raw_inner_text_chars,
+        ...dump.result(captured),
         tab_id: tab.id,
         url: sanitizeCaptureUrl(tab.url ?? null),
-        title: tab.title ?? null
+        ...dump.tabDetail(tab)
       }
     }), { status: "complete", phase: "profile" });
   } catch (error) {

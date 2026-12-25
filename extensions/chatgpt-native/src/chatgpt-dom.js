@@ -2,6 +2,7 @@ export const YOETZ_WINDOW_PREFIX = "yoetz-chatgpt-native:";
 export const OWNERSHIP_ATTR = "data-yoetz-chatgpt-native-job";
 
 import { nodesToMarkdown } from "./answer-markdown.js";
+import { ownedWindowNames, sleep } from "./site-shared.js";
 import {
   readPicker,
   normalizeText,
@@ -38,6 +39,9 @@ export {
   normalizeText,
   readPicker
 };
+
+export const { ownedWindowName, parseOwnedWindowName } = ownedWindowNames(YOETZ_WINDOW_PREFIX);
+
 const DEFAULT_WAIT_TIMEOUT_MS = 15000;
 const DEFAULT_WAIT_INTERVAL_MS = 250;
 const DEFAULT_SEND_MIN_TIMEOUT_MS = 120000;
@@ -117,47 +121,6 @@ const MANUAL_HANDOFF_SHELL_SELECTORS = Object.freeze([
   '[class~="sidebar"]',
   '[class~="side-panel"]'
 ]);
-
-export function ownedWindowName(job) {
-  const base = `${YOETZ_WINDOW_PREFIX}${job.run_id}:${job.job_id}`;
-  const workspaceId = String(job?.workspace_id ?? "");
-  const ownershipNonce = String(job?.ownership_nonce ?? "");
-  return workspaceId || ownershipNonce
-    ? `${base}|${encodeURIComponent(workspaceId)}|${encodeURIComponent(ownershipNonce)}`
-    : base;
-}
-
-export function parseOwnedWindowName(value) {
-  if (typeof value !== "string" || !value.startsWith(YOETZ_WINDOW_PREFIX)) {
-    return null;
-  }
-  const [identity, workspaceId, ownershipNonce] = value
-    .slice(YOETZ_WINDOW_PREFIX.length)
-    .split("|");
-  const separator = identity.lastIndexOf(":");
-  if (separator <= 0 || separator === identity.length - 1) {
-    return null;
-  }
-  const parsed = {
-    run_id: identity.slice(0, separator),
-    job_id: identity.slice(separator + 1)
-  };
-  if (workspaceId) {
-    parsed.workspace_id = decodeMarkerField(workspaceId);
-  }
-  if (ownershipNonce) {
-    parsed.ownership_nonce = decodeMarkerField(ownershipNonce);
-  }
-  return parsed.workspace_id === null || parsed.ownership_nonce === null ? null : parsed;
-}
-
-function decodeMarkerField(value) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return null;
-  }
-}
 
 export function chatgptJobUrl(runId) {
   const url = new URL("https://chatgpt.com/");
@@ -5041,10 +5004,6 @@ function rateLimitedCommandError(root, { phase, side_effect_started } = {}) {
 
 function currentLocationForError(win) {
   return String(win.location?.href ?? win.location?.pathname ?? "(unknown)") || "(unknown)";
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isVisible(element, options = {}) {
