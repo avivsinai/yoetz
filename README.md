@@ -248,7 +248,7 @@ folders are used literally, including bracketed, hidden, and outside-root paths.
 A named folder includes every file under it, also hidden and gitignored
 files, except `.git` (a folder inside `.git` is refused); `--exclude` still
 applies. A glob leaves out gitignored files; a hidden file that
-it matches is included. A glob that adds no files warns
+it matches is included, unless it is gitignored. A glob that adds no files warns
 on stderr and is listed in `.bundle.unmatched_patterns`. Files omitted at
 `--max-total-bytes` are listed in `.omitted_by_limit` and shown in markdown as
 `(omitted: bundle size limit reached)`. `--max-file-bytes` keeps complete head

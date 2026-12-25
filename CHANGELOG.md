@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - An attached file that is edited after its upload no longer stops the reconnect of a run that only waits for its answer; the files are checked again only when the site needs them again. A file whose content changes while it is being uploaded ends the run with `bundle_validation_failed` instead of an upload from memory.
 - The native host reads each upload chunk from disk when it sends it. It no longer holds the whole upload in memory for the length of the run, and it no longer rewrites its instance file for every chunk.
 - Browser recipes start faster: the choice of the route no longer asks the extension for its jobs and telemetry (up to 10 s each when it does not answer), and a run that can only use the extension no longer asks the live-attach daemon or says that it uses the auto-connect path.
-- A glob for `-f` no longer selects gitignored files, so `-f "ext/**"` leaves out `node_modules`. To send ignored files, name the file or the folder. Hidden files that a glob matches are still included.
+- A glob for `-f` no longer selects gitignored files, so `-f "ext/**"` leaves out `node_modules`. To send ignored files, name the file or the folder. Hidden files that a glob matches are still included, unless they are gitignored.
 - The daily model catalog refresh stops after 5 seconds and keeps the known models until the next day. Before, a catalog that did not answer could hold up `ask` for minutes. `yoetz models sync` still waits for the full `--timeout-secs`.
 
 ## [0.5.128] - 2026-12-23

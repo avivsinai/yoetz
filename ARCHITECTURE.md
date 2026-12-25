@@ -114,9 +114,9 @@ never from version comparison.
   limit forbids that, they fall back to a per-user temp directory that does not
   depend on `TMPDIR` (on macOS, `confstr(_CS_DARWIN_USER_TEMP_DIR)`), so the
   CLI and the Chrome-spawned host agree.
-- The host is the only writer of its instance record and keeps it in memory. A
-  failed write of a record is logged and never ends the host, because that would
-  drop every live job.
+- The host is the only writer of its instance record and keeps it in memory. After
+  startup, a failed write of a record is logged and never ends the host, because
+  that would drop every live job.
 - Uploads are read from disk chunk by chunk. The host checks the files at
   `job_start`, keeps a digest per chunk, and compares it before each send. After
   a reconnect it checks them only when the worker asks for the files again. A
