@@ -4755,6 +4755,9 @@ function looksLikeUserTurn(turn) {
 }
 
 function extractionDiagnostics(root, assistantTurns, copyButtons) {
+  // Read without a visibility filter: the worker uses it to see a rendered
+  // answer behind a modal that makes the conversation inert.
+  const markdownNodes = Array.from(root.querySelectorAll('[class*="markdown"], [data-markdown-text-style="assistant-message"]'));
   const pageText = normalizeText(getPageText(root));
   // page_text_chars is innerText-derived (getPageText = body.innerText) and therefore
   // UNDER-reports when ChatGPT virtualizes/clips long turns. page_text_content_chars is the
@@ -4775,7 +4778,7 @@ function extractionDiagnostics(root, assistantTurns, copyButtons) {
       articles: root.querySelectorAll("article").length,
       assistant_roles: root.querySelectorAll('[data-message-author-role="assistant"]').length,
       user_roles: root.querySelectorAll('[data-message-author-role="user"]').length,
-      markdown: root.querySelectorAll('[class*="markdown"]').length,
+      markdown: markdownNodes.length,
       conversation_turns: root.querySelectorAll('[data-testid*="conversation-turn"]').length,
       agent_turns: root.querySelectorAll('[class*="agent-turn"]').length,
       stop_controls: root.querySelectorAll(stopControlSelector).length,
@@ -4784,7 +4787,7 @@ function extractionDiagnostics(root, assistantTurns, copyButtons) {
     },
     assistant_turn_snippets: assistantTurns.slice(-3).map(elementSummary),
     article_snippets: Array.from(root.querySelectorAll("article")).slice(-5).map(elementSummary),
-    markdown_snippets: Array.from(root.querySelectorAll('[class*="markdown"]')).slice(-5).map(elementSummary),
+    markdown_snippets: markdownNodes.slice(-5).map(elementSummary),
     stop_control_snippets: Array.from(root.querySelectorAll(stopControlSelector)).slice(0, 5).map(elementSummary)
   };
 }

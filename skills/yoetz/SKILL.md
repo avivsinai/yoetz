@@ -279,7 +279,8 @@ For web-only models, `yoetz browser recipe --recipe chatgpt|claude|gemini
 - **Keep waiting.** ChatGPT Pro runs of 15-20 minutes are normal; the default wait
   limit is 90 minutes. Stay on the original process, write the result with
   `--output-final`, and send stderr to a file.
-- **`rate_limited` is a hard stop.** Do not retry or probe; ask a human.
+- **`rate_limited` is a hard stop**, also as `manual_handoff` with
+  `state: rate_limited`. Do not retry or probe; ask a human.
 - The recipes pin their own model (ChatGPT GPT-6 at `Pro`, reported as
   `Latest Pro`; Claude Fable 5 at Max; Gemini "Deeper analysis" 4 Neon at High
   thinking). Do not pass model overrides.

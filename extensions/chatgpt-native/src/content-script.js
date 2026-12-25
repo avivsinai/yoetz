@@ -723,7 +723,15 @@ async function extractJobResponse(job, blockingContext = null) {
   const blockingDetail = blockingContext === "pre_send_baseline"
     ? { phase: "send", side_effect_started: true, send_committed: false }
     : { phase: "wait_response", side_effect_started: true, send_committed: true };
-  assertNoBlockingState(classifyBlockingState, blockingDetail);
+  // After the send, a rate-limit modal can cover a finished answer. It is
+  // returned as manual_handoff below, not thrown, so the worker can dismiss it.
+  const classifyThrownState = blockingContext === "pre_send_baseline"
+    ? classifyBlockingState
+    : (root, options) => {
+      const blockingState = classifyBlockingState?.(root, options);
+      return blockingState?.state === "rate_limited" ? null : blockingState;
+    };
+  assertNoBlockingState(classifyThrownState, blockingDetail);
   const conversationId = adapter.conversationIdFromUrl(location.href);
   const expectedConversationId = expectedConversationIdForJob(job);
   if (expectedConversationId
@@ -741,7 +749,7 @@ async function extractJobResponse(job, blockingContext = null) {
     );
   }
   const extraction = extractResponse(document);
-  assertNoBlockingState(classifyBlockingState, blockingDetail);
+  assertNoBlockingState(classifyThrownState, blockingDetail);
   // During response wait, extraction text includes the user prompt and model output.
   // Handoff classification stays on route metadata and the adapter's transcript-free context.
   const handoffContext = manualHandoffContext(document);
