@@ -3559,7 +3559,7 @@ function isCitationSourceAffordance(node, turn = null) {
 const ANSWER_CHROME_SELECTOR = [
   '[data-testid="citations-button"]',
   '[class~="group/footnote"]',
-  "h4.sr-only",
+  ".sr-only",
   'button[data-testid*="copy"]',
   'button[aria-label^="Copy" i]',
   "pre button"

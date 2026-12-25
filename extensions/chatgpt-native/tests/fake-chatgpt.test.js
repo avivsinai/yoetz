@@ -937,7 +937,7 @@ test("extractResponse keeps 2026-09-28 user unit copy out of combined turn-key a
 });
 
 // M14: strip leaked "ChatGPT said:" / "You said:" role labels from assistant text.
-// Deleting the h4.sr-only chrome selector must fail this.
+// Deleting the .sr-only chrome selector must fail this.
 test("extractResponse strips ChatGPT said and You said labels from 2026-09-28 assistant text", () => {
   const assistantMarkdown = withChildNodes(
     new FakeElement("div", {
@@ -7026,9 +7026,7 @@ function matchesSimpleSelector(element, selector) {
   if (selector === '[class~="group/footnote"]') {
     return String(attr("class") ?? "").split(/\s+/).includes("group/footnote");
   }
-  if (selector === "h4.sr-only") {
-    return tag === "h4" && String(attr("class") ?? "").includes("sr-only");
-  }
+  if (selector === ".sr-only") return String(attr("class") ?? "").split(/\s+/).includes("sr-only");
   if (selector === "pre button") return tag === "button" && Boolean(element.closest("pre"));
   if (selector === 'button[data-testid*="copy"]') {
     return tag === "button" && String(attr("data-testid") ?? "").includes("copy");
