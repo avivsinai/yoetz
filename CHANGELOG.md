@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.129] - 2026-12-25
 ### Fixed
 - A web run that loses its connection or fails in the browser after the prompt was sent no longer continues on another browser transport or advises a rerun, which could submit the prompt twice. This now also holds when the native extension connection is lost, and when the live-attach daemon reports the failure, stops, or does not answer. An error from a live-attach daemon of an older version is recognized too.
 - When the native extension connection is lost and the extension does not answer the reconnect, the run fails after 60 seconds instead of waiting for up to the full `wait_timeout_ms`.
@@ -36,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A damaged `followup.json` in one session no longer stops every follow-up on a conversation ID or URL. Yoetz skips the file and names its path in a warning.
 - The warning about an empty Gemini answer advises a higher `--max-output-tokens` only when the token limit cut the answer.
 - Claude and Gemini: a short answer comes back up to about 25 seconds sooner. Yoetz looks at the page again after 2 seconds, not 30, when the first look finds no answer.
+
 
 ## [0.5.128] - 2026-12-23
 ### Fixed
