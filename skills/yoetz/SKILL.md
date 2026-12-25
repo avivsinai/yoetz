@@ -34,6 +34,8 @@ defaults and the rules that `--help` does not state.
 - `--response-schema <path>` asks the provider for structured model output
   (`ask`, `council`, `review`). `--output-schema <path>` validates Yoetz's own
   result envelope before `--output-final <path>` is written. Do not mix them up.
+  On an envelope mismatch the result is still on stdout, `--output-final` is not
+  written, and the exit code is non-zero: read stdout, do not pay again.
 - Global `--timeout-secs` (default 180) bounds provider HTTP calls and local
   CLI calls (Cursor, Antigravity, Codex, Claude Code).
 - Sessions live in `~/.yoetz/sessions/<id>/`. `ask --no-session` (or trusted
@@ -121,8 +123,9 @@ yoetz ask -p "Review" -f src/lib.rs --max-cost-usd 1.00 --daily-budget-usd 5.00 
 
 **Council results.** Successful `results` come before `errors`; `summary` has
 counts, cost, and elapsed time; each model's full result or error is in
-`<session_dir>/models/`. Partial success exits 0; add `--partial fail` to exit
-non-zero when any model fails.
+`<session_dir>/models/`, written when that model ends, so finished answers
+survive an interrupted run. Partial success exits 0; add `--partial fail` to
+exit non-zero when any model fails.
 
 **Review to patch.** Without a schema, `content` is free text. To get a patch,
 ask for one with a schema, check it, read it, then apply:
