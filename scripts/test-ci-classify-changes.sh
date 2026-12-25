@@ -82,17 +82,60 @@ run_case "ordinary Rust changes keep the Linux build matrix" \
   false false "$LINUX_MATRIX" false false false \
   crates/yoetz-core/src/lib.rs
 
+# The files that scripts/release.sh stamps, as three commits: old version, new
+# version, and a real edit on top of the new version.
+RELEASE_REPO="$(mktemp -d)"
+trap 'rm -rf -- "$RELEASE_REPO"' EXIT
+STAMPED_FILES=(
+  Cargo.toml Cargo.lock .codex-plugin/plugin.json .claude-plugin/plugin.json skills/yoetz/SKILL.md
+  extensions/chatgpt-native/manifest.json
+  extensions/chatgpt-native/src/content-script.js
+  extensions/chatgpt-native/src/service-worker.js
+  extensions/chatgpt-native/tests/service-worker.test.js
+)
+write_stamps() {
+  local file line
+  for file in "${STAMPED_FILES[@]}"; do
+    case "$file" in
+      Cargo.*) line="version = \"$1\"" ;;
+      *.json) line="  \"version\": \"$1\"," ;;
+      *.md) line="version: $1" ;;
+      */tests/*) line="const TEST_CONTENT_SCRIPT_BUILD = \"$1\";" ;;
+      *) line="const CONTENT_SCRIPT_BUILD = \"$1\";" ;;
+    esac
+    mkdir -p "$(dirname "$file")"
+    printf 'first line\n%s\nlast line\n' "$line" >"$file"
+  done
+}
+commit_release_repo() {
+  git add -A
+  git -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false commit -qm "$1"
+  git rev-parse HEAD
+}
+cd "$RELEASE_REPO"
+git init -q
+write_stamps 0.5.42
+PR_BASE_SHA="$(commit_release_repo old)"
+write_stamps 0.5.43
+STAMPED_SHA="$(commit_release_repo stamped)"
+echo "const added = true;" >>extensions/chatgpt-native/src/service-worker.js
+EDITED_SHA="$(commit_release_repo edited)"
+export PR_BASE_SHA PR_HEAD_SHA="$STAMPED_SHA"
+
 run_case "valid release metadata uses the release fast path" \
   pull_request release/v0.5.43 "chore(release): v0.5.43" \
   true false "$FULL_MATRIX" false true false \
-  CHANGELOG.md Cargo.toml Cargo.lock \
-  .codex-plugin/plugin.json .claude-plugin/plugin.json \
-  extensions/chatgpt-native/manifest.json skills/yoetz/SKILL.md
+  CHANGELOG.md "${STAMPED_FILES[@]}"
 
 run_case "Cargo.lock alone on a valid release branch stays release-light" \
   pull_request release/v0.5.43 "chore(release): v0.5.43" \
   true false "$FULL_MATRIX" false true false \
   Cargo.lock
+
+PR_HEAD_SHA="$EDITED_SHA" run_case "release branch with a real edit in a stamped file fails closed" \
+  pull_request release/v0.5.43 "chore(release): v0.5.43" \
+  false true "$FULL_MATRIX" false true false \
+  CHANGELOG.md "${STAMPED_FILES[@]}"
 
 run_case "release branch with source fails closed" \
   pull_request release/v0.5.43 "chore(release): v0.5.43" \

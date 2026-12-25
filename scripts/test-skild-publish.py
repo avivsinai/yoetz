@@ -1,4 +1,4 @@
-"""Run both workflow publish steps with a fake, network-free Skild."""
+"""Run the workflow publish step with a fake, network-free Skild."""
 
 from pathlib import Path
 from shlex import quote
@@ -81,11 +81,10 @@ def main():
         skill = Path(tmp, "skills", "yoetz", "SKILL.md")
         skill.parent.mkdir(parents=True)
         skill.write_text("# test skill\n", encoding="utf-8")
-        for name in ("release.yml", "publish-skill.yml"):
-            workflow = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
-            for mode in ("ok", "alias-busy", "denied"):
-                check_publish(workflow, tmp, ["yoetz"], mode)
-            print(f"{name}: scoped publish, scoped alias retry, and denial verified")
+        workflow = (ROOT / ".github" / "workflows" / "publish-skill.yml").read_text(encoding="utf-8")
+        for mode in ("ok", "alias-busy", "denied"):
+            check_publish(workflow, tmp, ["yoetz"], mode)
+        print("publish-skill.yml: scoped publish, scoped alias retry, and denial verified")
 
 
 if __name__ == "__main__":
