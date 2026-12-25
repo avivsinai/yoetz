@@ -942,6 +942,85 @@ test("a Gemini job completes on the settled answer (real extractResponse on fixt
   }
 });
 
+// A 5 s answer waited 30 s for its second read. A site with backend reads keeps
+// that gap: its reads share the poll loop, and an earlier poll adds requests.
+test("an empty first read is polled again after 2 s, only on a site without backend reads", async (t) => {
+  const originalChrome = globalThis.chrome;
+  const settle = async () => {
+    for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  try {
+    const gaps = {};
+    for (const [recipe, url, selection] of [
+      ["gemini", "https://gemini.google.com/app", {
+        status: "selected", requested_model: "neon-high", model_proof_kind: null,
+        neonVerified: true, highVerified: true, menuClosed: true, model_used: "Neon High"
+      }],
+      ["claude", "https://claude.ai/new", {
+        status: "selected", requested_model: "fable-5-max", modelVerified: true, maxVerified: true, model_used: "Fable 5 Max"
+      }],
+      ["chatgpt", "https://chatgpt.com/", verifiedLatestProSelection()]
+    ]) {
+      // A new clock also drops the polls of the previous site's job.
+      t.mock.timers.reset();
+      t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+      const port = makePort();
+      const readTimes = [];
+      let sent = false;
+      globalThis.chrome = chromeStub({
+        port,
+        tabs: {
+          create: async () => ({ id: 94 }),
+          get: async (id) => ({ id, status: "complete", url }),
+          group: async () => 1,
+          sendMessage: async (_id, message) => {
+            switch (message.type) {
+              case "yoetz_probe":
+                return { ok: true, payload: { recipe, url } };
+              case "yoetz_configure_model":
+                return { ok: true, payload: selection };
+              case "yoetz_upload_file":
+                return { ok: true, payload: { filename: message.file.filename, size: 4 } };
+              case "yoetz_send_prompt":
+                sent = true;
+                return { ok: true, payload: { sent: true, submitted_user_count: 1, submitted_assistant_count: 0 } };
+              case "yoetz_extract_response":
+                if (sent) readTimes.push(Date.now());
+                return { ok: true, payload: { method: "none", text: "", is_generating: sent, assistant_count: 0, turn_index: -1 } };
+              default:
+                return { ok: true, payload: {} };
+            }
+          }
+        }
+      });
+      const jobId = `job_first_poll_${recipe}`;
+      await import(`../src/service-worker.js?first_poll_${recipe}=${Date.now()}`);
+      await settle();
+      port.emit(envelope("job_start", jobId, { recipe, prompt: "review", wait_interval_ms: 30000, wait_timeout_ms: 600000 }));
+      let fileSent = false;
+      for (let tick = 0; tick < 400 && readTimes.length < 2; tick += 1) {
+        await settle();
+        if (!fileSent && port.messages.some((message) => message.payload?.phase === "ready_for_file")) {
+          fileSent = true;
+          port.emit(envelope("job_file_chunk", jobId, {
+            sequence: 0,
+            total_chunks: 1,
+            total_bytes: 4,
+            filename: "bundle.md",
+            mime_type: "text/markdown",
+            bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
+          }));
+        }
+        t.mock.timers.tick(250);
+      }
+      gaps[recipe] = readTimes[1] - readTimes[0];
+    }
+    assert.deepEqual(gaps, { gemini: 2000, claude: 2000, chatgpt: 30000 });
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
 test("service worker does not fail a Gemini follow-up on the pre-send old error answer", async () => {
   const originalChrome = globalThis.chrome;
   const port = makePort();

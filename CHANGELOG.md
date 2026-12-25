@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Claude: an answer keeps its paragraphs, lists, tables, headings and code blocks as markdown. Before, a Claude answer came back with this structure glued together.
 - ChatGPT: the same now holds for an answer that Yoetz reads from the page (`extension inspect`, and a run with the `finality_anchor=dom_only` warning). An answer line that reads "Edit", "Share" or "Retry" is no longer dropped: Yoetz removes page buttons by their element, not by their wording.
 - Gemini: code blocks keep their indentation, nested list items keep their level, and a numbered list keeps its first number.
+- Claude and Gemini: a short answer comes back up to about 25 seconds sooner. Yoetz looks at the page again after 2 seconds, not 30, when the first look finds no answer.
 
 ## [0.5.128] - 2026-12-23
 ### Fixed

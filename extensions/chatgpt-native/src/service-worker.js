@@ -5042,7 +5042,9 @@ async function waitForResponse(job, continuationEpoch = job?.continuation_epoch)
       ? Math.min(interval, AFFORDANCE_CONFIRM_POLL_MS)
       : finalAffordanceWithoutScopedText
         ? Math.min(interval, Math.max(finalAffordanceIdleMs, 500))
-      : postSendAssistantActivity
+      // A site with backend reads keeps the full interval until its first
+      // assistant turn: an earlier poll there costs extra backend requests.
+      : postSendAssistantActivity || !completion.supportsBackendApiFallback
         ? Math.min(interval, POST_SEND_ASSISTANT_ACTIVITY_POLL_MS)
         : interval;
     const nowMs = Date.now();
