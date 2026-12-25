@@ -2088,24 +2088,19 @@ test("extractJobResponse surfaces rate_limited handoff when wait classifier retu
     hooks.rateLimitedHandoff = null;
     await send({ type: "yoetz_prepare_job", job });
     // Now the modal mounts during wait_response.
-    hooks.rateLimitedHandoff = {
-      rate_limited: true,
-      reason: "too_many_requests_modal",
-      text: "Too many requests"
-    };
+    hooks.rateLimitedHandoff = { state: "rate_limited", message: "ChatGPT is rate limited" };
     const extracted = await send({ type: "yoetz_extract_response", job });
 
-    // The consumer must receive the typed rate_limited handoff.
-    // yz-er5: With classifyBlockingState now exported from chatgpt-dom.js,
-    // assertNoBlockingState at the top of extractJobResponse throws a typed
-    // rate_limited error BEFORE the extraction can return a manual_handoff.
-    // The error response carries the code.
-    assert.equal(extracted.ok, false);
-    assert.equal(extracted.code, "rate_limited");
-    // The wait classifier was still called (the assert runs before extraction).
-    // Actually, assertNoBlockingState runs BEFORE classifyWaitManualHandoff,
-    // so the wait classifier is NOT called.
-    assert.equal(hooks.waitManualHandoffInputs.length, 0);
+    // The poll must return the handoff with the extraction: a thrown
+    // rate_limited ends the job before the worker can dismiss the modal.
+    assert.equal(extracted.ok, true, `poll failed with ${extracted.code}`);
+    assert.equal(extracted.payload.manual_handoff?.state, "rate_limited");
+    assert.equal(extracted.payload.text, "answer");
+
+    // Before the send the same modal stays a hard stop.
+    const baseline = await send({ type: "yoetz_extract_response", job, blocking_context: "pre_send_baseline" });
+    assert.equal(baseline.ok, false);
+    assert.equal(baseline.code, "rate_limited");
   } finally {
     restore();
   }

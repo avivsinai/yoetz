@@ -1151,3 +1151,91 @@ test("finished answer keeps its Copy button past a role=status interstitial", ()
   assert.match(extraction.text, /^Blocking: two credential-preview bypasses/);
   assert.ok(chatgptSiteAdapter.completion.hasFinalAssistantAffordance(extraction));
 });
+
+// ext-dom#3: the reader joined textContent, so the 2026-10-07 and 2026-10-08
+// captures came back with their paragraphs and <br> lines glued together.
+test("a captured ChatGPT answer keeps its paragraphs and line breaks", () => {
+  const read = (file) => extractResponse(new JSDOM(`<!doctype html><body>${readFileSync(
+    new URL(`./fixtures/chatgpt-conversation/${file}`, import.meta.url),
+    "utf8"
+  )}`).window.document).text;
+
+  const paragraphs = read("2026-10-07-turn-key-finished-answer.html").split("\n\n");
+  assert.deepEqual(paragraphs.map((text) => text.slice(0, 20)), [
+    "safe to merge.",
+    "No blockers found in",
+    "OpenAI’s documentati",
+    "Reviewed the supplie"
+  ]);
+  assert.match(
+    read("2026-10-08-status-interstitial-finished-answer.html"),
+    /\n\nReproducer: curl .* example\.invalid\nAnother: curl .* example\.invalid\n\nBoth invoke curl/
+  );
+});
+
+// SYNTHETIC markup: no capture of a ChatGPT list, table or code block exists,
+// so this proves the serializer, not the live page.
+function syntheticChatgptAnswer(items) {
+  return extractResponse(new JSDOM(`<!doctype html><body><main>
+    <article data-message-author-role="user">Question</article>
+    <article data-message-author-role="assistant"><div class="markdown prose">
+      <h2>Steps</h2>
+      <ol start="2">${items.map((item) => `<li><p>${item}</p></li>`).join("\n")}</ol>
+      <ul><li>outer<ul><li>inner</li></ul></li></ul>
+      <pre><div><span>python</span><button>Copy code</button></div><code class="language-python">def f():
+    return  1
+
+
+f()
+</code></pre>
+      <table><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody><tr><td>a</td><td>x|y</td></tr><tr><td>b</td><td>C:\\d x\\|y</td></tr></tbody></table>
+      <p>Done.</p>
+    </div><button aria-label="Copy">Copy</button></article>
+  </main>`).window.document);
+}
+
+test("a ChatGPT answer keeps headings, lists, code and tables (synthetic markup)", () => {
+  assert.equal(syntheticChatgptAnswer(["Edit", "Share"]).text, [
+    "## Steps",
+    "",
+    "2. Edit",
+    "3. Share",
+    "",
+    "- outer",
+    "  - inner",
+    "",
+    "```python",
+    "def f():",
+    "    return  1",
+    "",
+    "",
+    "f()",
+    "```",
+    "",
+    "| Key | Value |",
+    "| --- | --- |",
+    "| a | x\\|y |",
+    "| b | C:\\d x\\\\\\|y |",
+    "",
+    "Done."
+  ].join("\n"));
+});
+
+test("a <br> before a newline is one line break, and a formatted status row is no answer (synthetic markup)", () => {
+  const read = (turn) => extractResponse(new JSDOM(`<!doctype html><body><main>
+    <article data-message-author-role="user">Question</article>
+    <article data-message-author-role="assistant">${turn}</article>
+  </main>`).window.document).text;
+
+  assert.equal(read('<div class="markdown"><p>one<br>\ntwo</p></div>'), "one\ntwo");
+  assert.equal(read("<div><strong>Thinking</strong></div>"), "");
+  assert.equal(read("<h4>Thinking</h4>"), "");
+});
+
+test("the final-answer candidate settles on repeated reads and restarts when a line named like a control arrives", () => {
+  const { selectFinalAffordanceCandidate } = chatgptSiteAdapter.completion;
+  const first = syntheticChatgptAnswer(["Edit the file"]);
+
+  assert.equal(selectFinalAffordanceCandidate(first, syntheticChatgptAnswer(["Edit the file"])).resetTimer, false);
+  assert.equal(selectFinalAffordanceCandidate(first, syntheticChatgptAnswer(["Edit the file", "Retry"])).resetTimer, true);
+});

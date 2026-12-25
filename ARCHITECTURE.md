@@ -37,8 +37,9 @@ dispatch; `commands/` has one module per subcommand (`ask`, `council`, `review`,
 Transport"). `service-worker.js` runs jobs; `content-script.js` acts in the
 page; `sites/` holds the per-site adapters (`chatgpt`, `claude`, and the ChatGPT
 backend-read helper); `chatgpt-dom.js` drives the ChatGPT page;
-`chatgpt-picker-reader.js` reads the model picker; `page-visibility-shim.js`
-makes hidden tabs hydrate.
+`chatgpt-picker-reader.js` reads the model picker; `answer-markdown.js` turns an
+answer node of any site into markdown; `page-visibility-shim.js` makes hidden
+tabs hydrate.
 
 **`recipes/`** — browser recipe YAML. **`skills/yoetz/`** — the agent skill.
 **`vendor/headless_chrome/`** — the patched CDP client.
@@ -188,7 +189,13 @@ quota lock, `effort_options_disabled`) all fail closed.
   copy control for the latest assistant turn with no generation running. A
   copy control belongs to the answer unless another response lies between
   them; nodes inside the answer and `role="status"` interstitials are never
-  such a boundary. Text stability alone never completes a run.
+  such a boundary. Text stability alone never completes a run. The copy
+  control completes a run only when the backend never answered (three failed
+  reads and an idle page) or cannot be read yet (a provisional conversation
+  id). A read that the shared gate refuses is not a failed read: the run waits
+  for it. Once the backend has answered or throttled a read, the same loss
+  fails the run. A dismissed rate-limit modal counts as a throttled read, also
+  while the id is provisional.
 - Hidden tabs: ChatGPT defers hydration in background tabs. The visibility
   shim (injected only into `?_yoetz=` tabs) presents the page as visible and
   delivers the IntersectionObserver and idle callbacks Chrome withholds;
@@ -197,9 +204,11 @@ quota lock, `effort_options_disabled`) all fail closed.
   reads, and every page load is one. A typed `rate_limited` arms a
   profile-wide cooldown, and `job_start` refuses with
   `rate_limit_cooldown_active` while it holds; both are hard stops, never
-  retried. Backend reads share one profile-scoped gate. Tab pacing refuses new
-  tabs inside a 30 s gap (`min_gap`, which the CLI waits out) or above two
-  concurrent jobs (`max_concurrent`, which fails).
+  retried. A modal over an answer that is already rendered is dismissed once
+  and the wait goes on, without website reads until the cooldown ends. Backend
+  reads share one profile-scoped gate. Tab pacing refuses new tabs inside a
+  30 s gap (`min_gap`, which the CLI waits out) or above two concurrent jobs
+  (`max_concurrent`, which fails).
 
 ### Claude recipe
 

@@ -11,6 +11,8 @@
 // No document-wide text scans: handoff classification uses title + URL only
 // when the composer is present, and a bounded excerpt otherwise.
 
+import { nodesToMarkdown } from "./answer-markdown.js";
+
 export const YOETZ_WINDOW_PREFIX = "yoetz-gemini-native:";
 export const OWNERSHIP_ATTR = "data-yoetz-gemini-native-job";
 
@@ -328,8 +330,7 @@ export function extractResponseText(root) {
   const last = responses.at(-1) ?? null;
   const content = last?.querySelector?.(MESSAGE_CONTENT_SELECTOR) ?? null;
   if (!content) return "";
-  const sanitized = content.cloneNode?.(true);
-  if (!sanitized) return normalizeResponseText(content.innerText || content.textContent || "");
+  const sanitized = content.cloneNode(true);
   // Drop only what the fixtures show inside message-content: source footnotes,
   // inline source carousels/chips and their containers, and all buttons
   // (code-block copy/download, follow-up Yes). Keep the follow-up prompt text.
@@ -341,106 +342,9 @@ export function extractResponseText(root) {
     "message-actions",
     "button"
   ]) {
-    for (const node of sanitized.querySelectorAll?.(sel) ?? []) node.remove();
+    for (const node of sanitized.querySelectorAll(sel)) node.remove();
   }
-  return normalizeResponseText(nodesToMarkdown(sanitized));
-}
-
-function nodesToMarkdown(rootNode) {
-  const out = [];
-  const walk = (node) => {
-    if (node.nodeType === 3) {
-      out.push(node.textContent);
-      return;
-    }
-    if (node.nodeType !== 1) return;
-    const tag = node.tagName.toLowerCase();
-    if (tag === "code-block") {
-      const lang = normalizeText(node.querySelector?.(".code-block-decoration span")?.textContent).toLowerCase();
-      const code = node.querySelector?.("pre > code")?.textContent ?? node.querySelector?.("code")?.textContent ?? "";
-      out.push(`\n\n\`\`\`${lang || ""}\n${code.replace(/\n$/, "")}\n\`\`\`\n\n`);
-      return;
-    }
-    if (tag === "pre" && node.closest("code-block")) return; // handled above
-    if (tag === "br") {
-      out.push("\n");
-      return;
-    }
-    if (tag === "li") {
-      // Ordered vs unordered from the parent list; join the item's own <p>.
-      const ordered = node.parentElement?.tagName.toLowerCase() === "ol";
-      const index = ordered
-        ? Array.from(node.parentElement.children).filter((c) => c.tagName.toLowerCase() === "li").indexOf(node) + 1
-        : 0;
-      out.push(`\n${ordered ? `${index}. ` : "- "}`);
-      for (const child of node.childNodes) {
-        // A list item's own <p> is inline content: walk it without the block
-        // trailing newline so consecutive items stay on adjacent lines.
-        if (child.nodeType === 1 && child.tagName.toLowerCase() === "p") {
-          for (const grand of child.childNodes) walk(grand);
-        } else {
-          walk(child);
-        }
-      }
-      return;
-    }
-    if (tag === "table") {
-      out.push("\n\n");
-      const headRow = node.querySelector?.("thead tr");
-      const bodyRows = Array.from(node.querySelectorAll?.("tbody tr") ?? []);
-      if (headRow) {
-        writeRow(headRow);
-        const cols = headRow.querySelectorAll?.("th, td")?.length ?? 0;
-        out.push(`| ${Array.from({ length: cols }, () => "---").join(" | ")} |\n`);
-      }
-      for (const row of bodyRows) writeRow(row);
-      out.push("\n");
-      return;
-    }
-    if (tag === "code" && !node.closest("code-block") && !node.closest("pre")) {
-      out.push(`\`${node.textContent ?? ""}\``);
-      return;
-    }
-    if (tag === "strong" || tag === "b") {
-      out.push("**");
-      for (const child of node.childNodes) walk(child);
-      out.push("**");
-      return;
-    }
-    if (["h1", "h2", "h3", "h4"].includes(tag)) {
-      out.push(`\n${"#".repeat(Number(tag[1]))} `);
-      for (const child of node.childNodes) walk(child);
-      out.push("\n");
-      return;
-    }
-    if (["p", "div", "ul", "ol", "section", "response-element", "follow-up"].includes(tag)) {
-      // Block-level: a single leading newline keeps paragraphs/list items
-      // joined to their text without splitting a bullet from its content.
-      for (const child of node.childNodes) walk(child);
-      if (tag === "p") out.push("\n");
-      return;
-    }
-    for (const child of node.childNodes) walk(child);
-  };
-  const writeRow = (row) => {
-    const cells = Array.from(row.querySelectorAll?.("th, td") ?? [])
-      .map((c) => normalizeText(cellText(c)));
-    out.push(`| ${cells.join(" | ")} |\n`);
-  };
-  // Cell text as inline markdown (inline code -> backticks), sources removed.
-  const cellText = (cell) => {
-    const parts = [];
-    const w = (n) => {
-      if (n.nodeType === 3) { parts.push(n.textContent); return; }
-      if (n.nodeType !== 1) return;
-      // Inline code inside a table cell renders as plain text (no backticks).
-      for (const c of n.childNodes) w(c);
-    };
-    for (const c of cell.childNodes) w(c);
-    return parts.join("");
-  };
-  for (const child of rootNode.childNodes) walk(child);
-  return out.join("");
+  return nodesToMarkdown(sanitized);
 }
 
 // ============================================================================
@@ -1068,15 +972,6 @@ function dispatchHover(element) {
 
 export function normalizeText(value) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
-}
-
-function normalizeResponseText(value) {
-  return String(value ?? "")
-    .replace(/\r\n/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 async function waitForReadyComposer(root, timeoutMs) {

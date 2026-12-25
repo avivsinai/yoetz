@@ -95,7 +95,8 @@ are in `ARCHITECTURE.md`; user docs are in `README.md`; the agent skill is
 - Pace live runs. ChatGPT's "Too many requests" modal limits conversation
   history reads; every page load is one, and probing whether it cleared keeps
   it alive.
-- A typed `rate_limited`, or a `rate_limit_cooldown_active` refusal, is a hard
+- A typed `rate_limited` (after the send: `manual_handoff` with
+  `state: rate_limited`), or a `rate_limit_cooldown_active` refusal, is a hard
   stop: end the loop and ask a human. Never back off and retry, and never key a
   watchdog on "no text produced".
 - `effort_options_disabled` means the account's Pro quota lock is on. It flips

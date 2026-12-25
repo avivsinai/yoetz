@@ -213,6 +213,7 @@ export const chatgptSiteAdapter = Object.freeze({
   conversationUrl,
   conversationIdFromUrl,
   isExpectedConversationIdAssignment,
+  isProvisionalConversationId,
   isConversationUrl: (url) => Boolean(conversationIdFromUrl(url)),
   normalizeConversationId,
   isAllowedTabUrl: (url) => String(url ?? "").startsWith(`${CHATGPT_ORIGIN}/`),

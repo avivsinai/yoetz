@@ -245,11 +245,11 @@ Failures come back as an error code; the code is what you act on:
 
 | Error code | `completion_reason` | Action |
 |------------|---------------------|--------|
-| `response_timeout` | `timeout` | If `still_generating: true`, the answer will finish in the tab: resume with `--var conversation=<id>` or inspect. Else inspect. |
+| `response_timeout` | `timeout` | If `still_generating: true`, the answer will finish in the tab: resume with `--var conversation=<id>` or inspect. Else inspect. If the message says `paused after the rate-limit modal` or `website throttle cooldown`, the rate limit still holds: hard stop, ask a human. |
 | `response_finality_stalled` | `non_streaming_turn_with_persistent_stop` | Inspect the tab; do not rerun. |
 | `response_extraction_failed` | `final_affordance_without_scoped_text` | Inspect. A tiny or cut fragment in the tab = unusable answer; a full answer in the tab = extraction miss. Report which. |
 | `content_policy_flagged` | `content_policy_flagged` | Rephrase; do not resend the same prompt. |
-| `rate_limited`, `rate_limit_cooldown_active` | — | Hard stop. Ask a human. |
+| `rate_limited`, `manual_handoff` with `state: rate_limited`, `rate_limit_cooldown_active` | — | Hard stop. Ask a human. |
 
 If progress says `waiting for final assistant controls`, the text is visible
 but not final. Do not use it and do not start another run.
@@ -272,6 +272,9 @@ keep the limit in place. A typed `rate_limited` at any phase arms a
 profile-wide cooldown; while it holds, new jobs fail at once with
 `rate_limit_cooldown_active` and `cooldown_remaining_ms` (also shown by
 `extension status --chatgpt`). Do not loop; report and wait for a human.
+If the modal covers an answer that is already on the page, the run closes it
+once and goes on; the result can then come only after the cooldown. Let that
+run finish.
 
 Do not run a live canary as a readiness step. Use
 `yoetz browser extension canary --chatgpt --live` only when `doctor` or

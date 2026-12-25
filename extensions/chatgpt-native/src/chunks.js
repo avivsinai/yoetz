@@ -111,9 +111,6 @@ export class ChunkAssembler {
 }
 
 export function base64ToUint8Array(value) {
-  if (typeof Buffer !== "undefined") {
-    return new Uint8Array(Buffer.from(value, "base64"));
-  }
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
@@ -122,15 +119,15 @@ export function base64ToUint8Array(value) {
   return bytes;
 }
 
+// A multiple of 3, so that every slice but the last encodes without padding.
+const BASE64_SLICE_BYTES = 3 * 8192;
+
 export function uint8ArrayToBase64(bytes) {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes).toString("base64");
+  let base64 = "";
+  for (let start = 0; start < bytes.length; start += BASE64_SLICE_BYTES) {
+    base64 += btoa(String.fromCharCode(...bytes.subarray(start, start + BASE64_SLICE_BYTES)));
   }
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
+  return base64;
 }
 
 function numberField(value, name) {
