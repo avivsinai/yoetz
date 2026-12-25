@@ -427,7 +427,8 @@ yoetz ask -p "Return JSON only" -f src/lib.rs --format json --output-final resul
 - When an API provider cuts an answer off at a token limit, or refuses or filters
   it, `ask` and `review` print and save the text that arrived, set `incomplete` to
   `truncated` or `refused` in the JSON, and exit non-zero. `council` lists such a
-  model under `errors`, with its text.
+  model under `errors`, with its text; when every model ends that way, stdout is
+  empty and the text is on stderr and in the session's `models/*.json`.
 - `--max-cost-usd` and `--daily-budget-usd` are local preflight checks, not
   provider-side limits.
 

@@ -40,7 +40,8 @@ defaults and the rules that `--help` does not state.
   non-zero exit, means an API provider cut the answer off or refused it. Stdout
   holds the text that arrived: never present it as the whole answer. For
   `truncated`, raise `--max-output-tokens` or ask for less. `council` lists such
-  a model under `errors`, with its text.
+  a model under `errors`, with its text; when every model ends that way, stdout
+  is empty and the text is on stderr and in the session's `models/*.json`.
 - Global `--timeout-secs` (default 180) bounds provider HTTP calls and local
   CLI calls (Cursor, Antigravity, Codex, Claude Code).
 - Sessions live in `~/.yoetz/sessions/<id>/`. `ask --no-session` (or trusted
