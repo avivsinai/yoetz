@@ -32,6 +32,7 @@ test("manifest is one multi-site transport package", () => {
       "src/picker-serializer.js",
       "src/conversation-serializer.js",
       "src/capture-sanitizer.js",
+      "src/answer-markdown.js",
       "src/claude-dom.js",
       "src/gemini-dom.js",
       "src/sites/chatgpt.js",

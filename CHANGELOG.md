@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A result that does not match `--output-schema`, or that cannot be saved, no longer hides the paid answer: `ask`, `review`, `council`, `generate` and browser recipes print it, then exit non-zero with the error. A schema that is missing or not valid now stops the command before the paid call.
 - A finished ChatGPT or Claude answer over the CDP transport is no longer lost when the browser connection check after the run is slow or fails, when the live-attach state cannot be saved, or when Claude's conversation URL cannot be read.
 - After a finished CDP or dev-browser run, a local output error (for example `--output-final` to a bad path) no longer starts the next browser transport, which could send the prompt again.
+- Claude: an answer keeps its paragraphs, lists, tables, headings and code blocks as markdown. Before, a Claude answer came back with this structure glued together.
+- ChatGPT: the same now holds for an answer that Yoetz reads from the page (`extension inspect`, and a run with the `finality_anchor=dom_only` warning). An answer line that reads "Edit", "Share" or "Retry" is no longer dropped: Yoetz removes page buttons by their element, not by their wording.
+- Gemini: code blocks keep their indentation, nested list items keep their level, and a numbered list keeps its first number.
+- Claude and Gemini: a short answer comes back up to about 25 seconds sooner. Yoetz looks at the page again after 2 seconds, not 30, when the first look finds no answer.
 
 ## [0.5.128] - 2026-12-23
 ### Fixed

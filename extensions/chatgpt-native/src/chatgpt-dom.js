@@ -1,6 +1,7 @@
 export const YOETZ_WINDOW_PREFIX = "yoetz-chatgpt-native:";
 export const OWNERSHIP_ATTR = "data-yoetz-chatgpt-native-job";
 
+import { nodesToMarkdown } from "./answer-markdown.js";
 import {
   readPicker,
   normalizeText,
@@ -3190,7 +3191,7 @@ function latestCopyScopedStandaloneMarkdown(root, userTurns, assistantTurns, cop
       })
       .at(-1);
     if (!markdown) continue;
-    const text = cleanAssistantText(markdown, { preserveContentStatusText: true });
+    const text = cleanAssistantText(markdown);
     if (text) return { node: markdown, text };
   }
   return null;
@@ -3255,7 +3256,7 @@ function standaloneAssistantSegment(root, conversation, ordered, marker, latestU
         && !isNonConversationChrome(node);
     });
   const textEntries = markdownNodes
-    .map((node) => ({ node, text: cleanAssistantText(node, { preserveContentStatusText: true }) }))
+    .map((node) => ({ node, text: cleanAssistantText(node) }))
     .filter((entry) => entry.text);
   if (textEntries.length === 0) {
     return null;
@@ -3267,7 +3268,7 @@ function standaloneAssistantSegment(root, conversation, ordered, marker, latestU
   }));
   return {
     node: textEntries.at(-1).node,
-    text: normalizeText(textEntries.map((entry) => entry.text).join("\n\n")),
+    text: textEntries.map((entry) => entry.text).join("\n\n"),
     hasCopyButton
   };
 }
@@ -3340,7 +3341,7 @@ function hasResponseBoundaryBetween(ordered, startIndex, endIndex) {
     if (role === "user" || role === "assistant") {
       return true;
     }
-    if (isMarkdownNode(node) && cleanAssistantText(node, { preserveContentStatusText: true })) {
+    if (isMarkdownNode(node) && cleanAssistantText(node)) {
       return true;
     }
   }
@@ -3488,10 +3489,7 @@ function assistantMessageTextEntry(turn) {
   const leafContentNodes = leafNodes(contentNodes);
   const textEntries = [];
   for (const node of leafContentNodes) {
-    const text = cleanAssistantText(node, {
-      preserveContentStatusText: node !== turn,
-      assistantTurn: turn
-    });
+    const text = cleanAssistantText(node, turn);
     if (text) {
       textEntries.push({ node, text });
     }
@@ -3499,22 +3497,10 @@ function assistantMessageTextEntry(turn) {
   if (textEntries.length > 0) {
     return {
       node: textEntries.at(-1).node,
-      text: normalizeText(textEntries.map((entry) => entry.text).join("\n\n"))
+      text: textEntries.map((entry) => entry.text).join("\n\n")
     };
   }
-  // A copy control can infer a split action <div> as an assistant "turn" even when
-  // that row contains no model-authored content. For inferred non-article turns,
-  // accept only text structurally outside interactive controls; this rejects a
-  // response-action Sources row without dropping legitimate unwrapped div text.
-  const inferredText = !isAssistantMarkerNode(turn) && turn.tagName !== "ARTICLE"
-    ? textContentOutsideActionControls(turn)
-    : null;
-  if (inferredText !== null && !normalizeText(inferredText)) {
-    return { node: null, text: "" };
-  }
-  const fallback = inferredText === null
-    ? cleanAssistantText(turn, { assistantTurn: turn })
-    : cleanAssistantSourceText(inferredText, { assistantTurn: turn });
+  const fallback = cleanAssistantText(turn, turn);
   return { node: turn, text: isModelStatusText(fallback) ? "" : fallback };
 }
 
@@ -3568,90 +3554,40 @@ function isCitationSourceAffordance(node, turn = null) {
   return false;
 }
 
-function assistantBodyTextOf(node, turn = node) {
-  const hasCitationAffordance = flattenTree(node)
-    .some((candidate) => candidate !== node && isCitationSourceAffordance(candidate, turn));
-  if (!hasCitationAffordance) {
-    return bodyTextOf(node);
-  }
-  return normalizeText(textContentWithoutCitationAffordances(node, turn));
-}
+// Chrome that ChatGPT renders inside an answer node. Other buttons stay: file
+// citation chips and buttons in the prose are part of the answer text.
+const ANSWER_CHROME_SELECTOR = [
+  '[data-testid="citations-button"]',
+  '[class~="group/footnote"]',
+  ".sr-only",
+  'button[data-testid*="copy"]',
+  'button[aria-label^="Copy" i]',
+  "pre button"
+].join(", ");
+// A whole turn also holds the response actions and the status rows.
+const TURN_CHROME_SELECTOR = `${ANSWER_CHROME_SELECTOR}, button, [role="button"], [role="status"]`;
 
-function textContentWithoutCitationAffordances(node, turn) {
-  if (node !== turn && isCitationSourceAffordance(node, turn)) {
-    return "";
+function cleanAssistantText(node, turn = null) {
+  // The text must not come from innerText: a virtualized long answer returns
+  // only its rendered head there (observed live as a single "I").
+  const answer = node.cloneNode(true);
+  const wholeTurn = node === turn;
+  for (const chrome of answer.querySelectorAll(wholeTurn ? TURN_CHROME_SELECTOR : ANSWER_CHROME_SELECTOR)) {
+    chrome.remove();
   }
-  const childNodes = Array.from(node?.childNodes ?? []);
-  if (childNodes.length > 0) {
-    return childNodes
-      .map((child) => child?.nodeType === 3
-        ? String(child.textContent ?? "")
-        : textContentWithoutCitationAffordances(child, turn))
-      .join("");
+  const text = nodesToMarkdown(answer);
+  if (!wholeTurn) {
+    return isThoughtSummaryLine(text) ? "" : text;
   }
-  const children = Array.from(node?.children ?? []);
-  if (children.length > 0) {
-    return children
-      .map((child) => textContentWithoutCitationAffordances(child, turn))
-      .join("");
-  }
-  return String(node?.textContent ?? "");
-}
-
-function cleanAssistantText(node, options = {}) {
-  // Body text MUST come from textContent, not innerText: a virtualized/clipped long answer node
-  // returns only its rendered head via innerText (observed live as a single "I"). textContent
-  // returns the full DOM text regardless of layout. Per-line control/status stripping below then
-  // removes any code-block "Copy code", sr-only, thought/status, and control lines that
-  // textContent may surface. Fall back to innerText only if textContent is empty (defensive).
-  const source = assistantBodyTextOf(node, options.assistantTurn ?? node) || textOf(node);
-  return cleanAssistantSourceText(source, options);
-}
-
-function cleanAssistantSourceText(source, options = {}) {
-  const lines = source
-    .split(/\n+/)
-    .map((line) => normalizeText(line))
-    .filter((line) => line && !isAssistantControlLine(line, options));
-  return normalizeText(lines.join("\n"));
-}
-
-function textContentOutsideActionControls(node) {
-  if (!node || node.tagName === "BUTTON" || node.getAttribute?.("role") === "button") {
-    return "";
-  }
-  const childNodes = Array.from(node.childNodes ?? []);
-  if (childNodes.length > 0) {
-    return childNodes
-      .map((child) => child?.nodeType === 3
-        ? String(child.textContent ?? "")
-        : textContentOutsideActionControls(child))
-      .join("");
-  }
-  const children = Array.from(node.children ?? []);
-  if (children.length > 0) {
-    const aggregate = normalizeText(node.textContent ?? "");
-    const childAggregate = normalizeText(children.map((child) => child.textContent ?? "").join(" "));
-    if (aggregate === childAggregate) {
-      return children.map((child) => textContentOutsideActionControls(child)).join("");
-    }
-  }
-  return String(node.textContent ?? "");
-}
-
-function isAssistantControlLine(line, options = {}) {
-  const value = normalizeText(line);
-  return /^(copy|copied|read aloud|share|regenerate|retry|edit|like|dislike)$/i.test(value)
-    // Code-block affordances: textContent (unlike innerText) surfaces the code-block toolbar
-    // button labels, which ChatGPT renders as "Copy code"/"Copy"/"Edit"/"Copy code button text".
-    // Strip them as standalone lines so a fenced code block in the answer doesn't leak its
-    // toolbar text. Anchored to a standalone line so it never eats real answer prose.
-    || /^copy code$/i.test(value)
-    // yz-c1l: 2026-09-28 sr-only role labels leak into unit-scoped textContent.
-    || /^(chatgpt|you)\s+said:$/i.test(value)
-    || /^(thought|reasoned)\s+for\s+\S.*$/i.test(value)
-    || /^show\s+(more|reasoning)$/i.test(value)
-    || (!options.preserveContentStatusText && (isThoughtStatusLine(line) || isModelStatusText(line)));
+  // Without an answer node in the turn, status rows are known only by wording.
+  return text
+    .split("\n")
+    .filter((line) => {
+      const row = line.replace(/^#+ |\*\*/g, "");
+      return !isThoughtStatusLine(row) && !isModelStatusText(row);
+    })
+    .join("\n")
+    .trim();
 }
 
 function isModelStatusText(text) {
@@ -3673,11 +3609,13 @@ function isMarkdownNode(node) {
   return /markdown/i.test(String(node?.getAttribute?.("class") ?? ""));
 }
 
+function isThoughtSummaryLine(line) {
+  return /^(?:(?:thought|reasoned)\s+for\s+\S.*|show\s+(?:more|reasoning))$/i.test(normalizeText(line));
+}
+
 function isThoughtStatusLine(line) {
-  const value = normalizeText(line);
-  return /^(thought|reasoned)\s+for\s+\S.*$/i.test(value)
-    || /^(analyzing|thinking|working|searching)[.…]*$/i.test(value)
-    || /^show\s+(more|reasoning)$/i.test(value);
+  return isThoughtSummaryLine(line)
+    || /^(analyzing|thinking|working|searching)[.…]*$/i.test(normalizeText(line));
 }
 
 // yz-91m: Shared selector list for stop controls. isResponseGenerating and

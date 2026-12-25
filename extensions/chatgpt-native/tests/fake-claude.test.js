@@ -1413,7 +1413,6 @@ test("fake Claude Thinking row keeps the response non-final until tool use and s
   page.assistant.streaming = false;
   page.assistant.thinking = false;
   page.body.textContent = "Found marker FILE-42. Final answer complete.";
-  page.body.innerText = page.body.textContent;
   const complete = extractResponse(page.root);
   assert.equal(complete.is_generating, false);
   assert.equal(complete.text, "Found marker FILE-42. Final answer complete.");
@@ -1421,30 +1420,10 @@ test("fake Claude Thinking row keeps the response non-final until tool use and s
 });
 
 test("fake Claude extraction excludes collapsed thinking status text from the answer", () => {
+  const caption = "Thinking about concerns with this request";
   const answer = "Final answer without thinking chrome.";
-  const contaminated = [
-    "Thinking about concerns with this request",
-    "Thinking about concerns with this request",
-    "⌄",
-    answer
-  ].join("\n");
-  const page = fakeClaudePage({ text: contaminated, streaming: false, copy: true });
-  page.body.cloneNode = () => {
-    let text = contaminated;
-    return {
-      get innerText() {
-        return text;
-      },
-      get textContent() {
-        return text;
-      },
-      querySelectorAll(selector) {
-        return selector === "button[class*='group/status']"
-          ? [{ remove: () => { text = answer; } }]
-          : [];
-      }
-    };
-  };
+  const page = fakeClaudePage({ text: "", streaming: false, copy: true });
+  page.body.innerHTML = `<button class="group/status"><span>${caption}</span><span>${caption}</span>⌄</button>${answer}`;
 
   const extraction = extractResponse(page.root);
 
@@ -1454,13 +1433,8 @@ test("fake Claude extraction excludes collapsed thinking status text from the an
 test("fake Claude extraction excludes a duplicated collapsed thinking subtree", () => {
   const caption = "Scrutinizing verification request authenticity and token protocol";
   const answer = "YOETZ-EXT-VERIFY-20260719-QOPHET";
-  const contaminated = `${caption}${answer}`;
-  const page = fakeClaudePage({ text: contaminated, streaming: false, copy: true });
-  page.body.cloneNode = () => fakeClaudeThinkingClone({
-    statusCaption: caption,
-    hiddenCaption: caption,
-    answer
-  });
+  const page = fakeClaudePage({ text: "", streaming: false, copy: true });
+  page.body.innerHTML = claudeThinkingGrid({ statusCaption: caption, hiddenCaption: caption, answer });
 
   const extraction = extractResponse(page.root);
 
@@ -1468,14 +1442,11 @@ test("fake Claude extraction excludes a duplicated collapsed thinking subtree", 
 });
 
 test("fake Claude extraction excludes a thinking subtree when its hidden caption differs by punctuation", () => {
-  const statusCaption = "Thinking about acknowledging a direct instruction request.";
-  const hiddenCaption = "Thinking about acknowledging a direct instruction request";
   const answer = "ACK";
-  const contaminated = `${hiddenCaption}${answer}`;
-  const page = fakeClaudePage({ text: contaminated, streaming: false, copy: true });
-  page.body.cloneNode = () => fakeClaudeThinkingClone({
-    statusCaption,
-    hiddenCaption,
+  const page = fakeClaudePage({ text: "", streaming: false, copy: true });
+  page.body.innerHTML = claudeThinkingGrid({
+    statusCaption: "Thinking about acknowledging a direct instruction request.",
+    hiddenCaption: "Thinking about acknowledging a direct instruction request",
     answer
   });
 
@@ -1485,14 +1456,11 @@ test("fake Claude extraction excludes a thinking subtree when its hidden caption
 });
 
 test("fake Claude extraction excludes a thinking subtree with a duration badge", () => {
-  const statusCaption = "Thinking about acknowledging a direct instruction request 12s";
-  const hiddenCaption = "Thinking about acknowledging a direct instruction request";
   const answer = "ACK";
-  const contaminated = `${hiddenCaption}${answer}`;
-  const page = fakeClaudePage({ text: contaminated, streaming: false, copy: true });
-  page.body.cloneNode = () => fakeClaudeThinkingClone({
-    statusCaption,
-    hiddenCaption,
+  const page = fakeClaudePage({ text: "", streaming: false, copy: true });
+  page.body.innerHTML = claudeThinkingGrid({
+    statusCaption: "Thinking about acknowledging a direct instruction request 12s",
+    hiddenCaption: "Thinking about acknowledging a direct instruction request",
     answer
   });
 
@@ -1502,40 +1470,9 @@ test("fake Claude extraction excludes a thinking subtree with a duration badge",
 });
 
 test("fake Claude unmatched thinking layout removes only the status button and preserves answer text", () => {
-  const caption = "Thinking layout changed";
   const answer = "ACK";
-  const page = fakeClaudePage({ text: `${caption}${answer}`, streaming: false, copy: true });
-  page.body.cloneNode = () => {
-    let text = `${caption}\n${answer}`;
-    const unsafeParent = {
-      getAttribute() {
-        return "";
-      },
-      remove() {
-        text = "";
-      }
-    };
-    const statusRow = {
-      parentElement: unsafeParent,
-      getAttribute() {
-        return "group/status";
-      },
-      remove() {
-        text = answer;
-      }
-    };
-    return {
-      get innerText() {
-        return text;
-      },
-      get textContent() {
-        return text;
-      },
-      querySelectorAll(selector) {
-        return selector === "button[class*='group/status']" ? [statusRow] : [];
-      }
-    };
-  };
+  const page = fakeClaudePage({ text: "", streaming: false, copy: true });
+  page.body.innerHTML = `<div><button class="group/status">Thinking layout changed</button>${answer}</div>`;
 
   const extraction = extractResponse(page.root);
 
@@ -1570,9 +1507,42 @@ test("Claude extraction reads the 2026-11-02 assistant turn as a final answer (y
   const extraction = extractResponse(page);
 
   assert.equal(extraction.method, "assistant_dom");
-  assert.equal(extraction.text, "Attached files: part1.md and part2.md.\nCode words: amber, cobalt.");
+  assert.equal(extraction.text, "Attached files: part1.md and part2.md.\n\nCode words: amber, cobalt.");
   assert.equal(extraction.has_copy_button, true);
   assert.equal(claudeSiteAdapter.completion.hasFinalAssistantAffordance(extraction), true);
+});
+
+// SYNTHETIC content inside the captured 2026-11-02 turn: no capture of a Claude
+// list, table or code block exists, so this proves the serializer, not the live page.
+test("a Claude answer keeps headings, lists, code and tables (synthetic markup)", async () => {
+  const page = new JSDOM(await readFile(
+    new URL("./fixtures/claude-conversation/assistant-turn-2026-11-02.html", import.meta.url),
+    "utf8"
+  )).window.document;
+  page.querySelector("[data-perf-reply-text]").innerHTML = "<h3>Plan</h3><p>First <code>run</code>:</p>"
+    + "<ol><li><p>build</p></li><li><p>test</p></li></ol>"
+    + '<pre><button>Copy</button><code class="language-sh">if true; then\n  make\nfi\n</code></pre>'
+    + "<table><thead><tr><th>Key</th></tr></thead><tbody><tr><td>one</td></tr><tr><td>two</td></tr></tbody></table>";
+
+  assert.equal(extractResponse(page).text, [
+    "### Plan",
+    "",
+    "First `run`:",
+    "",
+    "1. build",
+    "2. test",
+    "",
+    "```sh",
+    "if true; then",
+    "  make",
+    "fi",
+    "```",
+    "",
+    "| Key |",
+    "| --- |",
+    "| one |",
+    "| two |"
+  ].join("\n"));
 });
 
 test("fake Claude completed scoped answer does not require a hover-only copy button", () => {
@@ -1740,7 +1710,8 @@ function fakeClaudePage({
   artifacts = [],
   stop = false
 }) {
-  const body = { innerText: text, textContent: text };
+  const body = new JSDOM("").window.document.createElement("div");
+  body.textContent = text;
   const copyButton = {};
   const page = {
     globalCopy: copy ? [copyButton] : []
@@ -1780,48 +1751,9 @@ function fakeClaudePage({
   return page;
 }
 
-function fakeClaudeThinkingClone({ statusCaption, hiddenCaption, answer }) {
-  let text = `${statusCaption}\n${hiddenCaption}\n${answer}`;
-  const contaminated = `${hiddenCaption}${answer}`;
-  const statusSubtree = {
-    getAttribute(name) {
-      return name === "class" ? "row-start-1 col-start-1 min-w-0" : null;
-    },
-    remove() {
-      text = answer;
-    }
-  };
-  const statusControl = {
-    parentElement: statusSubtree,
-    getAttribute() {
-      return "";
-    },
-    remove() {
-      text = contaminated;
-    }
-  };
-  const statusRow = {
-    parentElement: statusControl,
-    innerText: statusCaption,
-    textContent: statusCaption,
-    getAttribute() {
-      return "group/status";
-    },
-    remove() {
-      text = contaminated;
-    }
-  };
-  return {
-    get innerText() {
-      return text;
-    },
-    get textContent() {
-      return text;
-    },
-    querySelectorAll(selector) {
-      return selector === "button[class*='group/status']" ? [statusRow] : [];
-    }
-  };
+function claudeThinkingGrid({ statusCaption, hiddenCaption, answer }) {
+  return `<div class="row-start-1 col-start-1 min-w-0"><div><button class="group/status">${statusCaption}</button></div>`
+    + `<div>${hiddenCaption}</div></div><div class="row-start-2">${answer}</div>`;
 }
 
 function fakeClaudeAssistant({
