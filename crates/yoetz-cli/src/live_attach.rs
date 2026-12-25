@@ -2274,6 +2274,8 @@ struct SessionExecutionSuccess {
     snapshot: EndpointSessionSnapshot,
     target_alias: TargetAlias,
     target_alias_contexts: BTreeMap<String, PersistedContextState>,
+    /// Set when the session closed after the recipe had finished.
+    closed: Option<anyhow::Error>,
 }
 
 enum SessionExecutionError {
@@ -2307,15 +2309,29 @@ async fn run_session_request(
     match caught {
         Ok(Ok(success)) => {
             let mut daemon = daemon.lock().await;
-            daemon
-                .record_session_success(
+            let recorded = match &success.closed {
+                Some(err) => {
+                    daemon
+                        .sessions_by_endpoint
+                        .remove(&success.snapshot.endpoint_key);
+                    daemon.record_session_terminal_error(
+                        &success.target_alias,
+                        &success.snapshot,
+                        err,
+                    )
+                }
+                None => daemon.record_session_success(
                     &success.snapshot,
                     &success.target_alias,
                     &success.target_alias_contexts,
-                )
-                .map_err(|err| {
-                    mark_recipe_failure(err, runs_recipe, ChatgptTransportPhase::PostCompletion)
-                })?;
+                ),
+            };
+            match recorded {
+                Err(err) if runs_recipe => {
+                    eprintln!("warn: save live-attach state after the recipe finished: {err:#}");
+                }
+                recorded => recorded?,
+            }
             Ok(success.response)
         }
         Ok(Err(SessionExecutionError::TransportClosed {
@@ -2470,35 +2486,43 @@ async fn run_session_request_locked(
 
     match response {
         Ok((response, target_alias_contexts)) => {
-            if let Err(err) = session.client.probe_liveness(750) {
-                let err = mark_recipe_failure(
-                    single_approval_transport_closed_error(err),
-                    matches!(response, DaemonResponse::Recipe { .. }),
-                    ChatgptTransportPhase::PostCompletion,
-                );
-                session.state = terminal_session_state_from_error(
+            let closed = session
+                .client
+                .probe_liveness(750)
+                .err()
+                .map(single_approval_transport_closed_error);
+            session.state = match &closed {
+                Some(err) => terminal_session_state_from_error(
                     session.fingerprint.clone(),
-                    &err,
-                    unix_ms_now(),
-                );
-                let snapshot = EndpointSessionSnapshot::from_session(session);
-                *guard = None;
-                return Err(SessionExecutionError::TransportClosed {
                     err,
-                    target_alias: lease.target_alias.clone(),
-                    snapshot: Box::new(snapshot),
-                });
-            }
-            session.state = SessionState::Approved {
-                fingerprint: session.fingerprint.clone(),
-                connected_at_unix_ms,
+                    unix_ms_now(),
+                ),
+                None => SessionState::Approved {
+                    fingerprint: session.fingerprint.clone(),
+                    connected_at_unix_ms,
+                },
             };
-            Ok(SessionExecutionSuccess {
-                response,
-                snapshot: EndpointSessionSnapshot::from_session(session),
-                target_alias: lease.target_alias.clone(),
-                target_alias_contexts,
-            })
+            let snapshot = EndpointSessionSnapshot::from_session(session);
+            if closed.is_some() {
+                *guard = None;
+            }
+            match closed {
+                // A finished answer is returned even when the session closed after it.
+                Some(err) if !matches!(response, DaemonResponse::Recipe { .. }) => {
+                    Err(SessionExecutionError::TransportClosed {
+                        err,
+                        target_alias: lease.target_alias.clone(),
+                        snapshot: Box::new(snapshot),
+                    })
+                }
+                closed => Ok(SessionExecutionSuccess {
+                    response,
+                    snapshot,
+                    target_alias: lease.target_alias.clone(),
+                    target_alias_contexts,
+                    closed,
+                }),
+            }
         }
         Err(err) => {
             let err = classify_cdp_failure(err);
@@ -4025,19 +4049,10 @@ mod tests {
                 daemon.clone(),
             )
             .await;
-            match response {
-                DaemonResponse::Error { message, .. } => {
-                    assert!(
-                        message.contains("approved Chrome CDP websocket closed"),
-                        "{message}"
-                    );
-                    assert!(
-                        message.contains("will not reconnect automatically"),
-                        "{message}"
-                    );
-                }
-                other => panic!("expected post-operation probe failure, got {other:?}"),
-            }
+            assert!(
+                matches!(response, DaemonResponse::Recipe { .. }),
+                "a finished answer must survive the post-recipe probe, got {response:?}"
+            );
 
             {
                 let daemon = daemon.lock().await;
@@ -4072,6 +4087,43 @@ mod tests {
                 }
                 other => panic!("expected follow-up recipe to refuse reattach, got {other:?}"),
             }
+        });
+    }
+
+    #[test]
+    #[serial]
+    fn finished_answer_survives_an_unwritable_state_file() {
+        let _guard = lock_env();
+        let dir = tempdir().unwrap();
+        let not_a_dir = dir.path().join("not-a-dir");
+        fs::write(&not_a_dir, "").unwrap();
+        let _state = EnvVarGuard::set(
+            "YOETZ_LIVE_ATTACH_STATE_PATH",
+            not_a_dir.join("live-attach.json"),
+        );
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let target = test_target(
+                "browser-id:unwritable-state",
+                "ws://127.0.0.1:9222/devtools/browser/unwritable-state",
+            );
+            let mut daemon = empty_daemon();
+            insert_test_runtime_session(
+                &mut daemon,
+                target.clone(),
+                TestRecipeBehavior::Succeed,
+                true,
+            );
+            let (response, _) = daemon_response_for_request(
+                recipe_request(target),
+                "token",
+                Arc::new(AsyncMutex::new(daemon)),
+            )
+            .await;
+            assert!(
+                matches!(response, DaemonResponse::Recipe { .. }),
+                "a finished answer must survive a failed state save, got {response:?}"
+            );
         });
     }
 
@@ -5193,8 +5245,6 @@ mod tests {
     #[test]
     #[serial]
     fn failure_after_send_stays_terminal_across_the_daemon_socket() {
-        use crate::web_recipe::WebRecipeTransportPhase::{PostCompletion, WaitResponse};
-
         let _guard = lock_env();
         let dir = tempdir().unwrap();
         let state_path = dir.path().join("live-attach.json");
@@ -5206,9 +5256,7 @@ mod tests {
             (
                 "wait timeout",
                 TestRecipeBehavior::WaitFailure(timed_out.to_string()),
-                TestProbeBehavior::Succeed,
                 state_path.clone(),
-                WaitResponse,
             ),
             (
                 "websocket closed",
@@ -5216,45 +5264,30 @@ mod tests {
                     "Unable to make method calls because underlying connection is closed"
                         .to_string(),
                 ),
-                TestProbeBehavior::Succeed,
                 state_path.clone(),
-                WaitResponse,
             ),
             (
                 "state file not writable",
                 TestRecipeBehavior::WaitFailure(timed_out.to_string()),
-                TestProbeBehavior::Succeed,
                 not_a_dir.join("live-attach.json"),
-                WaitResponse,
             ),
             (
                 "panic",
                 TestRecipeBehavior::Panic("recipe exploded".to_string()),
-                TestProbeBehavior::Succeed,
                 state_path.clone(),
-                WaitResponse,
-            ),
-            (
-                "probe after the answer",
-                TestRecipeBehavior::Succeed,
-                TestProbeBehavior::SucceedThenTransportClosed,
-                state_path.clone(),
-                PostCompletion,
             ),
         ];
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let mut seen = Vec::new();
         let mut expected = Vec::new();
-        for (name, recipe, probe, state_path, phase) in cases {
+        for (name, recipe, state_path) in cases {
             let _state = EnvVarGuard::set("YOETZ_LIVE_ATTACH_STATE_PATH", &state_path);
             let err = runtime.block_on(async {
                 let endpoint = "ws://127.0.0.1:9222/devtools/browser/after-send";
                 let target = test_target("browser-id:after-send", endpoint);
                 let mut daemon = empty_daemon();
-                let endpoint_key =
-                    insert_test_runtime_session(&mut daemon, target.clone(), recipe, true);
+                insert_test_runtime_session(&mut daemon, target.clone(), recipe, true);
                 let daemon = Arc::new(AsyncMutex::new(daemon));
-                set_test_session_probe_behavior(&daemon, &endpoint_key, probe).await;
 
                 let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
                 let metadata = test_daemon_metadata(&listener);
@@ -5269,7 +5302,7 @@ mod tests {
                 err
             });
             seen.push((name, chatgpt_recipe::terminal_fallback_phase(&err)));
-            expected.push((name, Some(phase)));
+            expected.push((name, Some(ChatgptTransportPhase::WaitResponse)));
         }
         assert_eq!(seen, expected);
     }

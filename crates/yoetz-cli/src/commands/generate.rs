@@ -160,9 +160,8 @@ async fn handle_generate_image(
 
     let response_json = PathBuf::from(&artifacts.session_dir).join("response.json");
     result.artifacts.response_json = Some(response_json.to_string_lossy().to_string());
-    write_json_file(&response_json, &result)?;
-
-    maybe_write_output(ctx, &result)?;
+    // A failed save or schema check must not hide the paid output: report it last.
+    let saved = write_json_file(&response_json, &result).and(maybe_write_output(ctx, &result));
 
     match format {
         OutputFormat::Json => write_json(&result),
@@ -173,7 +172,8 @@ async fn handle_generate_image(
             }
             Ok(())
         }
-    }
+    }?;
+    saved
 }
 
 #[cfg(test)]
@@ -322,9 +322,8 @@ async fn handle_generate_video(
 
     let response_json = PathBuf::from(&artifacts.session_dir).join("response.json");
     result.artifacts.response_json = Some(response_json.to_string_lossy().to_string());
-    write_json_file(&response_json, &result)?;
-
-    maybe_write_output(ctx, &result)?;
+    // A failed save or schema check must not hide the paid output: report it last.
+    let saved = write_json_file(&response_json, &result).and(maybe_write_output(ctx, &result));
 
     match format {
         OutputFormat::Json => write_json(&result),
@@ -335,5 +334,6 @@ async fn handle_generate_video(
             }
             Ok(())
         }
-    }
+    }?;
+    saved
 }

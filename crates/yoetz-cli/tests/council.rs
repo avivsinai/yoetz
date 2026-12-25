@@ -6,6 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 fn yoetz() -> Command {
@@ -18,6 +19,7 @@ struct CouncilFixture {
     config_path: PathBuf,
     state_dir: PathBuf,
     requests: Arc<Mutex<Vec<String>>>,
+    saved_while_waiting: Arc<Mutex<Option<bool>>>,
 }
 
 impl CouncilFixture {
@@ -26,56 +28,74 @@ impl CouncilFixture {
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let request = read_http_request(&mut stream);
-                seen.lock().unwrap().push(request.clone());
-                let (status, body) = if request.contains("fail-model") {
-                    (
-                        "400 Bad Request",
-                        serde_json::json!({
-                            "error": {
-                                "message": "forced model failure",
-                                "type": "invalid_request_error"
-                            }
-                        }),
-                    )
-                } else {
-                    (
-                        "200 OK",
-                        serde_json::json!({
-                        "id": "successful-response",
-                        "object": "chat.completion",
-                        "created": 0,
-                        "model": "success-model",
-                        "choices": [{
-                            "index": 0,
-                            "message": {"role": "assistant", "content": "successful answer"},
-                            "finish_reason": "stop"
-                        }],
-                        "usage": {
-                            "prompt_tokens": 7,
-                            "completion_tokens": 3,
-                            "total_tokens": 10
+        let saved_while_waiting = Arc::new(Mutex::new(None));
+        let saved = Arc::clone(&saved_while_waiting);
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        let sessions = state_dir.join("sessions");
+        let answer = move |mut stream: TcpStream| {
+            let request = read_http_request(&mut stream);
+            seen.lock().unwrap().push(request.clone());
+            let cost_lookup = request.starts_with("GET /openrouter/v1/generation");
+            if request.contains("slow-model") || cost_lookup {
+                let both_saved = wait_for_two_saved_answers(&sessions);
+                saved.lock().unwrap().get_or_insert(both_saved);
+            }
+            let (status, body) = if request.contains("fail-model") {
+                (
+                    "400 Bad Request",
+                    serde_json::json!({
+                        "error": {
+                            "message": "forced model failure",
+                            "type": "invalid_request_error"
                         }
-                        }),
-                    )
-                };
-                let body = body.to_string();
-                write!(
+                    }),
+                )
+            } else if cost_lookup {
+                ("200 OK", serde_json::json!({"data": {"total_cost": 0.5}}))
+            } else {
+                (
+                    "200 OK",
+                    serde_json::json!({
+                    "id": "successful-response",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "success-model",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "successful answer"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {
+                        "prompt_tokens": 7,
+                        "completion_tokens": 3,
+                        "total_tokens": 10
+                    }
+                    }),
+                )
+            };
+            let body = body.to_string();
+            let cost_header = if request.contains(" /openrouter/") {
+                ""
+            } else {
+                "x-litellm-response-cost: 0.25\r\n"
+            };
+            write!(
                     stream,
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nx-litellm-response-cost: 0.25\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{cost_header}content-length: {}\r\nconnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )
                 .unwrap();
+        };
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let answer = answer.clone();
+                thread::spawn(move || answer(stream.unwrap()));
             }
         });
 
-        let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
-        let state_dir = dir.path().join("state");
         fs::write(
             &config_path,
             format!(
@@ -84,6 +104,10 @@ impl CouncilFixture {
 base_url = "http://{address}/v1"
 api_key_env = "MOCK_API_KEY"
 kind = "openai_compatible"
+
+[providers.openrouter]
+base_url = "http://{address}/openrouter/v1"
+api_key_env = "MOCK_API_KEY"
 
 [registry]
 auto_sync_secs = 0
@@ -97,6 +121,7 @@ auto_sync_secs = 0
             config_path,
             state_dir,
             requests,
+            saved_while_waiting,
         }
     }
 
@@ -117,6 +142,20 @@ auto_sync_secs = 0
     }
 
     fn command_with_models(&self, models: &str) -> Command {
+        let mut command = self.yoetz();
+        command.args([
+            "council",
+            "--prompt",
+            "compare",
+            "--provider",
+            "mock",
+            "--models",
+            models,
+        ]);
+        command
+    }
+
+    fn yoetz(&self) -> Command {
         let mut command = yoetz();
         command
             .env("YOETZ_CONFIG_PATH", &self.config_path)
@@ -127,20 +166,27 @@ auto_sync_secs = 0
             .env_remove("GEMINI_API_KEY")
             .env_remove("OPENROUTER_API_KEY")
             .env_remove("XAI_API_KEY")
-            .args([
-                "--format",
-                "json",
-                "--allow-unknown",
-                "council",
-                "--prompt",
-                "compare",
-                "--provider",
-                "mock",
-                "--models",
-                models,
-            ]);
+            .args(["--format", "json", "--allow-unknown"]);
         command
     }
+}
+
+fn wait_for_two_saved_answers(sessions: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let saved = fs::read_dir(sessions).unwrap().flatten().any(|session| {
+            let models = fs::read_dir(session.path().join("models"));
+            let answers = models.into_iter().flatten().flatten().filter(|file| {
+                fs::read_to_string(file.path()).is_ok_and(|text| text.contains("successful answer"))
+            });
+            answers.count() == 2
+        });
+        if saved {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    false
 }
 
 fn read_http_request(stream: &mut TcpStream) -> String {
@@ -288,4 +334,122 @@ fn effort_suffix_is_sent_as_reasoning_effort_without_default_temperature() {
     assert_eq!(bodies[0]["model"], "success-model");
     assert_eq!(bodies[0]["reasoning_effort"], "xhigh");
     assert!(bodies[0].get("temperature").is_none(), "{}", bodies[0]);
+}
+
+#[test]
+fn council_saves_each_answer_before_the_slowest_member_ends() {
+    let fixture = CouncilFixture::new();
+    let output = fixture
+        .command_with_models("slow-model,success-model,success-model")
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        *fixture.saved_while_waiting.lock().unwrap(),
+        Some(true),
+        "both finished answers must be on disk while the slow member still runs"
+    );
+    assert_eq!(parse_stdout(&output)["summary"]["succeeded"], 3);
+}
+
+#[test]
+fn council_saves_every_answer_before_a_cost_lookup_ends() {
+    let fixture = CouncilFixture::new();
+    let output = fixture
+        .yoetz()
+        .args(["council", "--prompt", "compare", "--provider", "openrouter"])
+        .args(["--models", "openrouter/x/a,openrouter/x/b"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        *fixture.saved_while_waiting.lock().unwrap(),
+        Some(true),
+        "both paid answers must be on disk while the first cost lookup is open"
+    );
+    let payload = parse_stdout(&output);
+    assert_eq!(payload["summary"]["cost_usd"], 1.0);
+    assert_eq!(payload["usage"]["cost_usd"], 1.0);
+    let session_dir = Path::new(payload["artifacts"]["session_dir"].as_str().unwrap());
+    for name in ["openrouter-x-a.json", "openrouter-x-b.json"] {
+        let saved: Value =
+            serde_json::from_slice(&fs::read(session_dir.join("models").join(name)).unwrap())
+                .unwrap();
+        assert_eq!(saved["usage"]["cost_usd"], 0.5);
+    }
+}
+
+fn paid_commands(fixture: &CouncilFixture) -> [Command; 3] {
+    let source = fixture.config_path.with_file_name("source.rs");
+    fs::write(&source, "fn main() {}\n").unwrap();
+    let mut ask = fixture.yoetz();
+    ask.args(["ask", "--no-session", "--prompt", "hi"]).args([
+        "--provider",
+        "mock",
+        "--model",
+        "success-model",
+    ]);
+    let mut review = fixture.yoetz();
+    review
+        .args(["review", "file", "--path"])
+        .arg(&source)
+        .args(["--provider", "mock", "--model", "success-model"]);
+    [ask, review, fixture.command_with_models("success-model")]
+}
+
+#[test]
+fn output_schema_mismatch_exits_nonzero_and_still_prints_the_answer() {
+    let fixture = CouncilFixture::new();
+    let schema = fixture.config_path.with_file_name("schema.json");
+    fs::write(&schema, r#"{"required":["not_in_the_envelope"]}"#).unwrap();
+    for mut command in paid_commands(&fixture) {
+        let output = command
+            .arg("--output-schema")
+            .arg(&schema)
+            .output()
+            .unwrap();
+
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("successful answer"),
+            "the paid answer must be on stdout: {command:?}"
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("output does not match schema"));
+    }
+}
+
+#[test]
+fn missing_output_schema_fails_before_the_paid_call() {
+    let fixture = CouncilFixture::new();
+    for mut command in paid_commands(&fixture) {
+        let output = command
+            .args(["--output-schema", "no-such-schema.json"])
+            .output()
+            .unwrap();
+
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("no-such-schema.json"));
+    }
+    assert_eq!(fixture.request_bodies().len(), 0, "no paid call");
+}
+
+#[cfg(unix)]
+#[test]
+fn output_schema_that_can_be_read_only_once_validates_the_answer() {
+    let fixture = CouncilFixture::new();
+    let result = fixture.config_path.with_file_name("result.json");
+    let [mut ask, ..] = paid_commands(&fixture);
+    let output = ask
+        .args(["--output-schema", "/dev/stdin", "--output-final"])
+        .arg(&result)
+        .write_stdin(r#"{"type":"object"}"#)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "a valid schema on a pipe must pass: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(result.exists(), "--output-final must be written");
 }
