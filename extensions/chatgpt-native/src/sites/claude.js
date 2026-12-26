@@ -1,4 +1,5 @@
 import * as dom from "../claude-dom.js";
+import { COMPLETION_DEFAULTS, normalizedResponseText } from "../site-shared.js";
 export * from "../claude-dom.js";
 
 const CLAUDE_MODEL = "fable-5-max";
@@ -41,14 +42,6 @@ function isAcceptableModelSelection(selection) {
     && (chipProof || (selection?.modelVerified === true && selection?.maxVerified === true));
 }
 
-function normalizedResponseText(value) {
-  return String(value ?? "")
-    .replace(/\r\n/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
 function hasFinalAssistantAffordance(extraction) {
   const artifactCount = Number(extraction?.artifact_blocks?.count ?? 0);
   const hasArtifactCard = Number.isInteger(artifactCount)
@@ -73,16 +66,6 @@ function selectFinalAffordanceCandidate(candidate, extraction) {
     return { candidate: extraction, resetTimer: false };
   }
   return { candidate: extraction, resetTimer: true };
-}
-
-function completedExtraction(extraction, completionReason, stableForMs) {
-  return {
-    ...extraction,
-    completion_reason: completionReason,
-    stable_for_ms: stableForMs,
-    assistant_turn_count: Number(extraction.assistant_count ?? 0),
-    copy_button_count: Number(extraction.copy_button_count ?? 0)
-  };
 }
 
 export function artifactUnextractedWarnings(extraction) {
@@ -129,23 +112,15 @@ export const claudeSiteAdapter = Object.freeze({
     }
   }),
   completion: Object.freeze({
-    supportsBackendApiFallback: false,
-    renderRefreshMode: "none",
+    ...COMPLETION_DEFAULTS,
     finalAffordanceRequiresStableIdle: true,
     emptyResponseWarning: "empty Claude response extracted",
     extractionWarnings: artifactUnextractedWarnings,
-    isFreshBackendApiExtraction: () => false,
     hasFinalAssistantAffordance,
-    hasStableIdleUnscopedCopyAffordance: () => false,
-    isRenderFreezeRefreshCandidate: () => false,
-    canRefreshFrozenRender: () => false,
-    sameRenderRefreshCandidate: () => false,
     selectFinalAffordanceCandidate,
     finalAffordanceExtractionFailureMessage(_job, extraction, stableForMs, inspectCommand) {
       return `Claude rendered final assistant controls but Yoetz could not extract scoped assistant text (method=${extraction?.method ?? "none"}, assistant_count=${extraction?.assistant_count ?? 0}, copy_button_count=${extraction?.copy_button_count ?? 0}, stable_for_ms=${stableForMs}). Inspect the owned tab with \`${inspectCommand}\` before rerunning.`;
-    },
-    completedExtraction,
-    isBackendApiFallbackError: () => false
+    }
   })
 });
 

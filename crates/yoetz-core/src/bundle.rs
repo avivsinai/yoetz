@@ -346,6 +346,18 @@ pub fn build_bundle(prompt: &str, options: BundleOptions) -> Result<Bundle> {
 
         let mut walker = bundle_walker(&options.root, &options);
         walker.overrides(overrides);
+        if !glob_patterns.is_empty() {
+            // An override that matches also beats the ignore files. So the
+            // globs select only from what a walk without them reaches. Hidden
+            // files stay in, because a glob may match them.
+            let not_ignored: HashSet<PathBuf> = bundle_walker(&options.root, &options)
+                .hidden(false)
+                .build()
+                .flatten()
+                .map(ignore::DirEntry::into_path)
+                .collect();
+            walker.filter_entry(move |entry| not_ignored.contains(entry.path()));
+        }
 
         for entry in walker.build() {
             let entry = entry?;
@@ -1176,6 +1188,54 @@ mod tests {
         assert!(bundle.files.is_empty());
         let json = serde_json::to_value(&bundle).unwrap();
         assert_eq!(json["unmatched_patterns"], serde_json::json!(["nope/*.rs"]));
+    }
+
+    #[test]
+    fn globs_leave_out_ignored_files_and_keep_matched_hidden_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let files = [
+            "ext/src/a.rs",
+            "ext/node_modules/dep/index.js",
+            "ext/.env.example",
+            "ext/.cache/out.log",
+            ".github/workflows/ci.yml",
+            ".other/ci.yml",
+            "private.txt",
+            "notes.txt",
+            ".hidden.txt",
+        ];
+        for file in files {
+            let path = root.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        fs::create_dir(root.path().join(".git")).unwrap();
+        fs::write(root.path().join(".git/config"), "x").unwrap();
+        fs::write(
+            root.path().join(".gitignore"),
+            "node_modules/\nprivate.txt\n*.log\n!.github/\n",
+        )
+        .unwrap();
+        let selected = |pattern: &str| -> Vec<String> {
+            build_bundle(
+                "prompt",
+                BundleOptions {
+                    root: root.path().to_path_buf(),
+                    include: vec![pattern.to_string()],
+                    ..BundleOptions::default()
+                },
+            )
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|file| file.path)
+            .collect()
+        };
+
+        assert_eq!(selected("ext/**"), ["ext/.env.example", "ext/src/a.rs"]);
+        assert_eq!(selected("*.txt"), [".hidden.txt", "notes.txt"]);
+        // `*.yml` does not name a hidden folder; the .gitignore lets one in.
+        assert_eq!(selected("*.yml"), [".github/workflows/ci.yml"]);
     }
 
     #[test]

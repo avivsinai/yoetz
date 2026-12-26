@@ -26,9 +26,6 @@ export default [
         ...globals.browser,
         // ES builtins (globalThis, console, structuredClone, ...).
         ...globals.es2025,
-        // chunks.js probes `typeof Buffer` for the Node-side native host
-        // path before falling back to atob/btoa — a real runtime global.
-        Buffer: "readonly",
       },
     },
     rules: {

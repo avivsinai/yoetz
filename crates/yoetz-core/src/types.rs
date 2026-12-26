@@ -89,6 +89,23 @@ impl Usage {
     }
 }
 
+/// Why the text of an answer is not the whole answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Incomplete {
+    Truncated,
+    Refused,
+}
+
+impl std::fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Truncated => "the answer is cut off: it reached a token limit",
+            Self::Refused => "the provider refused or filtered the answer",
+        })
+    }
+}
+
 /// Result of a single LLM run (ask, council member, review).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunResult {
@@ -100,6 +117,8 @@ pub struct RunResult {
     pub pricing: PricingEstimate,
     pub usage: Usage,
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<Incomplete>,
     pub artifacts: ArtifactPaths,
 }
 

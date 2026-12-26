@@ -67,3 +67,6 @@ picker-capture-session
 
 # bd flock files beside .beads (never deleted by bd)
 /*.gate.lock
+
+# opencode goal progress (runtime state)
+/.opencode/goals/

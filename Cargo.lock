@@ -1230,8 +1230,8 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "litellm-rust"
-version = "0.5.10"
-source = "git+https://github.com/avivsinai/litellm-rust?tag=v0.5.10#8bc8ee362473e4a22d293de6a49aefedfe324344"
+version = "0.6.0"
+source = "git+https://github.com/avivsinai/litellm-rust?tag=v0.6.0#d07917ff7b66dfcbc21bd226331f0282e4fc04ed"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2947,7 +2947,7 @@ checksum = "9edde0db4769d2dc68579893f2306b26c6ecfbe0ef499b013d731b7b9247e0b9"
 
 [[package]]
 name = "yoetz"
-version = "0.5.128"
+version = "0.5.129"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -2974,12 +2974,13 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "tungstenite",
  "yoetz-core",
 ]
 
 [[package]]
 name = "yoetz-core"
-version = "0.5.128"
+version = "0.5.129"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2992,7 +2993,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror",
  "time",
  "toml",
 ]

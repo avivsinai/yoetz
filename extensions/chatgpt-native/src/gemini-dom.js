@@ -11,6 +11,21 @@
 // No document-wide text scans: handoff classification uses title + URL only
 // when the composer is present, and a bounded excerpt otherwise.
 
+import { nodesToMarkdown } from "./answer-markdown.js";
+import {
+  commandError,
+  generationStopper,
+  getPageText,
+  normalizeText,
+  ownedPageMarker,
+  ownedWindowNames,
+  sleep,
+  textStartsWith,
+  waiter
+} from "./site-shared.js";
+
+export { getPageText, normalizeText };
+
 export const YOETZ_WINDOW_PREFIX = "yoetz-gemini-native:";
 export const OWNERSHIP_ATTR = "data-yoetz-gemini-native-job";
 
@@ -84,46 +99,8 @@ let nextResponseIdentity = 0;
 // Ownership
 // ============================================================================
 
-export function ownedWindowName(job) {
-  const base = `${YOETZ_WINDOW_PREFIX}${job.run_id}:${job.job_id}`;
-  const workspaceId = String(job?.workspace_id ?? "");
-  const ownershipNonce = String(job?.ownership_nonce ?? "");
-  return workspaceId || ownershipNonce
-    ? `${base}|${encodeURIComponent(workspaceId)}|${encodeURIComponent(ownershipNonce)}`
-    : base;
-}
-
-export function parseOwnedWindowName(value) {
-  if (typeof value !== "string" || !value.startsWith(YOETZ_WINDOW_PREFIX)) {
-    return null;
-  }
-  const [identity, workspaceId, ownershipNonce] = value
-    .slice(YOETZ_WINDOW_PREFIX.length)
-    .split("|");
-  const separator = identity.lastIndexOf(":");
-  if (separator <= 0 || separator === identity.length - 1) {
-    return null;
-  }
-  const parsed = {
-    run_id: identity.slice(0, separator),
-    job_id: identity.slice(separator + 1)
-  };
-  if (workspaceId) {
-    parsed.workspace_id = decodeMarkerField(workspaceId);
-  }
-  if (ownershipNonce) {
-    parsed.ownership_nonce = decodeMarkerField(ownershipNonce);
-  }
-  return parsed.workspace_id === null || parsed.ownership_nonce === null ? null : parsed;
-}
-
-function decodeMarkerField(value) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return null;
-  }
-}
+export const { ownedWindowName, parseOwnedWindowName } = ownedWindowNames(YOETZ_WINDOW_PREFIX);
+export const { markOwnership, assertOwnedPage } = ownedPageMarker(OWNERSHIP_ATTR, parseOwnedWindowName);
 
 export function geminiJobUrl(runId) {
   const url = new URL("/app", GEMINI_ORIGIN);
@@ -135,27 +112,6 @@ export function geminiConversationJobUrl(conversationId, runId) {
   const url = new URL(`/app/${encodeURIComponent(conversationId)}`, GEMINI_ORIGIN);
   url.searchParams.set("_yoetz", runId);
   return url.toString();
-}
-
-export function markOwnership(root, job) {
-  const target = root.documentElement;
-  target?.setAttribute(OWNERSHIP_ATTR, `${job.run_id}:${job.job_id}`);
-  if (job.workspace_id) {
-    target?.setAttribute("data-yoetz-workspace-id", job.workspace_id);
-  }
-  if (job.ownership_nonce) {
-    target?.setAttribute("data-yoetz-ownership-nonce", job.ownership_nonce);
-  }
-}
-
-export function assertOwnedPage(win, job) {
-  const parsed = parseOwnedWindowName(win.name);
-  if (parsed?.run_id !== job.run_id
-      || parsed?.job_id !== job.job_id
-      || (job.workspace_id != null && parsed?.workspace_id !== job.workspace_id)
-      || (job.ownership_nonce != null && parsed?.ownership_nonce !== job.ownership_nonce)) {
-    throw new Error(`tab ownership marker mismatch for job ${job.job_id}`);
-  }
 }
 
 // ============================================================================
@@ -228,10 +184,6 @@ export function findFileInput(root = document) {
 
 export function findSendButton(root = document) {
   return root.querySelector(SEND_BUTTON_SELECTOR);
-}
-
-export function getPageText(root = document) {
-  return normalizeText(root.body?.innerText ?? root.body?.textContent ?? "");
 }
 
 // The thinking submenu: the gem-menu reached from the mode-menu item with
@@ -328,8 +280,7 @@ export function extractResponseText(root) {
   const last = responses.at(-1) ?? null;
   const content = last?.querySelector?.(MESSAGE_CONTENT_SELECTOR) ?? null;
   if (!content) return "";
-  const sanitized = content.cloneNode?.(true);
-  if (!sanitized) return normalizeResponseText(content.innerText || content.textContent || "");
+  const sanitized = content.cloneNode(true);
   // Drop only what the fixtures show inside message-content: source footnotes,
   // inline source carousels/chips and their containers, and all buttons
   // (code-block copy/download, follow-up Yes). Keep the follow-up prompt text.
@@ -341,106 +292,9 @@ export function extractResponseText(root) {
     "message-actions",
     "button"
   ]) {
-    for (const node of sanitized.querySelectorAll?.(sel) ?? []) node.remove();
+    for (const node of sanitized.querySelectorAll(sel)) node.remove();
   }
-  return normalizeResponseText(nodesToMarkdown(sanitized));
-}
-
-function nodesToMarkdown(rootNode) {
-  const out = [];
-  const walk = (node) => {
-    if (node.nodeType === 3) {
-      out.push(node.textContent);
-      return;
-    }
-    if (node.nodeType !== 1) return;
-    const tag = node.tagName.toLowerCase();
-    if (tag === "code-block") {
-      const lang = normalizeText(node.querySelector?.(".code-block-decoration span")?.textContent).toLowerCase();
-      const code = node.querySelector?.("pre > code")?.textContent ?? node.querySelector?.("code")?.textContent ?? "";
-      out.push(`\n\n\`\`\`${lang || ""}\n${code.replace(/\n$/, "")}\n\`\`\`\n\n`);
-      return;
-    }
-    if (tag === "pre" && node.closest("code-block")) return; // handled above
-    if (tag === "br") {
-      out.push("\n");
-      return;
-    }
-    if (tag === "li") {
-      // Ordered vs unordered from the parent list; join the item's own <p>.
-      const ordered = node.parentElement?.tagName.toLowerCase() === "ol";
-      const index = ordered
-        ? Array.from(node.parentElement.children).filter((c) => c.tagName.toLowerCase() === "li").indexOf(node) + 1
-        : 0;
-      out.push(`\n${ordered ? `${index}. ` : "- "}`);
-      for (const child of node.childNodes) {
-        // A list item's own <p> is inline content: walk it without the block
-        // trailing newline so consecutive items stay on adjacent lines.
-        if (child.nodeType === 1 && child.tagName.toLowerCase() === "p") {
-          for (const grand of child.childNodes) walk(grand);
-        } else {
-          walk(child);
-        }
-      }
-      return;
-    }
-    if (tag === "table") {
-      out.push("\n\n");
-      const headRow = node.querySelector?.("thead tr");
-      const bodyRows = Array.from(node.querySelectorAll?.("tbody tr") ?? []);
-      if (headRow) {
-        writeRow(headRow);
-        const cols = headRow.querySelectorAll?.("th, td")?.length ?? 0;
-        out.push(`| ${Array.from({ length: cols }, () => "---").join(" | ")} |\n`);
-      }
-      for (const row of bodyRows) writeRow(row);
-      out.push("\n");
-      return;
-    }
-    if (tag === "code" && !node.closest("code-block") && !node.closest("pre")) {
-      out.push(`\`${node.textContent ?? ""}\``);
-      return;
-    }
-    if (tag === "strong" || tag === "b") {
-      out.push("**");
-      for (const child of node.childNodes) walk(child);
-      out.push("**");
-      return;
-    }
-    if (["h1", "h2", "h3", "h4"].includes(tag)) {
-      out.push(`\n${"#".repeat(Number(tag[1]))} `);
-      for (const child of node.childNodes) walk(child);
-      out.push("\n");
-      return;
-    }
-    if (["p", "div", "ul", "ol", "section", "response-element", "follow-up"].includes(tag)) {
-      // Block-level: a single leading newline keeps paragraphs/list items
-      // joined to their text without splitting a bullet from its content.
-      for (const child of node.childNodes) walk(child);
-      if (tag === "p") out.push("\n");
-      return;
-    }
-    for (const child of node.childNodes) walk(child);
-  };
-  const writeRow = (row) => {
-    const cells = Array.from(row.querySelectorAll?.("th, td") ?? [])
-      .map((c) => normalizeText(cellText(c)));
-    out.push(`| ${cells.join(" | ")} |\n`);
-  };
-  // Cell text as inline markdown (inline code -> backticks), sources removed.
-  const cellText = (cell) => {
-    const parts = [];
-    const w = (n) => {
-      if (n.nodeType === 3) { parts.push(n.textContent); return; }
-      if (n.nodeType !== 1) return;
-      // Inline code inside a table cell renders as plain text (no backticks).
-      for (const c of n.childNodes) w(c);
-    };
-    for (const c of cell.childNodes) w(c);
-    return parts.join("");
-  };
-  for (const child of rootNode.childNodes) walk(child);
-  return out.join("");
+  return nodesToMarkdown(sanitized);
 }
 
 // ============================================================================
@@ -981,35 +835,10 @@ function findStopGenerating(root = document) {
   return root.querySelector(STOP_BUTTON_SELECTOR);
 }
 
-export function clickStopGenerating(root = document) {
-  const stop = findStopGenerating(root);
-  if (!stop) return false;
-  stop.click();
-  return true;
-}
-
-async function clickStopGeneratingAuthorized(root, beforeStopClick) {
-  const stop = findStopGenerating(root);
-  if (!stop) return false;
-  await beforeStopClick();
-  stop.click();
-  return true;
-}
-
-export async function confirmGenerationStopped(root = document, options = {}) {
-  const startedAt = Date.now();
-  const stopped = typeof options.beforeStopClick === "function"
-    ? await clickStopGeneratingAuthorized(root, options.beforeStopClick)
-    : clickStopGenerating(root);
-  const timeoutMs = options.timeoutMs ?? 5000;
-  while (Date.now() - startedAt <= timeoutMs) {
-    if (!isResponseGenerating(root)) {
-      return { stopped, confirmed_idle: true, waited_ms: Date.now() - startedAt };
-    }
-    await sleep(100);
-  }
-  return { stopped, confirmed_idle: false, waited_ms: Date.now() - startedAt };
-}
+export const { clickStopGenerating, confirmGenerationStopped } = generationStopper({
+  findStopGenerating,
+  isResponseGenerating
+});
 
 // ============================================================================
 // Internal helpers
@@ -1042,10 +871,6 @@ function responseIdentityFor(element) {
   return identity;
 }
 
-function textStartsWith(element, prefix) {
-  return normalizeText(element.innerText || element.textContent).toLowerCase().startsWith(prefix);
-}
-
 function dispatchHover(element) {
   const view = element?.ownerDocument?.defaultView ?? globalThis.window ?? globalThis;
   const rect = element.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 1, height: 1 };
@@ -1064,19 +889,6 @@ function dispatchHover(element) {
       ...(pointer ? { pointerType: "mouse", pointerId: 1, isPrimary: true } : {})
     }));
   }
-}
-
-export function normalizeText(value) {
-  return String(value ?? "").replace(/\s+/g, " ").trim();
-}
-
-function normalizeResponseText(value) {
-  return String(value ?? "")
-    .replace(/\r\n/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 async function waitForReadyComposer(root, timeoutMs) {
@@ -1098,20 +910,7 @@ async function waitForReadyComposer(root, timeoutMs) {
   }
 }
 
-async function waitFor(read, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  let value = read();
-  while (!value && Date.now() <= deadline) {
-    await sleep(100);
-    value = read();
-  }
-  if (!value) {
-    const error = new Error(`Gemini page did not reach the requested state within ${timeoutMs}ms`);
-    error.isGeminiWaitTimeout = true;
-    throw error;
-  }
-  return value;
-}
+const waitFor = waiter("Gemini");
 
 async function waitForGeminiState(root, read, timeoutMs, detail, target) {
   try {
@@ -1126,7 +925,7 @@ async function waitForGeminiState(root, read, timeoutMs, detail, target) {
       return read();
     }, timeoutMs);
   } catch (error) {
-    if (error?.isGeminiWaitTimeout && target) {
+    if (error?.isWaitTimeout && target) {
       error.message = `${error.message} (waiting for ${target})`;
     }
     throw error;
@@ -1141,23 +940,12 @@ async function waitForGeminiOptional(root, read, timeoutMs) {
   }
 }
 
-function commandError(code, message, detail = {}) {
-  const error = new Error(message);
-  error.code = code;
-  Object.assign(error, detail);
-  return error;
-}
-
 // Construct a DOM Event from the document's own view so the event is a real
 // Event in both the browser and jsdom (a bare `new Event` resolves to Node's
 // global Event under jsdom, which dispatchEvent rejects).
 function eventFor(root, type) {
   const EventCtor = root?.defaultView?.Event ?? globalThis.Event;
   return new EventCtor(type, { bubbles: true });
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export { ERROR_TURN_WAIT_MS };

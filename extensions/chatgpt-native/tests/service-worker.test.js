@@ -4,13 +4,14 @@ import { uint8ArrayToBase64 } from "../src/chunks.js";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { extractResponse as geminiExtractResponse } from "../src/gemini-dom.js";
+import { extractResponse as chatgptExtractResponse } from "../src/chatgpt-dom.js";
 
 const GEMINI_FIX = new URL("./fixtures/", import.meta.url);
 function geminiDoc(rel) {
   return new JSDOM(readFileSync(new URL(rel, GEMINI_FIX), "utf8"), { url: "https://gemini.google.com/app" }).window.document;
 }
 
-const TEST_CONTENT_SCRIPT_BUILD = "0.5.128";
+const TEST_CONTENT_SCRIPT_BUILD = "0.5.129";
 
 globalThis.__YOETZ_MIN_STABLE_IDLE_MS = 100;
 globalThis.__YOETZ_STABLE_IDLE_INTERVAL_MULTIPLIER = 0;
@@ -25,7 +26,8 @@ globalThis.__YOETZ_BACKEND_API_GATE_MIN_GAP_MS = 25;
 globalThis.__YOETZ_TAB_PACING_MIN_GAP_MS = 0;
 globalThis.__YOETZ_TAB_PACING_MAX_CONCURRENT = 10000;
 
-test("service worker routes reconnect and multiplexes two native jobs", async () => {
+test("service worker routes reconnect and multiplexes two native jobs", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const originalSetInterval = globalThis.setInterval;
   const originalClearInterval = globalThis.clearInterval;
@@ -239,6 +241,46 @@ test("service worker routes reconnect and multiplexes two native jobs", async ()
   }
 });
 
+test("service worker clears the restore-gate timer when the restore settles", async () => {
+  const originalChrome = globalThis.chrome;
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const originalGateTimeout = globalThis.__YOETZ_RESTORE_GATE_TIMEOUT_MS;
+  const gateTimeoutMs = 14321;
+  const port = makePort();
+  const cleared = [];
+  let gateTimer = null;
+  globalThis.__YOETZ_RESTORE_GATE_TIMEOUT_MS = gateTimeoutMs;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const timer = originalSetTimeout(fn, ms, ...args);
+    if (ms === gateTimeoutMs) gateTimer = timer;
+    return timer;
+  };
+  globalThis.clearTimeout = (timer) => {
+    cleared.push(timer);
+    originalClearTimeout(timer);
+  };
+  globalThis.chrome = chromeStub({ port, tabs: {} });
+  try {
+    await import(`../src/service-worker.js?restore_gate_timer=${Date.now()}`);
+    port.emit(envelope("list_jobs", "job_restore_gate_timer"));
+    // The reply waits behind the restore gate, so the restore has settled here.
+    await eventually(() => port.messages.some((message) => message.job_id === "job_restore_gate_timer"));
+    assert.ok(gateTimer, "the restore gate must arm its timer");
+    assert.ok(cleared.includes(gateTimer), "the restore-gate timer must not outlive the restore");
+  } finally {
+    originalClearTimeout(gateTimer);
+    globalThis.chrome = originalChrome;
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    if (originalGateTimeout === undefined) {
+      delete globalThis.__YOETZ_RESTORE_GATE_TIMEOUT_MS;
+    } else {
+      globalThis.__YOETZ_RESTORE_GATE_TIMEOUT_MS = originalGateTimeout;
+    }
+  }
+});
+
 test("service worker targeted reconnect only restores the requested job", async () => {
   const originalChrome = globalThis.chrome;
   const port = makePort();
@@ -316,7 +358,8 @@ test("service worker targeted reconnect only restores the requested job", async 
   }
 });
 
-test("service worker runs two concurrent Claude jobs in background and isolates cancellation", async () => {
+test("service worker runs two concurrent Claude jobs in background and isolates cancellation", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const createdTabs = [];
@@ -476,12 +519,14 @@ test("service worker runs two concurrent Claude jobs in background and isolates 
   }
 });
 
-test("service worker reconciles ChatGPT conversation assignment after the URL marker is dropped", async () => {
+test("service worker reconciles ChatGPT conversation assignment after the URL marker is dropped", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const submittedConversationId = "WEB:ca5209ac-2836-440d-b674-ffc54ee5dd2d";
   const assignedConversationId = "6a5f60dc-8174-8329-949a-1f282d1dccbd";
   const sentJobs = new Set();
+  const backendReadIds = [];
   globalThis.chrome = chromeStub({
     port,
     tabs: {
@@ -530,6 +575,9 @@ test("service worker reconciles ChatGPT conversation assignment after the URL ma
                 turn_index: -1
               }
             };
+          case "yoetz_fetch_conversation":
+            backendReadIds.push(message.conversation_id);
+            throw new Error(`unexpected tab message ${message.type}`);
           default:
             throw new Error(`unexpected tab message ${message.type}`);
         }
@@ -571,13 +619,14 @@ test("service worker reconciles ChatGPT conversation assignment after the URL ma
     assert.equal(terminal.type, "job_complete", JSON.stringify(terminal));
     assert.equal(terminal.payload.conversation_id, assignedConversationId);
     assert.equal(terminal.payload.conversation_url, `https://chatgpt.com/c/${assignedConversationId}`);
-
+    assert.deepEqual(backendReadIds, [assignedConversationId], "the backend must never be read with a provisional id");
   } finally {
     globalThis.chrome = originalChrome;
   }
 });
 
-test("service worker runs a Claude job through its adapter and probes the selected recipe", async () => {
+test("service worker runs a Claude job through its adapter and probes the selected recipe", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const sentToTabs = [];
@@ -821,7 +870,8 @@ test("service worker fails a Gemini job typed when the adapter reports a termina
   }
 });
 
-test("a Gemini job completes on the settled answer (real extractResponse on fixtures)", async () => {
+test("a Gemini job completes on the settled answer (real extractResponse on fixtures)", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let sent = false;
@@ -937,7 +987,87 @@ test("a Gemini job completes on the settled answer (real extractResponse on fixt
   }
 });
 
-test("service worker does not fail a Gemini follow-up on the pre-send old error answer", async () => {
+// A 5 s answer waited 30 s for its second read. A site with backend reads keeps
+// that gap: its reads share the poll loop, and an earlier poll adds requests.
+test("an empty first read is polled again after 2 s, only on a site without backend reads", async (t) => {
+  const originalChrome = globalThis.chrome;
+  const settle = async () => {
+    for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  try {
+    const gaps = {};
+    for (const [recipe, url, selection] of [
+      ["gemini", "https://gemini.google.com/app", {
+        status: "selected", requested_model: "neon-high", model_proof_kind: null,
+        neonVerified: true, highVerified: true, menuClosed: true, model_used: "Neon High"
+      }],
+      ["claude", "https://claude.ai/new", {
+        status: "selected", requested_model: "fable-5-max", modelVerified: true, maxVerified: true, model_used: "Fable 5 Max"
+      }],
+      ["chatgpt", "https://chatgpt.com/", verifiedLatestProSelection()]
+    ]) {
+      // A new clock also drops the polls of the previous site's job.
+      t.mock.timers.reset();
+      t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+      const port = makePort();
+      const readTimes = [];
+      let sent = false;
+      globalThis.chrome = chromeStub({
+        port,
+        tabs: {
+          create: async () => ({ id: 94 }),
+          get: async (id) => ({ id, status: "complete", url }),
+          group: async () => 1,
+          sendMessage: async (_id, message) => {
+            switch (message.type) {
+              case "yoetz_probe":
+                return { ok: true, payload: { recipe, url } };
+              case "yoetz_configure_model":
+                return { ok: true, payload: selection };
+              case "yoetz_upload_file":
+                return { ok: true, payload: { filename: message.file.filename, size: 4 } };
+              case "yoetz_send_prompt":
+                sent = true;
+                return { ok: true, payload: { sent: true, submitted_user_count: 1, submitted_assistant_count: 0 } };
+              case "yoetz_extract_response":
+                if (sent) readTimes.push(Date.now());
+                return { ok: true, payload: { method: "none", text: "", is_generating: sent, assistant_count: 0, turn_index: -1 } };
+              default:
+                return { ok: true, payload: {} };
+            }
+          }
+        }
+      });
+      const jobId = `job_first_poll_${recipe}`;
+      await import(`../src/service-worker.js?first_poll_${recipe}=${Date.now()}`);
+      await settle();
+      port.emit(envelope("job_start", jobId, { recipe, prompt: "review", wait_interval_ms: 30000, wait_timeout_ms: 600000 }));
+      let fileSent = false;
+      for (let tick = 0; tick < 400 && readTimes.length < 2; tick += 1) {
+        await settle();
+        if (!fileSent && port.messages.some((message) => message.payload?.phase === "ready_for_file")) {
+          fileSent = true;
+          port.emit(envelope("job_file_chunk", jobId, {
+            sequence: 0,
+            total_chunks: 1,
+            total_bytes: 4,
+            filename: "bundle.md",
+            mime_type: "text/markdown",
+            bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
+          }));
+        }
+        t.mock.timers.tick(250);
+      }
+      gaps[recipe] = readTimes[1] - readTimes[0];
+    }
+    assert.deepEqual(gaps, { gemini: 2000, claude: 2000, chatgpt: 30000 });
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
+test("service worker does not fail a Gemini follow-up on the pre-send old error answer", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let sent = false;
@@ -1087,7 +1217,8 @@ test("service worker does not fail a Gemini follow-up on the pre-send old error 
   }
 });
 
-test("service worker completes an artifact-only Claude response with both warnings", async () => {
+test("service worker completes an artifact-only Claude response with both warnings", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let sent = false;
@@ -2456,7 +2587,8 @@ test("service worker fails closed when Latest Pro selection is only kept_current
   }
 });
 
-test("service worker keeps the current-model warning to one final payload entry", async () => {
+test("service worker keeps the current-model warning to one final payload entry", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -2542,7 +2674,8 @@ test("service worker keeps the current-model warning to one final payload entry"
   }
 });
 
-test("completion falls back to backend model_slug when the picker was not proven", async () => {
+test("completion falls back to backend model_slug when the picker was not proven", async (t) => {
+  useFakeClock(t);
   // When model_selection_status is NOT "selected" (here: "current"), there is no
   // picker-proven label to trust, so the backend data-message-model-slug is the
   // only model-identity signal and must be reported as model_used. This is the
@@ -3673,7 +3806,8 @@ test("service worker inspect_run passes exact workspace identity and no conversa
   }
 });
 
-test("service worker times out stale pre-send assistant text as job_error", async () => {
+test("service worker times out stale pre-send assistant text as job_error", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -3731,7 +3865,8 @@ test("service worker times out stale pre-send assistant text as job_error", asyn
   }
 });
 
-test("service worker classifies final affordance without scoped assistant text", async () => {
+test("service worker classifies final affordance without scoped assistant text", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -3814,7 +3949,8 @@ test("service worker classifies final affordance without scoped assistant text",
   }
 });
 
-test("service worker fails extraction when final affordance page text alternates without scoped assistant text", async () => {
+test("service worker fails extraction when final affordance page text alternates without scoped assistant text", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -3900,7 +4036,8 @@ test("service worker fails extraction when final affordance page text alternates
   }
 });
 
-test("service worker completes post-send response when preceding user count is unknown", async () => {
+test("service worker completes post-send response when preceding user count is unknown", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -3972,7 +4109,8 @@ test("service worker completes post-send response when preceding user count is u
   }
 });
 
-test("service worker does not complete on brief stable assistant text without a final affordance", async () => {
+test("service worker does not complete on brief stable assistant text without a final affordance", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -4043,7 +4181,8 @@ test("service worker does not complete on brief stable assistant text without a 
   }
 });
 
-test("service worker completes long stable assistant text with an unscoped copy affordance", async () => {
+test("service worker completes long stable assistant text with an unscoped copy affordance", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const longAnswer = "Final Pro review paragraph with concrete evidence.\n".repeat(160).trim();
@@ -4123,7 +4262,8 @@ test("service worker completes long stable assistant text with an unscoped copy 
   }
 });
 
-test("service worker does not complete long idle assistant text with only baseline copy controls", async () => {
+test("service worker does not complete long idle assistant text with only baseline copy controls", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const longAnswer = "Final Pro review paragraph with concrete evidence.\n".repeat(160).trim();
@@ -4276,7 +4416,8 @@ test("service worker uploads a two-file manifest as two attachments before the p
   }
 });
 
-test("service worker emits low-noise waiting progress while ChatGPT is quiet", async () => {
+test("service worker emits low-noise waiting progress while ChatGPT is quiet", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousWaitingProgressInterval = globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS;
   globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS = 100;
@@ -4375,7 +4516,8 @@ test("service worker emits low-noise waiting progress while ChatGPT is quiet", a
 // yz-40u (gh-567): a frozen background tab never answered the wait-loop
 // extraction, so the loop went silent for 185 s with a fresh heartbeat and the
 // CLI declared the extension wedged. The loop must keep reporting and end typed.
-test("service worker keeps reporting when the tab stops answering the response extraction", async () => {
+test("service worker keeps reporting when the tab stops answering the response extraction", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousTabTimeout = globalThis.__YOETZ_TAB_ROUND_TRIP_TIMEOUT_MS;
   globalThis.__YOETZ_TAB_ROUND_TRIP_TIMEOUT_MS = 100;
@@ -4458,7 +4600,8 @@ test("service worker keeps reporting when the tab stops answering the response e
   }
 });
 
-test("service worker polls adaptively after post-send assistant text appears", async () => {
+test("service worker polls adaptively after post-send assistant text appears", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousActivityPoll = globalThis.__YOETZ_POST_SEND_ASSISTANT_ACTIVITY_POLL_MS;
   globalThis.__YOETZ_POST_SEND_ASSISTANT_ACTIVITY_POLL_MS = 250;
@@ -4553,7 +4696,8 @@ test("service worker polls adaptively after post-send assistant text appears", a
   }
 });
 
-test("service worker keeps stable-idle finality tied to the configured interval while polling fast", async () => {
+test("service worker keeps stable-idle finality tied to the configured interval while polling fast", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousActivityPoll = globalThis.__YOETZ_POST_SEND_ASSISTANT_ACTIVITY_POLL_MS;
   const previousStableIdleMultiplier = globalThis.__YOETZ_STABLE_IDLE_INTERVAL_MULTIPLIER;
@@ -4653,7 +4797,8 @@ test("service worker keeps stable-idle finality tied to the configured interval 
   }
 });
 
-test("service worker fails a continuously unchanged post-send response as response_finality_stalled", async () => {
+test("service worker fails a continuously unchanged post-send response as response_finality_stalled", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousFinalityStallMs = globalThis.__YOETZ_RESPONSE_FINALITY_STALL_MS;
   globalThis.__YOETZ_RESPONSE_FINALITY_STALL_MS = 600;
@@ -4789,7 +4934,8 @@ test("service worker fails a continuously unchanged post-send response as respon
   }
 });
 
-test("service worker resets the finality-stall timer on signature changes and disappearance", async () => {
+test("service worker resets the finality-stall timer on signature changes and disappearance", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousFinalityStallMs = globalThis.__YOETZ_RESPONSE_FINALITY_STALL_MS;
   globalThis.__YOETZ_RESPONSE_FINALITY_STALL_MS = 600;
@@ -4878,7 +5024,8 @@ test("service worker resets the finality-stall timer on signature changes and di
   }
 });
 
-test("service worker emits final-affordance waiting progress once across state flaps", async () => {
+test("service worker emits final-affordance waiting progress once across state flaps", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousWaitingProgressInterval = globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS;
   globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS = 60000;
@@ -4981,7 +5128,8 @@ test("service worker emits final-affordance waiting progress once across state f
   }
 });
 
-test("service worker completion is structural and does not classify response text", async () => {
+test("service worker completion is structural and does not classify response text", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -5053,7 +5201,8 @@ test("service worker completion is structural and does not classify response tex
   }
 });
 
-test("service worker fails closed on Sources-only DOM chrome when backend finality is unavailable", async () => {
+test("service worker fails closed on Sources-only DOM chrome when backend finality is unavailable", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -5151,7 +5300,8 @@ test("service worker fails closed on Sources-only DOM chrome when backend finali
   }
 });
 
-test("service worker accepts a scoped single-letter assistant markdown response", async () => {
+test("service worker accepts a scoped single-letter assistant markdown response", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -5225,7 +5375,8 @@ test("service worker accepts a scoped single-letter assistant markdown response"
   }
 });
 
-test("service worker reports oversized completed responses before native delivery", async () => {
+test("service worker reports oversized completed responses before native delivery", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousMaxNativeBytes = globalThis.__YOETZ_MAX_NATIVE_OUTBOUND_BYTES;
   globalThis.__YOETZ_MAX_NATIVE_OUTBOUND_BYTES = 1024;
@@ -5312,7 +5463,8 @@ test("service worker reports oversized completed responses before native deliver
   }
 });
 
-test("service worker latches a completed scoped response when later ChatGPT DOM artifacts alternate", async () => {
+test("service worker latches a completed scoped response when later ChatGPT DOM artifacts alternate", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -5392,7 +5544,8 @@ test("service worker latches a completed scoped response when later ChatGPT DOM 
   }
 });
 
-test("service worker preserves the best final response across a transient generating blip", async () => {
+test("service worker preserves the best final response across a transient generating blip", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -5503,7 +5656,8 @@ test("service worker preserves the best final response across a transient genera
   }
 });
 
-test("service worker labels interim Pro turns as non-final and completes on the later real answer", async () => {
+test("service worker labels interim Pro turns as non-final and completes on the later real answer", async (t) => {
+  useFakeClock(t);
   // RC4 regression: ChatGPT Pro streams the answer as MULTIPLE interim end_turn turns
   // ("I'll review...", "I've narrowed...") before the real answer arrives minutes later. The first
   // interim turn's streaming head is a single "I" (observed live in conv 6a23a3a6). The waiter must
@@ -5609,7 +5763,8 @@ test("service worker labels interim Pro turns as non-final and completes on the 
   }
 });
 
-test("service worker settles same-length post-final text churn instead of timing out", async () => {
+test("service worker settles same-length post-final text churn instead of timing out", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -5687,7 +5842,8 @@ test("service worker settles same-length post-final text churn instead of timing
   }
 });
 
-test("service worker waits for scoped response text bytes to stabilize after final controls appear", async () => {
+test("service worker waits for scoped response text bytes to stabilize after final controls appear", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -5772,7 +5928,8 @@ test("service worker waits for scoped response text bytes to stabilize after fin
   }
 });
 
-test("service worker waits for streaming one-letter prefix to reach final assistant affordance", async () => {
+test("service worker waits for streaming one-letter prefix to reach final assistant affordance", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -5861,7 +6018,8 @@ test("service worker waits for streaming one-letter prefix to reach final assist
   }
 });
 
-test("service worker does not complete when ChatGPT idles before final assistant affordance", async () => {
+test("service worker does not complete when ChatGPT idles before final assistant affordance", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousWaitingProgressInterval = globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS;
   globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS = 100;
@@ -6170,7 +6328,8 @@ test("service worker accepts fresh backend finality when the DOM generating heur
   }
 });
 
-test("service worker treats a stale backend-api node as still generating until a fresh node appears", async () => {
+test("service worker treats a stale backend-api node as still generating until a fresh node appears", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
   globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = 100;
@@ -6301,7 +6460,8 @@ test("service worker treats a stale backend-api node as still generating until a
   }
 });
 
-test("service worker does not return a longer transient caption before a shorter backend final answer", async () => {
+test("service worker does not return a longer transient caption before a shorter backend final answer", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
   globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = 2000;
@@ -6444,7 +6604,8 @@ test("service worker does not return a longer transient caption before a shorter
   }
 });
 
-test("service worker fails closed if the backend positive-finality anchor disappears after pending", async () => {
+test("service worker fails closed if the backend positive-finality anchor disappears after pending", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
   globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = 100;
@@ -6558,7 +6719,102 @@ test("service worker fails closed if the backend positive-finality anchor disapp
   }
 });
 
-test("service worker refreshes a frozen render while backend finality is pending", async () => {
+test("one failed first backend read does not let an interim caption complete the run", async (t) => {
+  useFakeClock(t);
+  const CAPTION = "Checking the bundle, then I will write the review.";
+  const FINAL = "No blockers.";
+  const terminal = await runBackendReadCase({
+    jobId: "job_first_read_failed",
+    extraction: () => ({ text: CAPTION, is_generating: false, has_copy_button: true }),
+    read: (count) => count === 1 ? null : { node_fresh: count >= 4, text: FINAL }
+  });
+  assert.equal(terminal.payload.response, FINAL);
+  assert.equal(terminal.payload.finality_anchor, "backend_api");
+});
+
+test("an interim caption does not complete a run whose first backend read the shared cooldown refuses", async (t) => {
+  useFakeClock(t);
+  // Short enough for a render refresh, which would load the page again.
+  const CAPTION = "Checking the bundle.";
+  const FINAL = "No blockers.";
+  const terminal = await runBackendReadCase({
+    jobId: "job_first_read_refused",
+    // A parallel run meets the wall after this run got its tab. The cooldown is
+    // longer than the DOM confirm window, so the caption could win.
+    onSend: () => writeGateState("chatgpt", { throttle_until_ms: Date.now() + 1000 }),
+    extraction: () => ({
+      text: CAPTION,
+      is_generating: false,
+      has_copy_button: true,
+      diagnostics: { counts: { stop_controls: 0 } }
+    }),
+    read: () => ({ node_fresh: true, text: FINAL })
+  });
+  assert.equal(terminal.payload.response, FINAL, `run ended with ${JSON.stringify(terminal.payload.message ?? null)}`);
+  assert.equal(terminal.payload.finality_anchor, "backend_api");
+});
+
+test("a backend outage while ChatGPT is still generating does not end the run", async (t) => {
+  useFakeClock(t);
+  const FINAL = "The answer that arrived after the outage.";
+  let reads = 0;
+  const terminal = await runBackendReadCase({
+    jobId: "job_outage_while_generating",
+    extraction: () => reads <= 5
+      ? { text: "partial", is_generating: true, has_copy_button: false }
+      : { text: FINAL, is_generating: false, has_copy_button: true },
+    read: (count) => {
+      reads = count;
+      if (count === 1) return { node_fresh: false, text: "" };
+      return count <= 5 ? null : { node_fresh: true, text: FINAL };
+    }
+  });
+  assert.equal(terminal.type, "job_complete", `run ended with ${terminal.payload.code}`);
+  assert.equal(terminal.payload.response, FINAL);
+});
+
+test("an interim caption after a dismissed rate-limit modal does not complete the run", async (t) => {
+  useFakeClock(t);
+  const CAPTION = "Checking the bundle, then I will write the review.";
+  const FINAL = "No blockers.";
+  const provisionalId = "WEB:job_modal_first";
+  const previousBase = globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS;
+  // Longer than the DOM confirm window, so the caption could win.
+  globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS = 1000;
+  let polls = 0;
+  try {
+    const terminal = await runBackendReadCase({
+      jobId: "job_modal_first",
+      submittedConversationId: provisionalId,
+      extraction: () => {
+        polls += 1;
+        return {
+          text: CAPTION,
+          is_generating: false,
+          has_copy_button: true,
+          ...(polls === 1 && {
+            manual_handoff: { state: "rate_limited", message: "ChatGPT is rate limited" },
+            diagnostics: { counts: { assistant_roles: 1 } }
+          }),
+          ...(polls <= 3 && { conversation_id: provisionalId })
+        };
+      },
+      read: () => ({ node_fresh: true, text: FINAL })
+    });
+    assert.equal(terminal.payload.response, FINAL);
+    assert.equal(terminal.payload.finality_anchor, "backend_api");
+    assert.equal(terminal.payload.rate_limit_modal_dismissed, true);
+  } finally {
+    if (previousBase === undefined) {
+      delete globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS;
+    } else {
+      globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS = previousBase;
+    }
+  }
+});
+
+test("service worker refreshes a frozen render while backend finality is pending", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
   globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = 30;
@@ -6710,7 +6966,8 @@ test("service worker refreshes a frozen render while backend finality is pending
   }
 });
 
-test("service worker reloads an idle frozen short response and completes from the refreshed conversation", async () => {
+test("service worker reloads an idle frozen short response and completes from the refreshed conversation", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousWaitingProgressInterval = globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS;
   globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS = 100;
@@ -6834,7 +7091,8 @@ test("service worker reloads an idle frozen short response and completes from th
   }
 });
 
-test("service worker refreshes a frozen short render at most once", async () => {
+test("service worker refreshes a frozen short render at most once", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -6925,7 +7183,8 @@ test("service worker refreshes a frozen short render at most once", async () => 
   }
 });
 
-test("service worker rejects stale copy-button extraction from a pre-send assistant turn", async () => {
+test("service worker rejects stale copy-button extraction from a pre-send assistant turn", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -7001,7 +7260,8 @@ test("service worker rejects stale copy-button extraction from a pre-send assist
   }
 });
 
-test("service worker does not complete on copy button while response is still generating", async () => {
+test("service worker does not complete on copy button while response is still generating", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -7069,7 +7329,8 @@ test("service worker does not complete on copy button while response is still ge
   }
 });
 
-test("service worker does not complete long unscoped-copy text while response is still generating", async () => {
+test("service worker does not complete long unscoped-copy text while response is still generating", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const longPartial = "Streaming Pro review paragraph that is still changing.\n".repeat(160).trim();
@@ -7144,7 +7405,8 @@ test("service worker does not complete long unscoped-copy text while response is
   }
 });
 
-test("service worker completes when a generating response becomes idle without text growth", async () => {
+test("service worker completes when a generating response becomes idle without text growth", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -7218,7 +7480,8 @@ test("service worker completes when a generating response becomes idle without t
   }
 });
 
-test("service worker does not complete only because post-send copy controls increased", async () => {
+test("service worker does not complete only because post-send copy controls increased", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let tabId = 0;
@@ -7287,7 +7550,8 @@ test("service worker does not complete only because post-send copy controls incr
   }
 });
 
-test("service worker rebinds owned tab after content script reload during response wait", async () => {
+test("service worker rebinds owned tab after content script reload during response wait", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const tabMessages = [];
@@ -7806,7 +8070,8 @@ test("service worker does not resurrect a terminal model selection from a stale 
   }
 });
 
-test("service worker idempotently rebinds a persisted bfcache restore without replaying side effects", async () => {
+test("service worker idempotently rebinds a persisted bfcache restore without replaying side effects", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   let runtimeListener = null;
@@ -8847,7 +9112,8 @@ test("service worker stops before upload when final chunk ack cannot reach nativ
   }
 });
 
-test("service worker pauses an active response poller across native disconnect and resumes it after reconnect", async () => {
+test("service worker pauses an active response poller across native disconnect and resumes it after reconnect", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const storage = makeStorage();
@@ -8957,7 +9223,8 @@ test("service worker pauses an active response poller across native disconnect a
   }
 });
 
-test("service worker shards storage by job id so concurrent jobs do not clobber each other", async () => {
+test("service worker shards storage by job id so concurrent jobs do not clobber each other", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const storage = makeStorage();
@@ -9037,7 +9304,8 @@ test("service worker shards storage by job id so concurrent jobs do not clobber 
   }
 });
 
-test("service worker caps last_response_progress_text on disk while keeping the full text in memory for delta calc", async () => {
+test("service worker caps last_response_progress_text on disk while keeping the full text in memory for delta calc", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const storage = makeStorage();
@@ -9153,7 +9421,8 @@ test("service worker caps last_response_progress_text on disk while keeping the 
   }
 });
 
-test("service worker does not persist on every in-flight chunk", async () => {
+test("service worker does not persist on every in-flight chunk", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const storage = makeStorage();
@@ -11002,7 +11271,8 @@ test("service worker keeps the owned tab when terminal persistence fails", async
   assert.equal(result.messages.some((message) => message.type === "job_complete"), false);
 });
 
-test("service worker resumes waiting_for_file jobs after service-worker restart", async () => {
+test("service worker resumes waiting_for_file jobs after service-worker restart", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const storage = makeStorage();
@@ -11118,7 +11388,8 @@ test("service worker resumes waiting_for_file jobs after service-worker restart"
   }
 });
 
-test("service worker resumes waiting_response jobs after service-worker restart", async () => {
+test("service worker resumes waiting_response jobs after service-worker restart", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const port = makePort();
   const storage = makeStorage();
@@ -11231,7 +11502,8 @@ test("service worker resumes waiting_response jobs after service-worker restart"
   }
 });
 
-test("service worker restores a waiting_response shard persisted while a poller lease was held", async () => {
+test("service worker restores a waiting_response shard persisted while a poller lease was held", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const firstPort = makePort();
   const firstStorage = makeStorage();
@@ -11448,6 +11720,104 @@ test("service worker still fails receiving_file jobs after a restart when the ta
     globalThis.chrome = originalChrome;
   }
 });
+
+// Runs one ChatGPT job to its terminal message. `read(count)` answers the
+// count-th backend read; null means the read failed.
+async function runBackendReadCase({ jobId, extraction, read, onSend = null, submittedConversationId = `conv-${jobId}` }) {
+  const originalChrome = globalThis.chrome;
+  const previousCooldown = globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
+  globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = 100;
+  const port = makePort();
+  const conversationId = `conv-${jobId}`;
+  let sent = false;
+  let readCount = 0;
+  globalThis.chrome = chromeStub({
+    port,
+    tabs: {
+      create: async (opts) => ({ id: 1, ...opts }),
+      get: async (id) => ({ id, status: "complete", url: `https://chatgpt.com/c/${conversationId}?_yoetz=run_${jobId}` }),
+      sendMessage: async (_id, message) => {
+        switch (message.type) {
+          case "yoetz_probe":
+            return { ok: true, payload: {} };
+          case "yoetz_prepare_job":
+            return { ok: true, payload: { manual_handoff: null } };
+          case "yoetz_configure_model":
+            return { ok: true, payload: verifiedLatestProSelection() };
+          case "yoetz_upload_file":
+            return { ok: true, payload: { filename: message.file.filename, size: 4 } };
+          case "yoetz_send_prompt":
+            sent = true;
+            await onSend?.();
+            return { ok: true, payload: { sent: true, conversation_id: submittedConversationId, submitted_assistant_count: 0 } };
+          case "yoetz_dismiss_rate_limit_modal":
+            return { ok: true, payload: { clicked: true } };
+          case "yoetz_rate_limit_modal_state":
+            return { ok: true, payload: { open: false } };
+          case "yoetz_fetch_conversation": {
+            readCount += 1;
+            const answer = read(readCount);
+            return answer
+              ? {
+                  ok: true,
+                  payload: {
+                    method: "backend_api",
+                    is_generating: !answer.node_fresh,
+                    node_id: "answer-node",
+                    conversation_id: conversationId,
+                    assistant_count: 1,
+                    turn_index: 0,
+                    ...answer
+                  }
+                }
+              : { ok: false, code: "backend_api_unavailable", error: "backend-api conversation returned 502" };
+          }
+          case "yoetz_extract_response":
+            return {
+              ok: true,
+              payload: sent
+                ? {
+                    method: "assistant_dom_fallback",
+                    assistant_count: 1,
+                    user_count: 1,
+                    preceding_user_count: 1,
+                    copy_button_count: 1,
+                    turn_index: 0,
+                    conversation_id: conversationId,
+                    ...extraction()
+                  }
+                : { method: "none", text: "", is_generating: false, assistant_count: 0, turn_index: -1 }
+            };
+          default:
+            throw new Error(`unexpected tab message ${message.type}`);
+        }
+      }
+    }
+  });
+  try {
+    await import(`../src/service-worker.js?backend_read_case=${jobId}_${Date.now()}`);
+    port.emit(envelope("job_start", jobId, { prompt: "prompt", wait_interval_ms: 50, wait_timeout_ms: 4000 }));
+    await eventually(() => port.messages.some((message) => message.payload?.phase === "ready_for_file"));
+    port.emit(envelope("job_file_chunk", jobId, {
+      sequence: 0,
+      total_chunks: 1,
+      total_bytes: 4,
+      filename: `${jobId}.md`,
+      mime_type: "text/markdown",
+      bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
+    }));
+    const isTerminal = (message) => message.type === "job_complete" || message.type === "job_error";
+    await eventually(() => port.messages.some(isTerminal));
+    return port.messages.find(isTerminal);
+  } finally {
+    globalThis.chrome = originalChrome;
+    if (previousCooldown === undefined) {
+      delete globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS;
+    } else {
+      globalThis.__YOETZ_BACKEND_API_FETCH_COOLDOWN_MS = previousCooldown;
+    }
+  }
+}
 
 async function runSuccessfulCompletionCase({
   jobId,
@@ -12316,7 +12686,8 @@ function throttledFetchConversationPayload(error) {
   return { ok: false, error: String(error?.message ?? error), code: error?.code ?? "backend_api_throttled", http_status: 429, endpoint_category: "conversation", retry_after_ms: Number(error?.retry_after_ms ?? 0) || 0 };
 }
 
-test("service worker paces profile website reads behind the shared gate on a simulated 429 and resumes with the same answer", async () => {
+test("service worker paces profile website reads behind the shared gate on a simulated 429 and resumes with the same answer", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousGap = globalThis.__YOETZ_BACKEND_API_GATE_MIN_GAP_MS;
   const previousFloor = globalThis.__YOETZ_BACKEND_API_THROTTLE_FLOOR_MS;
@@ -12459,7 +12830,8 @@ test("service worker paces profile website reads behind the shared gate on a sim
   }
 });
 
-test("service worker shares one profile gate between jobs: reads stay spaced by the gate gap", async () => {
+test("service worker shares one profile gate between jobs: reads stay spaced by the gate gap", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousGap = globalThis.__YOETZ_BACKEND_API_GATE_MIN_GAP_MS;
   globalThis.__YOETZ_BACKEND_API_GATE_MIN_GAP_MS = 250;
@@ -12732,29 +13104,53 @@ test("service worker session-route 429 carries typed throttle facts instead of t
 });
 
 
+// The response poll loop sleeps 500 ms or more between reads. Under this clock
+// eventually() moves the time itself. The worker waits only on promises and
+// setTimeout, so one macrotask per step settles everything a tick started.
+let fakeClock = null;
+function useFakeClock(t) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  fakeClock = t.mock.timers;
+  t.after(() => {
+    fakeClock = null;
+  });
+}
+
 async function eventually(predicate, timeoutMs = 5000) {
   const start = Date.now();
   while (!(await predicate())) {
     if (Date.now() - start > timeoutMs) {
       throw new Error("condition was not met before timeout");
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    if (fakeClock) {
+      await new Promise((resolve) => setImmediate(resolve));
+      fakeClock.tick(25);
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
   }
 }
 
 // yz-83b: wait_response receives a rate_limited handoff WITH rendered assistant
-// content in diagnostics → one dismiss command is issued → re-extraction returns
-// final → job completes with rate_limit_modal_dismissed: true and the shared
-// cooldown is armed.
-test("yz-83b: rate_limited with rendered content → dismiss modal → re-extract → complete with cooldown armed", async () => {
+// content in diagnostics → one dismiss command is issued → the first backend read
+// after the cooldown proves the answer → job completes with
+// rate_limit_modal_dismissed: true. The answer is the 2026-10-07 live capture
+// read by the real ChatGPT reader. No capture of the modal exists, so its state
+// is stubbed.
+test("yz-83b: rate_limited with rendered content → dismiss modal → cooldown ends → backend proves the answer → complete", async () => {
   const originalChrome = globalThis.chrome;
   const originalSetTimeout = globalThis.setTimeout;
   const port = makePort();
   const sentToTabs = [];
+  const answer = chatgptExtractResponse(new JSDOM(readFileSync(
+    new URL("./fixtures/chatgpt-conversation/2026-10-07-turn-key-finished-answer.html", import.meta.url),
+    "utf8"
+  ), { url: "https://chatgpt.com/c/conv-83b" }).window.document);
   let tabId = 0;
   let extractCount = 0;
   let dismissCount = 0;
 
+  globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS = 500;
   globalThis.setTimeout = (fn, _ms, ...args) => originalSetTimeout(fn, 0, ...args);
   globalThis.chrome = chromeStub({
     port,
@@ -12777,57 +13173,38 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
             return { ok: true, payload: { sent: true, conversation_id: "conv-83b", final_model_selection: { ...verifiedLatestProSelection(), click_bound: true } } };
           case "yoetz_extract_response": {
             extractCount++;
-            // Call 1: pre-send baseline (no content, no handoff)
-            // Call 2: wait_response — rate_limited handoff WITH rendered content
-            // Call 3: re-extraction after dismiss — final answer
             if (extractCount === 1) {
               return {
                 ok: true,
                 payload: { method: "none", text: "", is_generating: false, assistant_count: 0, turn_index: -1, conversation_id: "conv-83b" }
               };
             }
-            if (extractCount === 2) {
-              // wait_response: rate_limited handoff WITH rendered content
-              return {
-                ok: true,
-                payload: {
-                  manual_handoff: { state: "rate_limited", message: "Too many requests" },
-                  is_final: false,
-                  method: "page_text_fallback",
-                  text: "",
-                  assistant_count: 0,
-                  conversation_id: "conv-83b",
-                  diagnostics: {
-                    page_text_chars: 0,
-                    page_text_content_chars: 0,
-                    counts: { assistant_roles: 1, conversation_turns: 2, markdown: 3 },
-                    markdown_snippets: [{ tag: "div", text: "rendered answer" }],
-                    assistant_turn_snippets: [{ tag: "div", text: "rendered answer" }]
-                  }
-                }
-              };
-            }
-            // Call 3+: re-extraction after dismiss — final answer judged by
-            // the normal wait-loop finality legs (copy button + stable text).
             return {
               ok: true,
               payload: {
-                manual_handoff: null,
-                method: "assistant_dom_fallback",
-                text: "The answer that was rendered before the modal.",
-                is_generating: false,
-                assistant_count: 1,
-                copy_button_count: 1,
-                has_copy_button: true,
-                turn_index: 0,
-                conversation_id: "conv-83b",
-                model_slug: "gpt-5-6-pro"
+                ...answer,
+                manual_handoff: dismissCount === 0
+                  ? { state: "rate_limited", message: "ChatGPT is rate limited" }
+                  : null,
+                conversation_id: "conv-83b"
               }
             };
           }
           case "yoetz_dismiss_rate_limit_modal":
             dismissCount++;
             return { ok: true, payload: { clicked: true, control_text: "Got it" } };
+          case "yoetz_fetch_conversation":
+            return {
+              ok: true,
+              payload: {
+                method: "backend_api",
+                node_fresh: true,
+                is_generating: false,
+                node_id: "answer-node",
+                conversation_id: "conv-83b",
+                text: answer.text
+              }
+            };
           case "yoetz_rate_limit_modal_state":
             return { ok: true, payload: { open: false } };
           default:
@@ -12857,13 +13234,15 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
       bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
     }));
 
-    await eventually(() => port.messages.some((m) => m.type === "job_complete"));
-    const complete = port.messages.find((m) => m.type === "job_complete");
+    const isTerminal = (m) => m.type === "job_complete" || m.type === "job_error";
+    await eventually(() => port.messages.some(isTerminal));
+    const complete = port.messages.find(isTerminal);
 
     // Job completed successfully
     assert.equal(complete.payload.code, undefined, "job should complete, not error");
     assert.equal(complete.payload.rate_limit_modal_dismissed, true, "must record the dismiss");
-    assert.equal(complete.payload.response, "The answer that was rendered before the modal.");
+    assert.match(complete.payload.response, /^safe to merge\./);
+    assert.equal(complete.payload.finality_anchor, "backend_api", "the page alone is no proof during the cooldown");
 
     // Exactly one dismiss command was issued
     assert.equal(dismissCount, 1, "exactly one dismiss per job");
@@ -12878,14 +13257,15 @@ test("yz-83b: rate_limited with rendered content → dismiss modal → re-extrac
   } finally {
     globalThis.chrome = originalChrome;
     globalThis.setTimeout = originalSetTimeout;
+    delete globalThis.__YOETZ_RATE_LIMIT_COOLDOWN_BASE_MS;
   }
 });
 
 // yz-tpo test 4: the wait_response rate_limited modal observation arms the
-// cooldown even when the yz-83b dismiss salvages the answer — the
-// dismiss-success path continues the wait loop and completes without ever
-// reaching failJob, so without the observation-site arm nothing would arm and
-// the next job_start would open a tab against a live wall.
+// cooldown when the yz-83b dismiss succeeds — that path continues the wait
+// loop, and no later step arms the cooldown, so without the observation-site
+// arm the next job_start would open a tab against a live wall. The cooldown
+// outlasts this run, so the run ends at its deadline and names the modal.
 test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observation site)", async () => {
   const originalChrome = globalThis.chrome;
   const originalSetTimeout = globalThis.setTimeout;
@@ -12915,7 +13295,7 @@ test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observat
           case "yoetz_extract_response": {
             extractCount++;
             // Call 1: pre-send baseline; call 2: rate_limited handoff with
-            // rendered content; call 3+: salvaged final answer.
+            // rendered content; call 3+: copyable text without backend proof.
             if (extractCount === 1) {
               return {
                 ok: true,
@@ -12974,7 +13354,7 @@ test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observat
     port.emit(envelope("job_start", "job_tpo_dismiss", {
       prompt: "test prompt",
       wait_interval_ms: 50,
-      wait_timeout_ms: 5000
+      wait_timeout_ms: 1000
     }));
 
     await eventually(() => port.messages.some((m) =>
@@ -12989,15 +13369,14 @@ test("yz-tpo: dismiss-success at wait_response still arms the cooldown (observat
       bytes_base64: uint8ArrayToBase64(new TextEncoder().encode("body"))
     }));
 
-    // The dismiss salvages the answer: the job COMPLETES (never reaches
-    // failJob).
-    await eventually(() => port.messages.some((m) => m.type === "job_complete"), 8000);
-    const complete = port.messages.find((m) => m.type === "job_complete");
-    assert.equal(complete.payload.code, undefined, "job should complete, not error");
-    assert.equal(complete.payload.rate_limit_modal_dismissed, true, "must record the dismiss");
+    const isTerminal = (m) => m.type === "job_complete" || m.type === "job_error";
+    await eventually(() => port.messages.some(isTerminal));
+    const terminal = port.messages.find(isTerminal);
+    assert.equal(terminal.payload.code, "response_timeout", "the page alone must not complete the run");
+    assert.match(terminal.payload.message, /backend reads paused after the rate-limit modal/);
 
     // The observation-site arm must have armed the cooldown despite the
-    // success: storage throttle_until_ms in the future.
+    // dismiss: storage throttle_until_ms in the future.
     const cooldown = await readCooldownState("chatgpt");
     assert.notEqual(cooldown, null, "cooldown state must exist in storage.session");
     assert.ok(
@@ -14431,6 +14810,7 @@ test("yz-esc: a job completing while a cooldown is still holding does not reset 
   const originalSetTimeout = globalThis.setTimeout;
   const port = makePort();
   let tabId = 0;
+  let backendReads = 0;
   const sentJobs = new Set();
   globalThis.setTimeout = (fn, _ms, ...args) => originalSetTimeout(fn, 0, ...args);
   globalThis.chrome = chromeStub({
@@ -14451,18 +14831,6 @@ test("yz-esc: a job completing while a cooldown is still holding does not reset 
             return { ok: true, payload: { filename: command.file.filename, size: 4 } };
           case "yoetz_send_prompt":
             sentJobs.add(command.job.job_id);
-            // The wall rises AFTER this job got its tab. job_start would
-            // refuse a new job now, so this in-flight job is the only kind
-            // that can still reach completion during the cooldown.
-            await writeGateState("chatgpt", {
-              throttle_until_ms: Date.now() + 10 * 60 * 1000,
-              next_ready_at_ms: Date.now() + 10 * 60 * 1000,
-              throttle_level: 1,
-              rate_limit_escalation: 3,
-              rate_limit_last_until_ms: Date.now() + 10 * 60 * 1000,
-              in_flight_until_ms: 0,
-              generation: 1
-            });
             return {
               ok: true,
               payload: {
@@ -14492,7 +14860,32 @@ test("yz-esc: a job completing while a cooldown is still holding does not reset 
                 : { method: "none", text: "", is_generating: false, assistant_count: 0, turn_index: -1 }
             };
           case "yoetz_fetch_conversation":
-            throw new Error("backend API unavailable");
+            // The wall rises while this job makes its confirming read. job_start
+            // would refuse a new job now, and a job without a finished read
+            // waits, so only such a job can still complete in the cooldown.
+            backendReads += 1;
+            if (backendReads === 2) {
+              await writeGateState("chatgpt", {
+                throttle_until_ms: Date.now() + 10 * 60 * 1000,
+                next_ready_at_ms: Date.now() + 10 * 60 * 1000,
+                throttle_level: 1,
+                rate_limit_escalation: 3,
+                rate_limit_last_until_ms: Date.now() + 10 * 60 * 1000,
+                in_flight_until_ms: 0,
+                generation: 1
+              });
+            }
+            return {
+              ok: true,
+              payload: {
+                method: "backend_api",
+                node_fresh: true,
+                is_generating: false,
+                node_id: "answer-node",
+                conversation_id: `conv-${command.job.job_id}`,
+                text: `answer ${command.job.job_id}`
+              }
+            };
           default:
             throw new Error(`unexpected tab message ${command.type}`);
         }
@@ -14557,7 +14950,8 @@ test("yz-esc: a job completing while a cooldown is still holding does not reset 
   }
 });
 
-test("service worker list_jobs returns active jobs and the exact inspect command (yz-eld)", async () => {
+test("service worker list_jobs returns active jobs and the exact inspect command (yz-eld)", async (t) => {
+  useFakeClock(t);
   const originalChrome = globalThis.chrome;
   const previousWaitingProgressInterval = globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS;
   globalThis.__YOETZ_WAITING_RESPONSE_PROGRESS_INTERVAL_MS = 100;

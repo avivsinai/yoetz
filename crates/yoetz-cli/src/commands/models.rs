@@ -70,7 +70,8 @@ pub(crate) async fn handle_models(
         ModelsCommand::Sync => {
             // A corrupt cache has no rows to keep; the sync replaces it.
             let cached = registry::load_registry_cache().ok().flatten();
-            let fetch = registry::fetch_registry(&ctx.client, &ctx.config, cached.as_ref()).await?;
+            let fetch =
+                registry::fetch_registry(&ctx.client, &ctx.config, cached.as_ref(), None).await?;
             let path = registry::save_registry_cache(&fetch.registry)?;
             let payload = serde_json::json!({
                 "saved_to": path,
@@ -95,7 +96,14 @@ pub(crate) async fn handle_models(
                     }
                     Ok(())
                 }
+            }?;
+            if fetch.all_failed {
+                return Err(anyhow!(
+                    "no model source could be read, so the registry has no new models: {}",
+                    fetch.warnings.join("; ")
+                ));
             }
+            Ok(())
         }
         ModelsCommand::Resolve(resolve_args) => handle_resolve(ctx, resolve_args, format).await,
         ModelsCommand::Frontier(frontier_args) => handle_frontier(ctx, frontier_args, format).await,

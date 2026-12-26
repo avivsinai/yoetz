@@ -6,12 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.129] - 2026-12-25
 ### Fixed
 - A web run that loses its connection or fails in the browser after the prompt was sent no longer continues on another browser transport or advises a rerun, which could submit the prompt twice. This now also holds when the native extension connection is lost, and when the live-attach daemon reports the failure, stops, or does not answer. An error from a live-attach daemon of an older version is recognized too.
 - When the native extension connection is lost and the extension does not answer the reconnect, the run fails after 60 seconds instead of waiting for up to the full `wait_timeout_ms`.
 - `ask`, `review`, `council`, `generate image` and `pricing estimate` no longer refuse a model ID that the registry does not list; the provider decides. Yoetz warns with similar IDs (`generate image` does not check the registry). A user with only `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` could not run any of that provider's models. `--allow-unknown` now always works; it silences the warning. A budget flag still refuses a model without a price.
 - `yoetz models sync` and the daily auto-sync keep the known models of a source that they could not read, and say so. Before, a sync during an OpenRouter outage deleted all its models. Auto-sync also accepts a catalog that got shorter, so new models no longer stay hidden.
+- ChatGPT: one failed backend read at the start of a run no longer lets a short interim caption come back as the final answer. Yoetz now needs three failed reads, and a page that is no longer generating, before it accepts the page alone as proof (with the `finality_anchor=dom_only` warning). A run whose backend read is refused, because a parallel run met the rate limit, now waits for the end of the cooldown or for `wait_timeout_ms`; before, the caption could complete it. Yoetz does not read the backend with the temporary conversation id of a new chat. A backend outage while ChatGPT is still generating no longer ends the run; it waits until `wait_timeout_ms`. If a new chat keeps its temporary id, the page alone is still the proof.
+- ChatGPT: when the "Too many requests" modal covers an answer that is already on the page, the run closes the modal once and keeps waiting instead of failing. The result comes only after the cooldown (15 minutes or more), when the backend confirms the answer; if `wait_timeout_ms` ends first, the run fails as `response_timeout` and the message names the rate-limit modal. The cooldown is still armed, and a modal without an answer behind it still fails the run, now as `manual_handoff` with `state: rate_limited`.
 - `yoetz models frontier` without a match now says on stderr, in every output format, where the registry gets its models and what to do without an OpenRouter key.
+- `council` saves each model's answer in `<session_dir>/models/` when that model ends. Before, it wrote the files after the slowest model, so an interrupted run lost the answers that were already paid for.
+- A result that does not match `--output-schema`, or that cannot be saved, no longer hides the paid answer: `ask`, `review`, `council`, `generate` and browser recipes print it, then exit non-zero with the error. A schema that is missing or not valid now stops the command before the paid call.
+- A finished ChatGPT or Claude answer over the CDP transport is no longer lost when the browser connection check after the run is slow or fails, when the live-attach state cannot be saved, or when Claude's conversation URL cannot be read.
+- After a finished CDP or dev-browser run, a local output error (for example `--output-final` to a bad path) no longer starts the next browser transport, which could send the prompt again.
+- Chrome extension runs no longer end because of a bad bookkeeping file: when the native host cannot read or write one of its status files, it writes the error to stderr, keeps every running job, and repairs a damaged instance file at the next heartbeat.
+- An attached file that is edited after its upload no longer stops the reconnect of a run that only waits for its answer; the files are checked again only when the site needs them again. A file whose content changes while it is being uploaded ends the run with `bundle_validation_failed` instead of an upload from memory.
+- The native host reads each upload chunk from disk when it sends it. It no longer holds the whole upload in memory for the length of the run, and it no longer rewrites its instance file for every chunk.
+- Browser recipes start faster: the choice of the route no longer asks the extension for its jobs and telemetry (up to 10 s each when it does not answer), and a run that can only use the extension no longer asks the live-attach daemon or says that it uses the auto-connect path.
+- A glob for `-f` no longer selects gitignored files, so `-f "ext/**"` leaves out `node_modules`. To send ignored files, name the file or the folder. Hidden files that a glob matches are still included, unless they are gitignored.
+- The daily model catalog refresh stops after 5 seconds and keeps the known models until the next day. Before, a catalog that did not answer could hold up `ask` for minutes. `yoetz models sync` still waits for the full `--timeout-secs`.
+- Claude: an answer keeps its paragraphs, lists, tables, headings and code blocks as markdown. Before, a Claude answer came back with this structure glued together.
+- ChatGPT: the same now holds for an answer that Yoetz reads from the page (`extension inspect`, and a run with the `finality_anchor=dom_only` warning). An answer line that reads "Edit", "Share" or "Retry" is no longer dropped: Yoetz removes page buttons by their element, not by their wording.
+- Gemini: code blocks keep their indentation, nested list items keep their level, and a numbered list keeps its first number.
+- An answer that an API provider cut off at a token limit, refused or filtered no longer looks complete. `ask` and `review` print and save the text that arrived, set `incomplete` to `truncated` or `refused` in the JSON, and exit non-zero; `council` lists the model under `errors`, with its text; when every model ends that way, the text is on stderr and in the session's `models/*.json`. Before, most providers' cut answers passed as whole answers, and a cut Anthropic answer was only an error message.
+- `--daily-budget-usd` now counts a cut or refused answer that was paid for, also when every model of a `council` ended that way.
+- Anthropic API models without a known output limit may now answer with up to the model's own maximum, or 32,000 tokens for an unknown model, instead of 1,024. Longer answers cost more; `--max-output-tokens` still sets the limit.
+- Yoetz no longer sends an API request again when the connection drops after the request was made, because the provider may already have billed it. When a provider asks for a wait of more than 30 seconds (`retry-after`), the command fails at once and names the wait.
+- Every command starts with less work: Yoetz reads the built-in price list only when it needs it. `yoetz status` now uses about 3 MB of memory at its peak instead of 33 MB.
+- `yoetz models sync` exits non-zero when it could read none of the configured sources. It still keeps the known models.
+- A damaged `followup.json` in one session no longer stops every follow-up on a conversation ID or URL. Yoetz skips the file and names its path in a warning.
+- The warning about an empty Gemini answer advises a higher `--max-output-tokens` only when the token limit cut the answer.
+- Claude and Gemini: a short answer comes back up to about 25 seconds sooner. Yoetz looks at the page again after 2 seconds, not 30, when the first look finds no answer.
+
 
 ## [0.5.128] - 2026-12-23
 ### Fixed

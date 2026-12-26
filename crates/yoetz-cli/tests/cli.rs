@@ -1,7 +1,7 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -1287,6 +1287,28 @@ fn models_sync_keeps_cached_rows_of_a_failed_source() {
 }
 
 #[test]
+fn models_sync_fails_when_every_configured_source_failed() {
+    let down = || (503, serde_json::json!({"error": "down"}));
+    let fixture = catalog_fixture(
+        vec![cached_row("acme/router-model", "openrouter")],
+        down(),
+        down(),
+    );
+
+    let output = yoetz_with_frontier_fixture(&fixture)
+        .env("OPENROUTER_API_KEY", "test")
+        .args(["models", "sync"])
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "a sync that read no source must exit non-zero"
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Saved"));
+}
+
+#[test]
 fn auto_sync_accepts_a_catalog_shorter_than_the_cache() {
     let cached = (0..1000)
         .map(|n| cached_row(&format!("acme/old-{n}"), "openrouter"))
@@ -1643,4 +1665,112 @@ fn yz_7xv_selector_error_discriminates_not_installed() {
         .stderr(predicate::str::contains(
             "which is not installed; run `yoetz browser extension setup --chatgpt`",
         ));
+}
+
+/// A live-attach daemon whose ChatGPT recipe has already finished.
+fn finished_recipe_daemon(dir: &TempDir) -> PathBuf {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let metadata_path = dir.path().join("daemon.json");
+    let metadata = serde_json::json!({
+        "pid": std::process::id(),
+        "addr": listener.local_addr().unwrap().to_string(),
+        "token": "token",
+        "started_at_unix_ms": 1,
+    });
+    fs::write(&metadata_path, metadata.to_string()).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            BufReader::new(&stream).read_line(&mut request).unwrap();
+            let response = if request.contains(r#""type":"ping""#) {
+                serde_json::json!({"type": "pong"})
+            } else {
+                serde_json::json!({"type": "recipe", "result": {
+                    "response": "finished answer",
+                    "model_used": "Latest Pro",
+                    "model_selection_status": "selected",
+                    "final_model_selection": null,
+                }})
+            };
+            writeln!(stream, "{response}").unwrap();
+        }
+    });
+    metadata_path
+}
+
+#[test]
+fn finished_cdp_answer_is_printed_and_not_sent_again_when_output_final_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = finished_recipe_daemon(&dir);
+    let (_bin_dir, failing_bin) = fake_agent_browser_failure_bin("must not run");
+    let bundle = dir.path().join("request.md");
+    fs::write(&bundle, "review this").unwrap();
+
+    yoetz()
+        .args(["browser", "recipe", "--no-notify", "--recipe"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../recipes/chatgpt.yaml"
+        ))
+        .arg("--bundle")
+        .arg(&bundle)
+        .arg("--output-final")
+        .arg(bundle.join("below-a-file.json"))
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .env("YOETZ_LIVE_ATTACH_DAEMON_PATH", &daemon)
+        .env("YOETZ_BROWSER_CDP", "ws://127.0.0.1:1/devtools/browser/x")
+        .env("YOETZ_DEV_BROWSER_BIN", &failing_bin)
+        .env("YOETZ_AGENT_BROWSER_BIN", &failing_bin)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("attempting dev-browser transport").not())
+        .stderr(predicate::str::contains("do not rerun"))
+        .stdout(predicate::str::contains("finished answer"));
+}
+
+#[test]
+fn native_only_recipe_does_not_ask_the_cdp_daemon_or_name_its_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let daemon = dir.path().join("daemon.json");
+    let metadata = serde_json::json!({
+        "pid": std::process::id(),
+        "addr": listener.local_addr().unwrap().to_string(),
+        "token": "token",
+        "started_at_unix_ms": 1,
+    });
+    fs::write(&daemon, metadata.to_string()).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    yoetz()
+        .args(["browser", "recipe", "--no-notify", "--recipe"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../recipes/chatgpt.yaml"
+        ))
+        .args(["--transport", "chrome-extension-native"])
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("YOETZ_DIR", dir.path().join("state"))
+        .env("YOETZ_LIVE_ATTACH_DAEMON_PATH", &daemon)
+        .env(
+            "YOETZ_CHROME_NATIVE_MESSAGING_DIR",
+            dir.path().join("native-hosts"),
+        )
+        .env(
+            "YOETZ_CHROME_EXTENSION_NATIVE_SOCKET",
+            dir.path().join("absent.sock"),
+        )
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "attempting chrome-extension-native transport",
+        ))
+        .stderr(predicate::str::contains("auto-connect path").not());
+    assert!(
+        listener.accept().is_err(),
+        "the native-only route asked the live-attach daemon"
+    );
 }

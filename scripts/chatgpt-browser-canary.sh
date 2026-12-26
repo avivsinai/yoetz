@@ -46,7 +46,6 @@ result="$("${yoetz_bin}" browser recipe \
   --bundle "${bundle_path}" \
   ${cdp_args[@]+"${cdp_args[@]}"} \
   ${profile_args[@]+"${profile_args[@]}"} \
-  --var model=pro \
   --var wait_timeout_ms="${YOETZ_CHATGPT_WAIT_TIMEOUT_MS:-2400000}" \
   --format json)"
 

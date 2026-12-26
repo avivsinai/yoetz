@@ -14,7 +14,7 @@
 //   node scripts/picker-reader-fake-parity.mjs
 
 import { execSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,6 +36,10 @@ const oldReader = execSync("git show main:extensions/chatgpt-native/src/chatgpt-
   cwd: ROOT, encoding: "utf8", maxBuffer: 50 * 1024 * 1024
 });
 writeFileSync(join(TMP_DIR, "chatgpt-picker-reader.js"), oldReader, "utf8");
+// chatgpt-dom.js imports them; the picker logic is not in them.
+for (const name of ["answer-markdown.js", "site-shared.js"]) {
+  copyFileSync(join(EXT, "src", name), join(TMP_DIR, name));
+}
 
 const oldDom = execSync("git show main:extensions/chatgpt-native/src/chatgpt-dom.js", {
   cwd: ROOT, encoding: "utf8", maxBuffer: 50 * 1024 * 1024

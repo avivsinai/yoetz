@@ -4,8 +4,10 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
+use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tempfile::NamedTempFile;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
@@ -18,6 +20,9 @@ use yoetz_core::registry::{ModelCapability, ModelEntry, ModelKind, ModelPricing,
 pub struct RegistryFetchResult {
     pub registry: ModelRegistry,
     pub warnings: Vec<String>,
+    /// A configured source failed and no other was read. A source that is not
+    /// configured does not count.
+    pub all_failed: bool,
 }
 
 struct OpenRouterCatalog {
@@ -77,6 +82,10 @@ fn is_cache_stale(path: &Path, config: &Config) -> bool {
     age.as_secs() >= interval
 }
 
+/// The auto-sync runs in front of another command, so its catalogs get less
+/// time than a model call.
+const AUTO_SYNC_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Load registry, auto-syncing if stale or corrupt.
 pub async fn load_registry_with_auto_sync(
     client: &Client,
@@ -88,7 +97,7 @@ pub async fn load_registry_with_auto_sync(
 
     let needs_sync = cache_corrupt || is_registry_stale(config);
     if needs_sync {
-        match fetch_registry(client, config, cached.as_ref()).await {
+        match fetch_registry(client, config, cached.as_ref(), Some(AUTO_SYNC_TIMEOUT)).await {
             Ok(fetch) => {
                 for w in &fetch.warnings {
                     eprintln!("auto-sync: {w}");
@@ -134,15 +143,19 @@ pub fn save_registry_cache(registry: &ModelRegistry) -> Result<PathBuf> {
 }
 
 /// Build the registry from every source. A source that cannot be read keeps its
-/// rows from `cached`, and `warnings` says so.
+/// rows from `cached`, and `warnings` says so. The catalogs are read side by
+/// side, each within `limit`.
 pub async fn fetch_registry(
     client: &Client,
     config: &Config,
     cached: Option<&ModelRegistry>,
+    limit: Option<Duration>,
 ) -> Result<RegistryFetchResult> {
     let mut registry = ModelRegistry::default();
     let mut warnings = Vec::new();
     let mut openrouter_live_ids: Option<HashSet<String>> = None;
+    let mut any_read = false;
+    let mut any_failed = false;
 
     // Embedded Gemini registry merged first as a low-priority fallback.
     // Dynamic sources (OpenRouter, LiteLLM) merged after and override these entries.
@@ -156,19 +169,27 @@ pub async fn fetch_registry(
             let content = fs::read_to_string(org_path)?;
             let org_registry: ModelRegistry = serde_json::from_str(&content)?;
             registry.merge(org_registry);
+            any_read = true;
         } else {
             let kept = keep_cached_rows(&mut registry, cached, |provider| {
                 !matches!(provider, Some("openrouter" | "litellm"))
             });
             warnings.push(format!("org registry not found: {org_path}{kept}"));
+            any_failed = true;
         }
     }
 
-    match fetch_openrouter(client, config).await {
+    let (openrouter, litellm) = tokio::join!(
+        within(limit, fetch_openrouter(client, config)),
+        within(limit, fetch_litellm(client, config)),
+    );
+    match openrouter {
         Ok(Some(openrouter)) if !openrouter.live_ids.is_empty() => {
             openrouter_live_ids = merge_openrouter_catalog(&mut registry, openrouter);
+            any_read = true;
         }
         not_read => {
+            any_failed |= !matches!(not_read, Ok(None));
             let reason = match not_read {
                 Ok(Some(_)) => "openrouter returned an empty catalog".to_string(),
                 Ok(None) => "openrouter skipped: missing API key".to_string(),
@@ -179,9 +200,13 @@ pub async fn fetch_registry(
         }
     }
 
-    match fetch_litellm(client, config).await {
-        Ok(Some(litellm)) if !litellm.models.is_empty() => registry.merge(litellm),
+    match litellm {
+        Ok(Some(litellm)) if !litellm.models.is_empty() => {
+            registry.merge(litellm);
+            any_read = true;
+        }
         not_read => {
+            any_failed |= !matches!(not_read, Ok(None));
             let reason = match not_read {
                 Ok(Some(_)) => "litellm returned an empty catalog".to_string(),
                 Ok(None) => "litellm skipped: not configured".to_string(),
@@ -204,7 +229,25 @@ pub async fn fetch_registry(
     }
     registry.rebuild_index();
 
-    Ok(RegistryFetchResult { registry, warnings })
+    Ok(RegistryFetchResult {
+        registry,
+        warnings,
+        all_failed: any_failed && !any_read,
+    })
+}
+
+async fn within<T>(limit: Option<Duration>, fetch: impl Future<Output = Result<T>>) -> Result<T> {
+    let Some(limit) = limit else {
+        return fetch.await;
+    };
+    tokio::time::timeout(limit, fetch)
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow!(
+                "no complete answer within {}s; `yoetz models sync` waits longer",
+                limit.as_secs()
+            ))
+        })
 }
 
 /// Merge the cached rows of a source that could not be read, and return the
@@ -876,7 +919,9 @@ mod tests {
             },
         );
 
-        let fetch = fetch_registry(&Client::new(), &config, None).await.unwrap();
+        let fetch = fetch_registry(&Client::new(), &config, None, None)
+            .await
+            .unwrap();
 
         assert!(fetch
             .registry
@@ -887,5 +932,46 @@ mod tests {
             .find("openrouter/google/gemini-3.1-pro-preview")
             .is_none());
         assert!(fetch.registry.find("google/gemini-3-pro-preview").is_none());
+    }
+
+    /// The clock is paused: it jumps to the next timer while the test waits for
+    /// the catalogs that never answer.
+    #[tokio::test(start_paused = true)]
+    #[serial]
+    async fn silent_catalogs_hold_up_auto_sync_for_seconds_once_per_period() {
+        let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/models", silent.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("registry.json");
+        let _cache = EnvGuard::set("YOETZ_REGISTRY_PATH", cache.to_str().unwrap());
+        let _key = EnvGuard::set("OPENROUTER_API_KEY", "test-key");
+        let config = Config {
+            registry: RegistryConfig {
+                openrouter_models_url: Some(url.clone()),
+                litellm_models_url: Some(url),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(180))
+            .build()
+            .unwrap();
+
+        let start = tokio::time::Instant::now();
+        load_registry_with_auto_sync(&client, &config)
+            .await
+            .unwrap();
+        let first = start.elapsed();
+        load_registry_with_auto_sync(&client, &config)
+            .await
+            .unwrap();
+
+        assert!(
+            first.as_secs() <= 10,
+            "auto-sync held up the command for {first:?}"
+        );
+        assert_eq!(start.elapsed(), first, "auto-sync tried again too early");
     }
 }

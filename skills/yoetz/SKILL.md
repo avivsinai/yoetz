@@ -1,6 +1,6 @@
 ---
 name: yoetz
-version: 0.5.128
+version: 0.5.129
 description: >
   Fast CLI-first LLM council, bundler, and multimodal gateway. Use ONLY when user
   explicitly mentions "yoetz", "yoetz ask", "yoetz council", "yoetz review",
@@ -34,6 +34,14 @@ defaults and the rules that `--help` does not state.
 - `--response-schema <path>` asks the provider for structured model output
   (`ask`, `council`, `review`). `--output-schema <path>` validates Yoetz's own
   result envelope before `--output-final <path>` is written. Do not mix them up.
+  On an envelope mismatch the result is still on stdout, `--output-final` is not
+  written, and the exit code is non-zero: read stdout, do not pay again.
+- `incomplete: "truncated"` or `"refused"` in an `ask` or `review` result, with a
+  non-zero exit, means an API provider cut the answer off or refused it. Stdout
+  holds the text that arrived: never present it as the whole answer. For
+  `truncated`, raise `--max-output-tokens` or ask for less. `council` lists such
+  a model under `errors`, with its text; when every model ends that way, stdout
+  is empty and the text is on stderr and in the session's `models/*.json`.
 - Global `--timeout-secs` (default 180) bounds provider HTTP calls and local
   CLI calls (Cursor, Antigravity, Codex, Claude Code).
 - Sessions live in `~/.yoetz/sessions/<id>/`. `ask --no-session` (or trusted
@@ -104,7 +112,8 @@ yoetz review file --path src/main.rs --format json
 # bundle: package text files for a browser recipe or manual paste. Binary files
 # are left out (listed in .omitted_binary); send screenshots as a ZIP --bundle.
 # Markdown has a file manifest and language names on known code fences.
-# Existing -f paths are literal; unmatched globs warn and appear in
+# Existing -f paths are literal; globs leave out gitignored files (name such a
+# file or its folder to send it); unmatched globs warn and appear in
 # .bundle.unmatched_patterns. Limit omissions appear in .omitted_by_limit;
 # omission and --max-file-bytes truncation warnings name files on stderr.
 # Truncation keeps head and tail lines with an omission count between fences.
@@ -121,8 +130,9 @@ yoetz ask -p "Review" -f src/lib.rs --max-cost-usd 1.00 --daily-budget-usd 5.00 
 
 **Council results.** Successful `results` come before `errors`; `summary` has
 counts, cost, and elapsed time; each model's full result or error is in
-`<session_dir>/models/`. Partial success exits 0; add `--partial fail` to exit
-non-zero when any model fails.
+`<session_dir>/models/`, written when that model ends, so finished answers
+survive an interrupted run. Partial success exits 0; add `--partial fail` to
+exit non-zero when any model fails.
 
 **Review to patch.** Without a schema, `content` is free text. To get a patch,
 ask for one with a schema, check it, read it, then apply:
@@ -276,7 +286,8 @@ For web-only models, `yoetz browser recipe --recipe chatgpt|claude|gemini
 - **Keep waiting.** ChatGPT Pro runs of 15-20 minutes are normal; the default wait
   limit is 90 minutes. Stay on the original process, write the result with
   `--output-final`, and send stderr to a file.
-- **`rate_limited` is a hard stop.** Do not retry or probe; ask a human.
+- **`rate_limited` is a hard stop**, also as `manual_handoff` with
+  `state: rate_limited`. Do not retry or probe; ask a human.
 - The recipes pin their own model (ChatGPT GPT-6 at `Pro`, reported as
   `Latest Pro`; Claude Fable 5 at Max; Gemini "Deeper analysis" 4 Neon at High
   thinking). Do not pass model overrides.

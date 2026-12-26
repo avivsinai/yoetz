@@ -1,3 +1,18 @@
+import { nodesToMarkdown } from "./answer-markdown.js";
+import {
+  commandError,
+  generationStopper,
+  getPageText,
+  normalizeText,
+  ownedPageMarker,
+  ownedWindowNames,
+  sleep,
+  textStartsWith,
+  waiter
+} from "./site-shared.js";
+
+export { getPageText, normalizeText };
+
 export const YOETZ_WINDOW_PREFIX = "yoetz-claude-native:";
 export const OWNERSHIP_ATTR = "data-yoetz-claude-native-job";
 
@@ -47,46 +62,8 @@ const USAGE_CREDITS_PROVIDER_MESSAGE = "Your org is out of usage credits for the
 const USAGE_CREDITS_TEXT_PATTERN = /\bout of usage credits\b/i;
 const blockingStateScanCache = new WeakMap();
 
-export function ownedWindowName(job) {
-  const base = `${YOETZ_WINDOW_PREFIX}${job.run_id}:${job.job_id}`;
-  const workspaceId = String(job?.workspace_id ?? "");
-  const ownershipNonce = String(job?.ownership_nonce ?? "");
-  return workspaceId || ownershipNonce
-    ? `${base}|${encodeURIComponent(workspaceId)}|${encodeURIComponent(ownershipNonce)}`
-    : base;
-}
-
-export function parseOwnedWindowName(value) {
-  if (typeof value !== "string" || !value.startsWith(YOETZ_WINDOW_PREFIX)) {
-    return null;
-  }
-  const [identity, workspaceId, ownershipNonce] = value
-    .slice(YOETZ_WINDOW_PREFIX.length)
-    .split("|");
-  const separator = identity.lastIndexOf(":");
-  if (separator <= 0 || separator === identity.length - 1) {
-    return null;
-  }
-  const parsed = {
-    run_id: identity.slice(0, separator),
-    job_id: identity.slice(separator + 1)
-  };
-  if (workspaceId) {
-    parsed.workspace_id = decodeMarkerField(workspaceId);
-  }
-  if (ownershipNonce) {
-    parsed.ownership_nonce = decodeMarkerField(ownershipNonce);
-  }
-  return parsed.workspace_id === null || parsed.ownership_nonce === null ? null : parsed;
-}
-
-function decodeMarkerField(value) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return null;
-  }
-}
+export const { ownedWindowName, parseOwnedWindowName } = ownedWindowNames(YOETZ_WINDOW_PREFIX);
+export const { markOwnership, assertOwnedPage } = ownedPageMarker(OWNERSHIP_ATTR, parseOwnedWindowName);
 
 export function claudeJobUrl(runId) {
   const url = new URL("/new", CLAUDE_ORIGIN);
@@ -206,31 +183,6 @@ export function findSendButton(root = document) {
   return root.querySelector("button[aria-label='Send message']");
 }
 
-export function getPageText(root = document) {
-  return normalizeText(root.body?.innerText ?? root.body?.textContent ?? "");
-}
-
-export function markOwnership(root, job) {
-  const target = root.documentElement;
-  target?.setAttribute(OWNERSHIP_ATTR, `${job.run_id}:${job.job_id}`);
-  if (job.workspace_id) {
-    target?.setAttribute("data-yoetz-workspace-id", job.workspace_id);
-  }
-  if (job.ownership_nonce) {
-    target?.setAttribute("data-yoetz-ownership-nonce", job.ownership_nonce);
-  }
-}
-
-export function assertOwnedPage(win, job) {
-  const parsed = parseOwnedWindowName(win.name);
-  if (parsed?.run_id !== job.run_id
-      || parsed?.job_id !== job.job_id
-      || (job.workspace_id != null && parsed?.workspace_id !== job.workspace_id)
-      || (job.ownership_nonce != null && parsed?.ownership_nonce !== job.ownership_nonce)) {
-    throw new Error(`tab ownership marker mismatch for job ${job.job_id}`);
-  }
-}
-
 export async function insertPrompt(root, prompt, options = {}) {
   const composer = await waitForClaudeState(
     root,
@@ -283,7 +235,7 @@ export async function uploadFile(root, file, options = {}) {
     await waitForAttachmentReadiness(root, file.name, attachmentTrace, timeoutMs, stallTimeoutMs);
     return true;
   } catch (error) {
-    if (error?.isClaudeWaitTimeout) {
+    if (error?.isWaitTimeout) {
       error.message = `${error.message}; upload diagnostics: ${claudeUploadDiagnosticSummary(root, file.name, timeoutStage)}`;
     }
     throw error;
@@ -374,7 +326,7 @@ async function waitForAttachmentReadiness(root, filename, trace, softTimeoutMs, 
     if (now >= hardDeadline) {
       if (hardDeadline === softDeadline) {
         const error = new Error(`Claude page did not reach the requested state within ${softTimeoutMs}ms`);
-        error.isClaudeWaitTimeout = true;
+        error.isWaitTimeout = true;
         throw error;
       }
       trace.hard_timeout_at_ms = now;
@@ -700,35 +652,10 @@ function findStopGenerating(root = document) {
   return root.querySelector("button[aria-label='Stop response']");
 }
 
-export function clickStopGenerating(root = document) {
-  const stop = findStopGenerating(root);
-  if (!stop) return false;
-  stop.click();
-  return true;
-}
-
-async function clickStopGeneratingAuthorized(root, beforeStopClick) {
-  const stop = findStopGenerating(root);
-  if (!stop) return false;
-  await beforeStopClick();
-  stop.click();
-  return true;
-}
-
-export async function confirmGenerationStopped(root = document, options = {}) {
-  const startedAt = Date.now();
-  const stopped = typeof options.beforeStopClick === "function"
-    ? await clickStopGeneratingAuthorized(root, options.beforeStopClick)
-    : clickStopGenerating(root);
-  const timeoutMs = options.timeoutMs ?? 5000;
-  while (Date.now() - startedAt <= timeoutMs) {
-    if (!isResponseGenerating(root)) {
-      return { stopped, confirmed_idle: true, waited_ms: Date.now() - startedAt };
-    }
-    await sleep(100);
-  }
-  return { stopped, confirmed_idle: false, waited_ms: Date.now() - startedAt };
-}
+export const { clickStopGenerating, confirmGenerationStopped } = generationStopper({
+  findStopGenerating,
+  isResponseGenerating
+});
 
 export function modelSelectionDiagnostics(root = document) {
   const modelButton = root.querySelector(MODEL_SELECTOR);
@@ -759,10 +686,6 @@ export function modelSelectionDiagnostics(root = document) {
   };
 }
 
-export function normalizeText(value) {
-  return String(value ?? "").replace(/\s+/g, " ").trim();
-}
-
 function normalizeResponseText(value) {
   return String(value ?? "")
     .replace(/\r\n/g, "\n")
@@ -789,11 +712,8 @@ function inThinkingStatusRow(block, last) {
 
 function responseBodyText(body) {
   if (!body) return "";
-  const sanitized = body.cloneNode?.(true);
-  if (!sanitized) {
-    return normalizeResponseText(body.innerText || body.textContent || "");
-  }
-  for (const statusRow of sanitized.querySelectorAll?.("button[class*='group/status']") ?? []) {
+  const sanitized = body.cloneNode(true);
+  for (const statusRow of sanitized.querySelectorAll("button[class*='group/status']")) {
     // Claude renders the visible status button and its hidden thinking caption as
     // siblings in the first row of a two-row status/answer grid. Remove that
     // structural row instead of trying to match its flattened text, which drifts
@@ -805,7 +725,8 @@ function responseBodyText(body) {
       statusRow.remove();
     }
   }
-  return normalizeResponseText(sanitized.innerText || sanitized.textContent || "");
+  for (const button of sanitized.querySelectorAll("button")) button.remove();
+  return nodesToMarkdown(sanitized);
 }
 
 function thinkingStatusSubtree(statusRow, body) {
@@ -1030,10 +951,6 @@ function isMaxEffortOption(element) {
     && textStartsWith(element, "max")
     && element.getAttribute("aria-disabled") !== "true"
     && element.getAttribute("data-disabled") === null;
-}
-
-function textStartsWith(element, prefix) {
-  return normalizeText(element.innerText || element.textContent).toLowerCase().startsWith(prefix);
 }
 
 function dispatchHover(element) {
@@ -1371,20 +1288,7 @@ async function waitForReadyComposer(root, timeoutMs) {
   }
 }
 
-async function waitFor(read, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  let value = read();
-  while (!value && Date.now() <= deadline) {
-    await sleep(100);
-    value = read();
-  }
-  if (!value) {
-    const error = new Error(`Claude page did not reach the requested state within ${timeoutMs}ms`);
-    error.isClaudeWaitTimeout = true;
-    throw error;
-  }
-  return value;
-}
+const waitFor = waiter("Claude");
 
 async function waitForClaudeState(root, read, timeoutMs, detail) {
   return waitFor(() => {
@@ -1401,7 +1305,7 @@ async function waitForModelState(root, read, timeoutMs, target) {
       send_committed: false
     });
   } catch (error) {
-    if (error?.isClaudeWaitTimeout && target) {
+    if (error?.isWaitTimeout && target) {
       error.message = `${error.message} (waiting for ${target}); model diagnostics: ${JSON.stringify(modelSelectionDiagnostics(root))}`;
     }
     throw error;
@@ -1427,13 +1331,6 @@ async function waitForModelOptional(root, read, timeoutMs) {
   }
 }
 
-function commandError(code, message, detail = {}) {
-  const error = new Error(message);
-  error.code = code;
-  Object.assign(error, detail);
-  return error;
-}
-
 function blockingStateError(blockingState, detail = {}) {
   return commandError(blockingState.code, blockingState.message, {
     ...blockingState,
@@ -1446,8 +1343,4 @@ function throwIfBlockingState(root, detail, options) {
   if (blockingState) {
     throw blockingStateError(blockingState, detail);
   }
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

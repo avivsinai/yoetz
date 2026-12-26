@@ -4,9 +4,10 @@ use crate::ReviewResult;
 use crate::{budget, registry};
 use crate::{
     build_review_diff_prompt, build_review_file_prompt, call_model, git_diff, maybe_write_output,
-    normalize_model_name_with_aliases, read_text_file, resolve_max_output_tokens_for_provider,
-    resolve_registry_model_id, resolve_response_format, select_provider, validate_cursor_options,
-    AppContext, ReviewArgs, ReviewCommand, ReviewDiffArgs, ReviewFileArgs,
+    normalize_model_name_with_aliases, printed_result, read_text_file,
+    resolve_max_output_tokens_for_provider, resolve_registry_model_id, resolve_response_format,
+    select_provider, validate_cursor_options, AppContext, ReviewArgs, ReviewCommand,
+    ReviewDiffArgs, ReviewFileArgs,
 };
 use std::path::PathBuf;
 use yoetz_core::bundle::estimate_tokens;
@@ -130,10 +131,11 @@ async fn handle_review_diff(
     let review_input_path = session.path.join("review_input.txt");
     write_text(&review_input_path, &review_prompt)?;
 
-    let (content, mut usage, response_id, header_cost) = if args.dry_run {
+    let (content, mut usage, response_id, header_cost, incomplete) = if args.dry_run {
         (
             "(dry-run) no provider call executed".to_string(),
             Usage::default(),
+            None,
             None,
             None,
         )
@@ -160,6 +162,7 @@ async fn handle_review_diff(
             result.usage,
             result.response_id,
             result.header_cost,
+            result.incomplete,
         )
     };
 
@@ -193,14 +196,14 @@ async fn handle_review_diff(
         pricing,
         usage,
         content,
+        incomplete,
         artifacts,
     };
 
     let response_json = PathBuf::from(&result.artifacts.session_dir).join("review.json");
     result.artifacts.response_json = Some(response_json.to_string_lossy().to_string());
-    write_json_file(&response_json, &result)?;
-
-    maybe_write_output(ctx, &result)?;
+    // A failed save or schema check must not hide the paid answer: report it last.
+    let saved = write_json_file(&response_json, &result).and(maybe_write_output(ctx, &result));
 
     match format {
         OutputFormat::Json => write_json(&result),
@@ -213,7 +216,8 @@ async fn handle_review_diff(
             println!("{}", result.content);
             Ok(())
         }
-    }
+    }?;
+    printed_result(saved, result.incomplete)
 }
 
 fn ensure_review_diff_size(input_tokens: usize) -> Result<()> {
@@ -332,10 +336,11 @@ async fn handle_review_file(
     let review_input_path = session.path.join("review_input.txt");
     write_text(&review_input_path, &review_prompt)?;
 
-    let (output, mut usage, response_id, header_cost) = if args.dry_run {
+    let (output, mut usage, response_id, header_cost, incomplete) = if args.dry_run {
         (
             "(dry-run) no provider call executed".to_string(),
             Usage::default(),
+            None,
             None,
             None,
         )
@@ -362,6 +367,7 @@ async fn handle_review_file(
             result.usage,
             result.response_id,
             result.header_cost,
+            result.incomplete,
         )
     };
 
@@ -395,14 +401,14 @@ async fn handle_review_file(
         pricing,
         usage,
         content: output,
+        incomplete,
         artifacts,
     };
 
     let response_json = PathBuf::from(&result.artifacts.session_dir).join("review.json");
     result.artifacts.response_json = Some(response_json.to_string_lossy().to_string());
-    write_json_file(&response_json, &result)?;
-
-    maybe_write_output(ctx, &result)?;
+    // A failed save or schema check must not hide the paid answer: report it last.
+    let saved = write_json_file(&response_json, &result).and(maybe_write_output(ctx, &result));
 
     match format {
         OutputFormat::Json => write_json(&result),
@@ -415,5 +421,6 @@ async fn handle_review_file(
             println!("{}", result.content);
             Ok(())
         }
-    }
+    }?;
+    printed_result(saved, result.incomplete)
 }

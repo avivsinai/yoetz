@@ -1372,7 +1372,29 @@ fn managed_extension_identity_message(
     ))
 }
 
+/// The connection status plus what only the service worker knows: its jobs and
+/// its telemetry. Each of the two waits up to `CONTROL_READ_TIMEOUT`.
 pub fn status() -> Result<ExtensionStatus> {
+    let mut status = connection_status()?;
+    if let Some(instance) = latest_instance_with_hello(&status.connected_instances).cloned() {
+        status.active_jobs = fetch_active_jobs_for_instance(&instance, None);
+        status.sw_telemetry = fetch_sw_telemetry_for_instance(&instance);
+    }
+    Ok(status)
+}
+
+fn latest_instance_with_hello(
+    instances: &[ExtensionInstanceStatus],
+) -> Option<&ExtensionInstanceStatus> {
+    instances
+        .iter()
+        .filter(|instance| instance_has_extension_hello(instance))
+        .max_by_key(|instance| instance.last_seen_ms)
+}
+
+/// `status()` from the local records and sockets alone, without a message to
+/// the service worker. `active_jobs` and `sw_telemetry` stay empty.
+pub fn connection_status() -> Result<ExtensionStatus> {
     let paths = extension_paths()?;
     let token_present = paths.token_path.exists();
     let manifest_installed = paths.manifest_path.exists();
@@ -1381,10 +1403,7 @@ pub fn status() -> Result<ExtensionStatus> {
     let connected_instances = connected_extension_instances(&paths).instances;
     let socket_reachable = socket_reachable(&paths.socket_path) || !connected_instances.is_empty();
     let status_value = read_status_file(&paths.status_path);
-    let latest_instance_with_hello = connected_instances
-        .iter()
-        .filter(|instance| instance_has_extension_hello(instance))
-        .max_by_key(|instance| instance.last_seen_ms);
+    let latest_instance_with_hello = latest_instance_with_hello(&connected_instances);
     let extension_value = status_value
         .as_ref()
         .and_then(|value| value.get("extension"))
@@ -1518,11 +1537,9 @@ pub fn status() -> Result<ExtensionStatus> {
         token_present,
         status_path: paths.status_path,
         status_file_present,
-        active_jobs: latest_instance_with_hello
-            .map(|instance| fetch_active_jobs_for_instance(instance, None))
-            .unwrap_or_default(),
-        sw_telemetry: latest_instance_with_hello.and_then(fetch_sw_telemetry_for_instance),
-        connected_instances: connected_instances.clone(),
+        active_jobs: Vec::new(),
+        sw_telemetry: None,
+        connected_instances,
         recipes,
         claude_ready,
         gemini_ready,
@@ -1678,10 +1695,7 @@ pub fn doctor() -> Result<DoctorReport> {
     let paths = extension_paths()?;
     let status_value = read_status_file(&paths.status_path);
     let connected_instances = connected_extension_instances(&paths).instances;
-    let latest_instance_with_hello = connected_instances
-        .iter()
-        .filter(|instance| instance_has_extension_hello(instance))
-        .max_by_key(|instance| instance.last_seen_ms);
+    let latest_instance_with_hello = latest_instance_with_hello(&connected_instances);
     let extension_value = status_value
         .as_ref()
         .and_then(|value| value.get("extension"))
@@ -4776,37 +4790,6 @@ fn send_control_job_with_recipe(
     }
 }
 
-/// One chunk stream per job: every file concatenated in manifest order. The
-/// chunk filename and mime are the first file's, which is all a service worker
-/// without a manifest (one file) needs.
-fn chunk_payloads_for_files(files: &[BundleInfo]) -> Result<Vec<Value>> {
-    let first = files.first().context("no upload file to stream")?;
-    let (file_name, mime_type) = (first.file_name.as_str(), first.mime.as_str());
-    let mut bytes = Vec::new();
-    for file in files {
-        bytes.extend(
-            fs::read(&file.path).with_context(|| format!("read bundle {}", file.path.display()))?,
-        );
-    }
-    let total_bytes = bytes.len();
-    let total_chunks = total_bytes.div_ceil(CHUNK_BYTES).max(1);
-    let mut chunks = Vec::with_capacity(total_chunks);
-    for sequence in 0..total_chunks {
-        let start = sequence * CHUNK_BYTES;
-        let end = (start + CHUNK_BYTES).min(total_bytes);
-        let chunk = &bytes[start..end];
-        chunks.push(json!({
-            "sequence": sequence,
-            "total_chunks": total_chunks,
-            "total_bytes": total_bytes,
-            "filename": file_name,
-            "mime_type": mime_type,
-            "bytes_base64": base64::engine::general_purpose::STANDARD.encode(chunk),
-        }));
-    }
-    Ok(chunks)
-}
-
 fn validate_inbound_envelope(envelope: &ProtocolEnvelope) -> Result<()> {
     if envelope.protocol_version != PROTOCOL_VERSION {
         bail!(
@@ -5273,6 +5256,7 @@ fn unsupported_socket_error() -> io::Error {
 mod native_host_unix {
     use super::*;
     use std::collections::{HashMap, HashSet};
+    use std::io::{Seek, SeekFrom};
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::thread;
@@ -5307,7 +5291,7 @@ mod native_host_unix {
             job_id: job_id.to_string(),
             run_id: Some(format!("run_{job_id}")),
             workspace_id: None,
-            chunks: Vec::new(),
+            upload: JobUpload::None,
             next_chunk,
             upload_generation: 0,
             side_effect_started: false,
@@ -5316,13 +5300,100 @@ mod native_host_unix {
         }
     }
 
+    /// The checked files of one job. They are streamed as one byte sequence in
+    /// manifest order. A chunk is read when it is sent, so its digest from the
+    /// check is what keeps a later edit out of the upload.
+    pub(super) struct CheckedUpload {
+        files: Vec<BundleInfo>,
+        chunk_digests: Vec<[u8; 32]>,
+    }
+
+    impl CheckedUpload {
+        pub(super) fn new(files: Vec<BundleInfo>) -> Result<Self> {
+            let mut upload = Self {
+                files,
+                chunk_digests: Vec::new(),
+            };
+            let total_chunks = upload.total_bytes().div_ceil(CHUNK_BYTES as u64).max(1);
+            for sequence in 0..total_chunks {
+                let digest = Sha256::digest(upload.read_chunk(sequence)?);
+                upload.chunk_digests.push(digest.into());
+            }
+            Ok(upload)
+        }
+
+        fn total_bytes(&self) -> u64 {
+            self.files.iter().map(|file| file.size).sum()
+        }
+
+        fn read_chunk(&self, sequence: u64) -> Result<Vec<u8>> {
+            let mut skip = sequence * CHUNK_BYTES as u64;
+            let mut bytes = Vec::with_capacity(CHUNK_BYTES);
+            for file in &self.files {
+                if skip >= file.size {
+                    skip -= file.size;
+                    continue;
+                }
+                let wanted = (file.size - skip).min((CHUNK_BYTES - bytes.len()) as u64);
+                let read = File::open(&file.path)
+                    .and_then(|mut source| {
+                        source.seek(SeekFrom::Start(skip))?;
+                        source.take(wanted).read_to_end(&mut bytes)
+                    })
+                    .with_context(|| format!("read bundle {}", file.path.display()))?;
+                if read as u64 != wanted {
+                    bail!(
+                        "{} changed since the run started: it is now smaller than {} bytes",
+                        file.path.display(),
+                        file.size
+                    );
+                }
+                skip = 0;
+                if bytes.len() == CHUNK_BYTES {
+                    break;
+                }
+            }
+            Ok(bytes)
+        }
+
+        /// `None` after the last chunk. The chunk filename and mime are the first
+        /// file's, which is all a service worker without a manifest (one file)
+        /// needs.
+        fn chunk_payload(&self, sequence: usize, generation: u64) -> Result<Option<Value>> {
+            let Some(digest) = self.chunk_digests.get(sequence) else {
+                return Ok(None);
+            };
+            let bytes = self.read_chunk(sequence as u64)?;
+            if Sha256::digest(&bytes)[..] != digest[..] {
+                bail!("the content of an upload file changed since the run started");
+            }
+            Ok(Some(json!({
+                "sequence": sequence,
+                "total_chunks": self.chunk_digests.len(),
+                "total_bytes": self.total_bytes(),
+                "filename": self.files[0].file_name,
+                "mime_type": self.files[0].mime,
+                "bytes_base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                "upload_generation": generation,
+            })))
+        }
+    }
+
+    pub(super) enum JobUpload {
+        None,
+        /// The payload of a reconnect. Its files are checked only if the
+        /// worker asks for them again.
+        Unchecked(Value),
+        Checked(CheckedUpload),
+    }
+
     pub(super) struct ClientJob {
         stream: UnixStream,
         owner_id: String,
         job_id: String,
         pub(super) run_id: Option<String>,
         workspace_id: Option<String>,
-        pub(super) chunks: Vec<Value>,
+        pub(super) upload: JobUpload,
         pub(super) next_chunk: usize,
         /// yz-y5p: upload generation echoed on every chunk. The worker bumps it
         /// when it restarts an interrupted upload, so a chunk from the abandoned
@@ -5359,6 +5430,40 @@ mod native_host_unix {
         socket_path: PathBuf,
         socket_base_path: PathBuf,
         instance_path: PathBuf,
+        /// What the instance file holds. The host is its only writer, so it
+        /// never reads the file back, and the next write repairs a damaged one.
+        instance_record: Value,
+    }
+
+    impl NativeHostRuntime {
+        fn new(
+            native_instance_id: String,
+            socket_path: PathBuf,
+            socket_base_path: PathBuf,
+            instance_path: PathBuf,
+        ) -> Self {
+            let instance_record = json!({
+                "native_instance_id": native_instance_id,
+                "socket_path": socket_path,
+                "socket_binding_version": INSTANCE_SOCKET_BINDING_VERSION,
+                "socket_base_path": socket_base_path,
+                "pid": process::id(),
+                "extension_instance_id": Value::Null,
+                "extension_version": Value::Null,
+                "profile_email": Value::Null,
+                "profile_id": Value::Null,
+                "recipes": default_extension_recipes(),
+                "capabilities": Vec::<String>::new(),
+                "protocol_version": PROTOCOL_VERSION,
+            });
+            Self {
+                native_instance_id,
+                socket_path,
+                socket_base_path,
+                instance_path,
+                instance_record,
+            }
+        }
     }
 
     #[derive(Default)]
@@ -5395,12 +5500,12 @@ mod native_host_unix {
         let instance_path = paths
             .instances_dir
             .join(format!("{native_instance_id}.json"));
-        let runtime = NativeHostRuntime {
+        let mut runtime = NativeHostRuntime::new(
             native_instance_id,
             socket_path,
-            socket_base_path: paths.socket_path.clone(),
+            paths.socket_path.clone(),
             instance_path,
-        };
+        );
         let _socket_guard = SocketFileGuard::new(runtime.socket_path.clone());
         let _instance_guard = InstanceFileGuard {
             path: runtime.instance_path.clone(),
@@ -5421,7 +5526,7 @@ mod native_host_unix {
             "connected_at_ms": now_millis(),
         });
         write_status_file(&paths.status_path, &status)?;
-        write_instance_status(&runtime, json!({}))?;
+        write_instance_status(&mut runtime, json!({}))?;
 
         let stdout = Arc::new(Mutex::new(io::stdout()));
         let clients: Clients = Arc::new(Mutex::new(HashMap::new()));
@@ -5454,7 +5559,7 @@ mod native_host_unix {
             match read_json_frame(&mut stdin) {
                 Ok(envelope) => {
                     if let Err(err) = validate_inbound_envelope(&envelope) {
-                        record_protocol_mismatch(&paths, &envelope, &err)?;
+                        log_record_failure(record_protocol_mismatch(&paths, &envelope, &err));
                         continue;
                     }
                     route_extension_message(
@@ -5462,7 +5567,7 @@ mod native_host_unix {
                         &clients,
                         &stdout,
                         &paths,
-                        &runtime,
+                        &mut runtime,
                         &mut extension_session,
                     )?;
                 }
@@ -5482,7 +5587,7 @@ mod native_host_unix {
                     eprintln!(
                         "yoetz chrome native ignored malformed Chrome native messaging frame: {err:#}"
                     );
-                    merge_status_file(
+                    log_record_failure(merge_status_file(
                         &paths.status_path,
                         json!({
                             "last_native_host_input_error": {
@@ -5491,7 +5596,7 @@ mod native_host_unix {
                                 "recoverable": true,
                             },
                         }),
-                    )?;
+                    ));
                     continue;
                 }
                 Err(err) => {
@@ -5612,7 +5717,7 @@ mod native_host_unix {
             .job_id
             .clone()
             .context("local client message must include job_id")?;
-        let (forwarded, chunks) = match prepare_local_message(envelope.clone()) {
+        let (forwarded, upload) = match prepare_local_message(envelope.clone()) {
             Ok(prepared) => prepared,
             Err(err) if envelope.kind == "job_start" => {
                 let error = client_error_envelope_from_parts(
@@ -5637,7 +5742,7 @@ mod native_host_unix {
             job_id: job_id.clone(),
             run_id: envelope.run_id.clone(),
             workspace_id: envelope.workspace_id.clone(),
-            chunks,
+            upload,
             next_chunk: 0,
             upload_generation: 0,
             side_effect_started: false,
@@ -5786,7 +5891,7 @@ mod native_host_unix {
         clients: &Clients,
         stdout: &Arc<Mutex<io::Stdout>>,
         paths: &ExtensionPaths,
-        runtime: &NativeHostRuntime,
+        runtime: &mut NativeHostRuntime,
         extension_session: &mut ExtensionSessionState,
     ) -> Result<()> {
         if envelope.kind == "hello" {
@@ -5802,8 +5907,8 @@ mod native_host_unix {
         }
 
         let Some(job_id) = envelope.job_id.clone() else {
-            record_unrouted_extension_message(paths, &envelope)?;
-            record_instance_activity(runtime, &envelope)?;
+            log_record_failure(record_unrouted_extension_message(paths, &envelope));
+            log_record_failure(record_instance_activity(runtime, &envelope));
             return Ok(());
         };
         let terminal_sequence = terminal_sequence(&envelope)?;
@@ -5819,7 +5924,10 @@ mod native_host_unix {
                 .terminal_job_ids
                 .iter()
                 .any(|known| terminal_job_matches(known, identity))
-                || terminal_delivery_receipt_exists(paths, identity)?
+                || terminal_delivery_receipt_exists(paths, identity).unwrap_or_else(|err| {
+                    log_record_failure(Err(err));
+                    false
+                })
             {
                 eprintln!(
                     "yoetz chrome native dropped duplicate terminal envelope `{}` for {job_id}",
@@ -5827,7 +5935,6 @@ mod native_host_unix {
                 );
                 extension_session.terminal_job_ids.insert(identity.clone());
                 acknowledge_terminal(stdout, &envelope, identity.sequence, extension_session)?;
-                record_instance_activity(runtime, &envelope)?;
                 return Ok(());
             }
         }
@@ -5841,8 +5948,6 @@ mod native_host_unix {
             // the window between removing this owner and acknowledging it.
             let mut clients = clients.lock().unwrap();
             let Some(client) = clients.get_mut(&job_id) else {
-                drop(clients);
-                record_instance_activity(runtime, &envelope)?;
                 return Ok(());
             };
             if !client_identity_matches(client, &envelope) {
@@ -5859,7 +5964,7 @@ mod native_host_unix {
                 remove_client_if_owner_locked(&mut clients, &job_id, &owner_id);
             } else {
                 if let Some(identity) = terminal_identity.as_ref() {
-                    record_terminal_delivery_receipt(paths, identity)?;
+                    log_record_failure(record_terminal_delivery_receipt(paths, identity));
                     extension_session.terminal_job_ids.insert(identity.clone());
                     acknowledge_terminal(stdout, &envelope, identity.sequence, extension_session)?;
                 }
@@ -5867,9 +5972,8 @@ mod native_host_unix {
             }
             drop(clients);
             if is_manual_handoff(&envelope) {
-                record_manual_handoff(paths, &envelope)?;
+                log_record_failure(record_manual_handoff(paths, &envelope));
             }
-            record_instance_activity(runtime, &envelope)?;
             return Ok(());
         }
 
@@ -5903,9 +6007,21 @@ mod native_host_unix {
                 let mut client_error = None;
                 let mut next_chunk = None;
                 match should_send_next_chunk(client, &envelope) {
-                    Ok(true) => {
-                        next_chunk = next_bundle_chunk_envelope(client)?;
-                    }
+                    Ok(true) => match next_bundle_chunk_envelope(client) {
+                        Ok(chunk) => next_chunk = chunk,
+                        Err(err) => {
+                            client_error = Some(client_error_envelope(
+                                client,
+                                "bundle_validation_failed",
+                                &format!("native host could not read the upload: {err:#}"),
+                            ));
+                            // Else the worker waits for the file until its
+                            // upload timeout.
+                            let cancel = worker_cancel(client, "bundle_validation_failed");
+                            let _ = forward_to_extension(stdout, &cancel);
+                            remove_client = true;
+                        }
+                    },
                     Ok(false) => {}
                     Err(err) => {
                         client_error = Some(client_error_envelope(
@@ -5917,7 +6033,7 @@ mod native_host_unix {
                     }
                 }
                 let cancel_on_write_error = if client.cancel_on_disconnect && !remove_client {
-                    Some(local_client_disconnected_cancel(client))
+                    Some(worker_cancel(client, "local_client_disconnected"))
                 } else {
                     None
                 };
@@ -5991,14 +6107,13 @@ mod native_host_unix {
 
         if let Some(sequence) = delivered_terminal_sequence {
             let identity = terminal_identity.context("terminal delivery identity disappeared")?;
-            record_terminal_delivery_receipt(paths, &identity)?;
+            log_record_failure(record_terminal_delivery_receipt(paths, &identity));
             extension_session.terminal_job_ids.insert(identity);
             acknowledge_terminal(stdout, &envelope, sequence, extension_session)?;
         }
         if is_manual_handoff(&envelope) {
-            record_manual_handoff(paths, &envelope)?;
+            log_record_failure(record_manual_handoff(paths, &envelope));
         }
-        record_instance_activity(runtime, &envelope)?;
         Ok(())
     }
 
@@ -6173,15 +6288,17 @@ mod native_host_unix {
     pub(super) fn next_bundle_chunk_envelope(
         client: &mut ClientJob,
     ) -> Result<Option<ProtocolEnvelope>> {
-        let Some(mut payload) = client.chunks.get(client.next_chunk).cloned() else {
+        if let JobUpload::Unchecked(payload) = &client.upload {
+            let files = validate_local_job_files(payload)?;
+            client.upload = JobUpload::Checked(CheckedUpload::new(files)?);
+        }
+        let JobUpload::Checked(upload) = &client.upload else {
             return Ok(None);
         };
-        if let Some(object) = payload.as_object_mut() {
-            object.insert(
-                "upload_generation".to_string(),
-                Value::from(client.upload_generation),
-            );
-        }
+        let Some(payload) = upload.chunk_payload(client.next_chunk, client.upload_generation)?
+        else {
+            return Ok(None);
+        };
         let chunk = ProtocolEnvelope::new_with_workspace(
             "job_file_chunk",
             Some(client.job_id.clone()),
@@ -6195,46 +6312,48 @@ mod native_host_unix {
 
     pub(super) fn prepare_local_message(
         mut envelope: ProtocolEnvelope,
-    ) -> Result<(ProtocolEnvelope, Vec<Value>)> {
-        let chunks = if matches!(envelope.kind.as_str(), "job_start" | "reconnect")
-            && envelope.payload.get("bundle_path").is_some()
-        {
-            let files = validate_local_job_files(&envelope)?;
+    ) -> Result<(ProtocolEnvelope, JobUpload)> {
+        let mut upload = JobUpload::None;
+        if envelope.payload.get("bundle_path").is_some() {
+            if envelope.kind == "job_start" {
+                let files = validate_local_job_files(&envelope.payload)?;
+                envelope.payload["file_name"] = json!(files[0].file_name);
+                envelope.payload["bundle_size"] =
+                    json!(files.iter().map(|file| file.size).sum::<u64>());
+                envelope.payload["mime"] = json!(files[0].mime);
+                envelope.payload["attachments"] = attachment_manifest(&files, false);
+                upload = JobUpload::Checked(CheckedUpload::new(files)?);
+            } else if envelope.kind == "reconnect" {
+                upload = JobUpload::Unchecked(envelope.payload.clone());
+                // Only this host needs the paths.
+                let attachments = envelope.payload.get_mut("attachments");
+                for entry in attachments
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(entry) = entry.as_object_mut() {
+                        entry.remove("path");
+                    }
+                }
+            }
             if let Some(payload) = envelope.payload.as_object_mut() {
                 payload.remove("bundle_path");
-                payload.insert("file_name".to_string(), json!(files[0].file_name.clone()));
-                payload.insert(
-                    "bundle_size".to_string(),
-                    json!(files.iter().map(|file| file.size).sum::<u64>()),
-                );
-                payload.insert("mime".to_string(), json!(files[0].mime.clone()));
-                payload.insert(
-                    "attachments".to_string(),
-                    attachment_manifest(&files, false),
-                );
             }
-            chunk_payloads_for_files(&files)?
-        } else {
-            Vec::new()
-        };
-        Ok((without_token(envelope), chunks))
+        }
+        Ok((without_token(envelope), upload))
     }
 
     /// The job's files in upload order: the `attachments` manifest the CLI
     /// sent, or just `bundle_path` from a CLI that predates it.
-    fn validate_local_job_files(envelope: &ProtocolEnvelope) -> Result<Vec<BundleInfo>> {
-        let bundle_path = envelope
-            .payload
+    fn validate_local_job_files(payload: &Value) -> Result<Vec<BundleInfo>> {
+        let bundle_path = payload
             .get("bundle_path")
             .and_then(Value::as_str)
             .context("local message payload missing bundle_path")?;
-        // (path, size the CLI saw). A file that changed since then fails here,
-        // on job_start and on every reconnect replay.
-        let expected = match envelope
-            .payload
-            .get("attachments")
-            .and_then(Value::as_array)
-        {
+        // (path, size the CLI saw). A file whose size changed since then fails
+        // here, on job_start and when a reconnected job has to upload again.
+        let expected = match payload.get("attachments").and_then(Value::as_array) {
             Some(entries) => entries
                 .iter()
                 .map(|entry| {
@@ -6247,7 +6366,7 @@ mod native_host_unix {
                 .collect::<Result<Vec<_>>>()?,
             None => vec![(
                 bundle_path,
-                envelope.payload.get("bundle_size").and_then(Value::as_u64),
+                payload.get("bundle_size").and_then(Value::as_u64),
             )],
         };
         let paths = expected.iter().map(|(path, _)| *path).collect::<Vec<_>>();
@@ -6398,13 +6517,13 @@ mod native_host_unix {
             && envelope.payload.get("upload_generation").is_some()
     }
 
-    fn local_client_disconnected_cancel(client: &ClientJob) -> ProtocolEnvelope {
+    fn worker_cancel(client: &ClientJob, reason: &str) -> ProtocolEnvelope {
         ProtocolEnvelope::new_with_workspace(
             "job_cancel",
             Some(client.job_id.clone()),
             client.run_id.clone(),
             client.workspace_id.clone(),
-            json!({"reason": "local_client_disconnected"}),
+            json!({"reason": reason}),
         )
     }
 
@@ -6496,6 +6615,14 @@ mod native_host_unix {
         )
     }
 
+    /// The status files are only for diagnosis and routing. A failed one must
+    /// not end the host, because that drops every live job.
+    fn log_record_failure(result: Result<()>) {
+        if let Err(err) = result {
+            eprintln!("yoetz chrome native could not update its records: {err:#}");
+        }
+    }
+
     fn record_manual_handoff(paths: &ExtensionPaths, envelope: &ProtocolEnvelope) -> Result<()> {
         merge_status_file(
             &paths.status_path,
@@ -6547,7 +6674,7 @@ mod native_host_unix {
     }
 
     fn record_instance_activity(
-        runtime: &NativeHostRuntime,
+        runtime: &mut NativeHostRuntime,
         envelope: &ProtocolEnvelope,
     ) -> Result<()> {
         match envelope.kind.as_str() {
@@ -6570,86 +6697,21 @@ mod native_host_unix {
                     "cooldown_until_ms": envelope.payload.get("cooldown_until_ms").cloned().unwrap_or_else(|| json!({})),
                 }),
             ),
-            "job_progress" | "job_file_chunk_ack" | "job_complete" | "job_error" => {
-                write_instance_status(runtime, json!({}))
-            }
             _ => Ok(()),
         }
     }
 
-    fn write_instance_status(runtime: &NativeHostRuntime, patch: Value) -> Result<()> {
+    fn write_instance_status(runtime: &mut NativeHostRuntime, patch: Value) -> Result<()> {
+        for (key, value) in patch.as_object().into_iter().flatten() {
+            runtime.instance_record[key] = value.clone();
+        }
+        runtime.instance_record["last_seen_ms"] = json!(now_millis());
         let parent = runtime
             .instance_path
             .parent()
             .context("native host instance path has no parent directory")?;
         ensure_private_dir(parent)?;
-        let mut value = json!({
-            "native_instance_id": runtime.native_instance_id,
-            "socket_path": runtime.socket_path,
-            "socket_binding_version": INSTANCE_SOCKET_BINDING_VERSION,
-            "socket_base_path": runtime.socket_base_path,
-            "pid": process::id(),
-            "extension_instance_id": Value::Null,
-            "extension_version": Value::Null,
-            "profile_email": Value::Null,
-            "profile_id": Value::Null,
-            "recipes": default_extension_recipes(),
-            "capabilities": Vec::<String>::new(),
-            "protocol_version": PROTOCOL_VERSION,
-            "last_seen_ms": now_millis(),
-        });
-        match fs::read_to_string(&runtime.instance_path) {
-            Ok(text) => {
-                value = serde_json::from_str(&text).with_context(|| {
-                    format!(
-                        "read native host instance {}",
-                        runtime.instance_path.display()
-                    )
-                })?;
-                if !value.is_object() {
-                    bail!(
-                        "native host instance {} is not a JSON object",
-                        runtime.instance_path.display()
-                    );
-                }
-                let object = value
-                    .as_object_mut()
-                    .context("native host instance JSON object disappeared")?;
-                object.insert(
-                    "native_instance_id".to_string(),
-                    json!(runtime.native_instance_id),
-                );
-                object.insert("socket_path".to_string(), json!(runtime.socket_path));
-                object.insert(
-                    "socket_binding_version".to_string(),
-                    json!(INSTANCE_SOCKET_BINDING_VERSION),
-                );
-                object.insert(
-                    "socket_base_path".to_string(),
-                    json!(runtime.socket_base_path),
-                );
-                object.insert("pid".to_string(), json!(process::id()));
-                object.insert("last_seen_ms".to_string(), json!(now_millis()));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "read native host instance {}",
-                        runtime.instance_path.display()
-                    )
-                });
-            }
-        }
-        let object = value
-            .as_object_mut()
-            .context("native host instance status must be a JSON object")?;
-        if let Some(patch) = patch.as_object() {
-            for (key, value) in patch {
-                object.insert(key.clone(), value.clone());
-            }
-        }
-        let rendered = serde_json::to_string_pretty(&value)? + "\n";
+        let rendered = serde_json::to_string_pretty(&runtime.instance_record)? + "\n";
         let temp_path = parent.join(format!(
             ".{}.tmp-{}",
             runtime.native_instance_id,
@@ -6771,7 +6833,7 @@ mod native_host_unix {
                 job_id: job_id.to_string(),
                 run_id: Some(format!("run_{job_id}")),
                 workspace_id: None,
-                chunks: Vec::new(),
+                upload: JobUpload::None,
                 next_chunk,
                 upload_generation: 1,
                 side_effect_started: false,
@@ -6930,7 +6992,7 @@ mod native_host_unix {
                     job_id: "job_duplicate".to_string(),
                     run_id: Some("run_active".to_string()),
                     workspace_id: None,
-                    chunks: Vec::new(),
+                    upload: JobUpload::None,
                     next_chunk: 0,
                     upload_generation: 0,
                     side_effect_started: true,
@@ -6987,7 +7049,7 @@ mod native_host_unix {
                 job_id: "job_model".to_string(),
                 run_id: Some("run_model".to_string()),
                 workspace_id: None,
-                chunks: Vec::new(),
+                upload: JobUpload::None,
                 next_chunk: 0,
                 upload_generation: 0,
                 side_effect_started: false,
@@ -7008,20 +7070,20 @@ mod native_host_unix {
         }
 
         #[test]
-        fn instance_status_write_is_atomic_and_rejects_malformed_final_records() {
+        fn instance_status_write_is_atomic_and_repairs_a_damaged_record() {
             use tempfile::TempDir;
 
             let dir = TempDir::new().unwrap();
             let instances_dir = dir.path().join("instances");
             let instance_path = instances_dir.join("native_test.json");
-            let runtime = NativeHostRuntime {
-                native_instance_id: "native_test".to_string(),
-                socket_path: dir.path().join("native.sock"),
-                socket_base_path: dir.path().join("base.sock"),
-                instance_path: instance_path.clone(),
-            };
+            let mut runtime = NativeHostRuntime::new(
+                "native_test".to_string(),
+                dir.path().join("native.sock"),
+                dir.path().join("base.sock"),
+                instance_path.clone(),
+            );
 
-            write_instance_status(&runtime, json!({})).unwrap();
+            write_instance_status(&mut runtime, json!({"extension_version": "1.2.3"})).unwrap();
             let instance: ExtensionInstanceStatus =
                 serde_json::from_str(&fs::read_to_string(&instance_path).unwrap()).unwrap();
             assert_eq!(instance.native_instance_id, "native_test");
@@ -7034,9 +7096,10 @@ mod native_host_unix {
             );
 
             fs::write(&instance_path, "{").unwrap();
-            let error = write_instance_status(&runtime, json!({})).unwrap_err();
-            assert!(format!("{error:#}").contains("read native host instance"));
-            assert_eq!(fs::read_to_string(instance_path).unwrap(), "{");
+            write_instance_status(&mut runtime, json!({})).unwrap();
+            let repaired: ExtensionInstanceStatus =
+                serde_json::from_str(&fs::read_to_string(&instance_path).unwrap()).unwrap();
+            assert_eq!(repaired.extension_version.as_deref(), Some("1.2.3"));
         }
 
         #[test]
@@ -7055,12 +7118,12 @@ mod native_host_unix {
                 token_path: dir.path().join("token"),
                 status_path: dir.path().join("status.json"),
             };
-            let runtime = NativeHostRuntime {
-                native_instance_id: "native_test".to_string(),
-                socket_path: paths.socket_path.clone(),
-                socket_base_path: paths.socket_path.clone(),
-                instance_path: paths.instances_dir.join("native_test.json"),
-            };
+            let mut runtime = NativeHostRuntime::new(
+                "native_test".to_string(),
+                paths.socket_path.clone(),
+                paths.socket_path.clone(),
+                paths.instances_dir.join("native_test.json"),
+            );
             let clients: Clients = Arc::new(Mutex::new(HashMap::new()));
             let stdout = Arc::new(Mutex::new(io::stdout()));
             let mut extension_session = ExtensionSessionState::default();
@@ -7087,7 +7150,7 @@ mod native_host_unix {
                     job_id: "job_reconnect".to_string(),
                     run_id: Some("run_reconnect".to_string()),
                     workspace_id: None,
-                    chunks: Vec::new(),
+                    upload: JobUpload::None,
                     next_chunk: 0,
                     upload_generation: 0,
                     side_effect_started: true,
@@ -7101,7 +7164,7 @@ mod native_host_unix {
                 &clients,
                 &stdout,
                 &paths,
-                &runtime,
+                &mut runtime,
                 &mut extension_session,
             )
             .unwrap();
@@ -7123,7 +7186,7 @@ mod native_host_unix {
                     job_id: "job_reconnect".to_string(),
                     run_id: Some("run_reconnect".to_string()),
                     workspace_id: None,
-                    chunks: Vec::new(),
+                    upload: JobUpload::None,
                     next_chunk: 0,
                     upload_generation: 0,
                     side_effect_started: true,
@@ -7137,7 +7200,7 @@ mod native_host_unix {
                 &clients,
                 &stdout,
                 &paths,
-                &runtime,
+                &mut runtime,
                 &mut extension_session,
             )
             .unwrap();
@@ -7163,7 +7226,7 @@ mod native_host_unix {
                     job_id: "job_transport_loss".to_string(),
                     run_id: Some("run_transport_loss".to_string()),
                     workspace_id: None,
-                    chunks: Vec::new(),
+                    upload: JobUpload::None,
                     next_chunk: 0,
                     upload_generation: 0,
                     side_effect_started: true,
@@ -7240,7 +7303,7 @@ mod native_host_unix {
                     job_id: "job_owner".to_string(),
                     run_id: Some("run_owner".to_string()),
                     workspace_id: None,
-                    chunks: Vec::new(),
+                    upload: JobUpload::None,
                     next_chunk: 0,
                     upload_generation: 0,
                     side_effect_started: false,
@@ -8984,6 +9047,73 @@ mod tests {
     #[test]
     #[cfg(unix)]
     #[serial]
+    fn route_selection_sends_no_control_job() {
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        let dir = TempDir::new().unwrap();
+        let _manifest_guard = EnvGuard::set(
+            "YOETZ_CHROME_NATIVE_MESSAGING_DIR",
+            &dir.path().join("native-hosts"),
+        );
+        let state = dir.path().join("state");
+        let _state_guard = EnvGuard::set("YOETZ_DIR", &state);
+        let version = format!("{YOETZ_CLI_VERSION}.1");
+        write_extension_source_fixture(&state.join("chatgpt-native-extension"), &version);
+        let paths = extension_paths().unwrap();
+        ensure_private_dir(&paths.instances_dir).unwrap();
+        ensure_capability_token(&paths.token_path).unwrap();
+        let socket = fixture_socket_path(&paths, "native_work", "work.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        write_instance_fixture(
+            &paths,
+            ExtensionInstanceStatus {
+                native_instance_id: "native_work".to_string(),
+                socket_path: socket.clone(),
+                pid: process::id(),
+                extension_instance_id: Some("ext_123".to_string()),
+                extension_version: Some(version),
+                profile_email: None,
+                profile_id: None,
+                recipes: vec!["chatgpt".to_string(), "claude".to_string()],
+                capabilities: vec![NATIVE_JOB_COMMANDS_CAPABILITY.to_string()],
+                protocol_version: PROTOCOL_VERSION,
+                last_seen_ms: 1234,
+                cooldown_until_ms: None,
+            },
+        );
+        let worker = thread::spawn(move || {
+            let mut control_jobs = Vec::new();
+            loop {
+                let (mut client, _) = listener.accept().unwrap();
+                // The instance liveness check connects without a frame.
+                let Ok(request) = read_json_frame(&mut client) else {
+                    continue;
+                };
+                if request.kind == "heartbeat" {
+                    return control_jobs;
+                }
+                let reply = job_frame("job_complete", &request, json!({}));
+                write_json_frame(&mut client, &reply).unwrap();
+                control_jobs.push(request.kind);
+            }
+        });
+
+        let ready = [BuiltinWebRecipe::Chatgpt, BuiltinWebRecipe::Claude]
+            .map(|recipe| crate::extension_recipe_ready_for_auto_selection(Some(recipe)));
+
+        let end = ProtocolEnvelope::new("heartbeat", None, None, json!({}));
+        write_json_frame(&mut UnixStream::connect(&socket).unwrap(), &end).unwrap();
+        assert_eq!(ready, [true, true]);
+        assert_eq!(
+            worker.join().unwrap(),
+            Vec::<String>::new(),
+            "the route decision must not wait for the service worker"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[serial]
     fn status_and_doctor_reject_non_managed_loaded_copy() {
         use std::os::unix::net::UnixListener;
 
@@ -10069,7 +10199,11 @@ mod tests {
             chatgpt_job_start_payload(&spec, &files),
         );
 
-        let (forwarded, chunks) = native_host_unix::prepare_local_message(start).unwrap();
+        let (forwarded, upload) = native_host_unix::prepare_local_message(start).unwrap();
+        let mut client = native_host_unix::test_client("job_attach", 0);
+        client.upload = upload;
+        let mut next_chunk = || native_host_unix::next_bundle_chunk_envelope(&mut client).unwrap();
+        let chunk = next_chunk().expect("one chunk").payload;
 
         assert_eq!(
             forwarded.payload["attachments"],
@@ -10080,9 +10214,9 @@ mod tests {
         );
         assert_eq!(forwarded.payload["bundle_size"], 5);
         assert!(forwarded.payload.get("bundle_path").is_none());
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0]["total_bytes"], 5);
-        assert_eq!(chunks[0]["bytes_base64"], "YWJjZGU=");
+        assert!(next_chunk().is_none());
+        assert_eq!(chunk["total_bytes"], 5);
+        assert_eq!(chunk["bytes_base64"], "YWJjZGU=");
 
         // One file hashes as before --attach existed; a second file changes it.
         let legacy_one_file_hash = {
@@ -10191,7 +10325,13 @@ mod tests {
         );
         assert_eq!(client.next_chunk, 0, "the stream must rewind to chunk 0");
         // Next send must schedule chunk 0 exactly once (the replay took effect).
-        client.chunks = vec![json!({"sequence": 0}), json!({"sequence": 1})];
+        let dir = TempDir::new().unwrap();
+        let bundle = dir.path().join("bundle.md");
+        fs::write(&bundle, "review").unwrap();
+        client.upload = native_host_unix::JobUpload::Checked(
+            native_host_unix::CheckedUpload::new(validate_upload_files(&[bundle]).unwrap())
+                .unwrap(),
+        );
         let chunk = native_host_unix::next_bundle_chunk_envelope(&mut client)
             .unwrap()
             .expect("chunk 0 scheduled");
