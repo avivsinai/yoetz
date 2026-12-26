@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Update the browser recipe YAML parser to `serde-saphyr` 3.0.0. Recipes work as before, also with quoted numbers such as `timeout_ms: "5000"`. One rare form changes: write `!!int 5`, not `!int 5`.
 
 ## [0.5.129] - 2026-12-25
 ### Fixed
