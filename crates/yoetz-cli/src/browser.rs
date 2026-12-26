@@ -8685,6 +8685,16 @@ steps:
     }
 
     #[test]
+    fn recipe_step_accepts_a_quoted_number() {
+        let recipe = serde_saphyr::from_str::<Recipe>(
+            "name: custom\nsteps:\n  - action: open\n    sleep_ms: 500\n    timeout_ms: \"5000\"\n",
+        )
+        .unwrap();
+        assert_eq!(recipe.steps[0].sleep_ms, Some(500));
+        assert_eq!(recipe.steps[0].timeout_ms, Some(5000));
+    }
+
+    #[test]
     fn recipe_yaml_still_requires_steps_with_sequence_shape() {
         let missing = serde_saphyr::from_str::<Recipe>("name: custom\n").unwrap_err();
         assert!(missing.to_string().contains("missing field `steps`"));
