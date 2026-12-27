@@ -1,7 +1,8 @@
 version: 2
 updates:
   - package-ecosystem: "cargo"
-    directory: "/"
+    # fuzz/ pins the same YAML parser as the CLI, so both must move together.
+    directories: ["/", "/fuzz"]
     schedule:
       interval: "weekly"
     groups:
