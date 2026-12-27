@@ -114,7 +114,7 @@ test("Gemini adapter owns 16-hex conversations, exact Neon High model policy, an
   }), false);
   assert.equal(adapter.completion.supportsBackendApiFallback, false);
   assert.equal(adapter.completion.renderRefreshMode, "none");
-  assert.equal(adapter.completion.finalAffordanceRequiresStableIdle, true);
+  assert.equal(adapter.completion.finalAffordanceRequiresStableIdle, false);
   assert.equal(adapter.completion.hasFinalAssistantAffordance({
     final: true,
     is_generating: false,
