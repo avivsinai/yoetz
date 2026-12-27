@@ -625,6 +625,46 @@ test("service worker reconciles ChatGPT conversation assignment after the URL ma
   }
 });
 
+test("service worker opens a background window when the Chrome profile has none", async (t) => {
+  useFakeClock(t);
+  const originalChrome = globalThis.chrome;
+  const port = makePort();
+  const createdWindows = [];
+  globalThis.chrome = chromeStub({
+    port,
+    tabs: {
+      create: async () => {
+        throw new Error("No current window");
+      },
+      get: async (id) => ({ id, status: "loading", url: "" }),
+      remove: async () => {}
+    }
+  });
+  globalThis.chrome.windows = {
+    create: async (options) => {
+      createdWindows.push(options);
+      return { id: 5, tabs: [{ id: 72 }] };
+    }
+  };
+
+  try {
+    await import(`../src/service-worker.js?no_window=${Date.now()}`);
+    await eventually(() => port.messages.some((message) => message.type === "hello"));
+    port.emit(envelope("job_start", "job_no_window", { recipe: "gemini", prompt: "review" }));
+    await eventually(() => port.messages.some((message) =>
+      message.type === "job_error" || message.payload?.phase === "tab_opened"
+    ));
+
+    const opened = port.messages.find((message) => message.payload?.phase === "tab_opened");
+    assert.equal(opened?.payload.tab_id, 72, JSON.stringify(port.messages.at(-1)));
+    assert.deepEqual(createdWindows, [{ url: opened.payload.url, focused: false }]);
+    port.emit(envelope("job_cancel", "job_no_window"));
+    await eventually(() => port.messages.some((message) => message.type === "job_cancel"));
+  } finally {
+    globalThis.chrome = originalChrome;
+  }
+});
+
 test("service worker runs a Claude job through its adapter and probes the selected recipe", async (t) => {
   useFakeClock(t);
   const originalChrome = globalThis.chrome;

@@ -3869,7 +3869,16 @@ async function waitForSiteTab(tabId, adapter) {
 async function createJobTab(url, adapter) {
   const policy = adapter.tabActivation ?? {};
   const activateOnCreate = policy.activateOnCreate === true;
-  return chrome.tabs.create({ url, active: activateOnCreate });
+  try {
+    return await chrome.tabs.create({ url, active: activateOnCreate });
+  } catch (error) {
+    // On macOS Chrome keeps running, and this worker with it, after the last window of the profile closes.
+    if (!/no current window/i.test(String(error?.message ?? error))) {
+      throw error;
+    }
+    const created = await chrome.windows.create({ url, focused: activateOnCreate });
+    return created.tabs[0];
+  }
 }
 
 async function discardCreatedJobTab(tab) {
