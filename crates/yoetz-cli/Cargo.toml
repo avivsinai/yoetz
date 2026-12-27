@@ -53,7 +53,7 @@ futures-util = "0.3"
 libc = "0.2"
 
 [dev-dependencies]
-serial_test = "3.5"
+serial_test = "4.0"
 tokio = { version = "1.52", features = ["test-util"] }
 assert_cmd = "2.2"
 predicates = "3.1"
