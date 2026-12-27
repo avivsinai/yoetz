@@ -232,9 +232,10 @@ never proof. Upload proof requires the `uploader-file-preview` chip with no
 `mat-spinner`, and post-send acceptance requires the user-turn
 `[data-test-id="uploaded-file"]` chip. Finality is structural: a settled
 `model-response` whose markdown is `aria-busy="false"`, whose
-`.response-footer` is complete, with no Stop control and no `.pending`. Error
-retries never count as final. Gemini conversation ids are 16 hex characters
-from the `/app/<id>` URL segment.
+`.response-footer` is complete, with no Stop control and no `.pending`, and
+whose text stays the same for the short confirm window (8 s). Error retries
+never count as final. Gemini conversation ids are 16 hex characters from the
+`/app/<id>` URL segment.
 
 ## Data flow (API commands)
 

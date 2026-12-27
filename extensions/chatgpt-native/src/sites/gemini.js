@@ -111,7 +111,9 @@ export const geminiSiteAdapter = Object.freeze({
   }),
   completion: Object.freeze({
     ...COMPLETION_DEFAULTS,
-    finalAffordanceRequiresStableIdle: true,
+    // The complete footer is a durable signal: a sampled live run with search and code set it once, 6 s after Stop
+    // left, and the text did not change after that. So the short confirm window is enough.
+    finalAffordanceRequiresStableIdle: false,
     emptyResponseWarning: "empty Gemini response extracted",
     extractionWarnings: () => [],
     // Error rules (a) and (b): a stuck error turn (no Stop, not final for

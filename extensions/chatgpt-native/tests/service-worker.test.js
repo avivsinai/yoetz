@@ -987,7 +987,10 @@ test("a Gemini job completes on the settled answer (real extractResponse on fixt
     }
   });
 
+  const testIdleMs = globalThis.__YOETZ_MIN_STABLE_IDLE_MS;
   try {
+    // The production idle floor: a complete Gemini answer must not wait for it.
+    globalThis.__YOETZ_MIN_STABLE_IDLE_MS = 90000;
     await import(`../src/service-worker.js?gemini_happy=${Date.now()}`);
     await eventually(() => port.messages.some((message) => message.type === "hello"));
     port.messages.length = 0;
@@ -996,7 +999,7 @@ test("a Gemini job completes on the settled answer (real extractResponse on fixt
       recipe: "gemini",
       prompt: "review",
       wait_interval_ms: 300,
-      wait_timeout_ms: 8000
+      wait_timeout_ms: 30000
     }));
     await eventually(() => port.messages.some((message) =>
       message.job_id === "job_gemini_happy"
@@ -1012,7 +1015,7 @@ test("a Gemini job completes on the settled answer (real extractResponse on fixt
     }));
     await eventually(() => port.messages.some((message) =>
       (message.type === "job_complete" || message.type === "job_error") && message.job_id === "job_gemini_happy"
-    ), 9000);
+    ), 40000);
     const error = port.messages.find((message) =>
       message.type === "job_error" && message.job_id === "job_gemini_happy"
     );
@@ -1023,6 +1026,7 @@ test("a Gemini job completes on the settled answer (real extractResponse on fixt
     assert.ok(complete, "job must complete on the settled answer");
     assert.equal(complete.payload.response, g1Expected);
   } finally {
+    globalThis.__YOETZ_MIN_STABLE_IDLE_MS = testIdleMs;
     globalThis.chrome = originalChrome;
   }
 });
