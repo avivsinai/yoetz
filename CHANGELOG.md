@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.131] - 2026-12-27
 ### Fixed
 - A ChatGPT, Claude or Gemini run through the native extension works when the Chrome profile has no open window. It stopped with "No current window"; yoetz now opens a new window in the background.
+
 
 ## [0.5.130] - 2026-12-27
 ### Changed
