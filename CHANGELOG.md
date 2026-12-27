@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.5.132] - 2026-12-27
 ### Changed
 - A Gemini web answer comes back about 80 seconds sooner. Yoetz now waits about 10 seconds, not 90, after Gemini marks the answer as complete. If the text still changes, the wait starts again.
+
 
 ## [0.5.131] - 2026-12-27
 ### Fixed
