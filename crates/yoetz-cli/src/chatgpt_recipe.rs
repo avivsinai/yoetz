@@ -188,6 +188,15 @@ pub struct ChatgptRecipeOutput {
     pub diagnostics: ChatgptRecipeDiagnostics,
 }
 
+impl ChatgptRecipeDiagnostics {
+    fn thinking_effort(&self) -> Option<&str> {
+        self.model_metadata
+            .as_ref()?
+            .pointer("/values/thinking_effort")?
+            .as_str()
+    }
+}
+
 impl ChatgptRecipeOutput {
     pub fn to_value(&self) -> Value {
         json!({
@@ -212,6 +221,7 @@ impl ChatgptRecipeOutput {
             "assistant_turn_count": self.diagnostics.assistant_turn_count,
             "copy_button_count": self.diagnostics.copy_button_count,
             "model_slug": self.diagnostics.model_slug,
+            "thinking_effort": self.diagnostics.thinking_effort(),
             "model_metadata": self.diagnostics.model_metadata,
         })
     }
@@ -239,6 +249,7 @@ impl ChatgptRecipeOutput {
             "assistant_turn_count": self.diagnostics.assistant_turn_count,
             "copy_button_count": self.diagnostics.copy_button_count,
             "model_slug": self.diagnostics.model_slug,
+            "thinking_effort": self.diagnostics.thinking_effort(),
             "model_metadata": self.diagnostics.model_metadata,
         })
     }
@@ -272,13 +283,17 @@ mod tests {
                 stable_for_ms: Some(5000),
                 assistant_turn_count: Some(2),
                 copy_button_count: Some(1),
-                model_slug: None,
-                model_metadata: None,
+                model_slug: Some("gpt-6.3-astra-wm".to_string()),
+                model_metadata: Some(json!({
+                    "keys": ["model_slug", "thinking_effort"],
+                    "values": {"model_slug": "gpt-6.3-astra-wm", "thinking_effort": "ultra"}
+                })),
             },
         };
 
         let payload = output.to_value();
         assert_eq!(payload["status"], "ok");
+        assert_eq!(payload["thinking_effort"], "ultra");
         assert_eq!(payload["transport"], "dev-browser");
         assert_eq!(payload["backend"], "dev-browser");
         assert_eq!(payload["response"], "ok");
@@ -302,6 +317,7 @@ mod tests {
         assert_eq!(payload["copy_button_count"], 1);
 
         let event = output.to_recipe_complete_event();
+        assert_eq!(event["thinking_effort"], "ultra");
         assert_eq!(event["conversation_id"], "conv-123");
         assert_eq!(event["conversation_url"], "https://chatgpt.com/c/conv-123");
         assert_eq!(event["extraction_method"], "copy_scope_dom_fallback");

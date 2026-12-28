@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- ChatGPT recipe JSON, JSONL completion events and saved responses now show the backend’s `thinking_effort` beside `model_slug`. It is `null` when unavailable. The picker’s `model_used` label stays unchanged.
+
 ## [0.5.132] - 2026-12-27
 ### Changed
 - A Gemini web answer comes back about 80 seconds sooner. Yoetz now waits about 10 seconds, not 90, after Gemini marks the answer as complete. If the text still changes, the wait starts again.
