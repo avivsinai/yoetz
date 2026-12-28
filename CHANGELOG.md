@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.133] - 2026-12-28
 ### Added
 - ChatGPT recipe JSON, JSONL completion events and saved responses now show the backend’s `thinking_effort` beside `model_slug`. It is `null` when unavailable. The picker’s `model_used` label stays unchanged.
+
 
 ## [0.5.132] - 2026-12-27
 ### Changed
